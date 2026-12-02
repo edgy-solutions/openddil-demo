@@ -439,7 +439,7 @@ def test_the_policy_fixture_is_the_recorded_conversion():
 # ---- 10. call sites -----------------------------------------------------------
 SIX = ("row_filter", "_admitted_keys", "admitted_key_count", "_key_fields",
        "read_visible_row", "read_cm_visibility_row")
-CALL_SITES = 25
+CALL_SITES = 24
 
 
 def _call_sites():
@@ -529,3 +529,176 @@ def test_a_hierarchical_hold_is_passed_as_its_one_level(env, monkeypatch, tmp_pa
     # Two levels are ambiguous: dropped, so nothing under that dimension admits.
     assert "level" not in env._viewer({"allowed_nations": ["ATL"], "holds": {"level": ["L1", "L3"]}})
     assert keys(["L1", "L3"]) == []
+
+
+# ---- a dropped hierarchical hold is counted and logged ---------------------------
+def _drop_count(env):
+    with env._hold_drop_lock:
+        return env._hold_dropped.get("level", 0)
+
+
+def _viewer_with_level(env, levels):
+    return env._viewer({"allowed_nations": ["ATL"], "holds": {"level": levels}})
+
+
+def test_a_two_level_hold_is_counted_and_logged_without_a_level_value(
+        env, monkeypatch, tmp_path, caplog):
+    monkeypatch.setattr(env, "LABEL_POLICY", _hier_policy(env, tmp_path))
+    before = _drop_count(env)
+    with caplog.at_level(logging.WARNING, logger=env.log.name):
+        _viewer_with_level(env, ["L1", "L3"])
+    assert _drop_count(env) == before + 1
+    warns = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warns) == 1
+    msg = warns[0].getMessage()
+    assert "level" in msg and "2" in msg
+    assert all(v not in r.getMessage() for r in caplog.records for v in ("L1", "L3"))
+
+
+def test_a_zero_level_hold_is_counted_and_logged(env, monkeypatch, tmp_path, caplog):
+    monkeypatch.setattr(env, "LABEL_POLICY", _hier_policy(env, tmp_path))
+    before = _drop_count(env)
+    with caplog.at_level(logging.WARNING, logger=env.log.name):
+        assert "level" not in _viewer_with_level(env, [])
+    assert _drop_count(env) == before + 1
+    assert any("0 levels" in r.getMessage() for r in caplog.records)
+
+
+def test_a_one_level_hold_is_not_counted_and_not_logged(env, monkeypatch, tmp_path, caplog):
+    monkeypatch.setattr(env, "LABEL_POLICY", _hier_policy(env, tmp_path))
+    before = _drop_count(env)
+    with caplog.at_level(logging.WARNING, logger=env.log.name):
+        assert _viewer_with_level(env, ["L2"])["level"] == "L2"
+    assert _drop_count(env) == before
+    assert not [r for r in caplog.records if r.levelno == logging.WARNING]
+
+
+def test_metrics_text_carries_the_dropped_hold_counter(env, monkeypatch, tmp_path):
+    monkeypatch.setattr(env, "LABEL_POLICY", _hier_policy(env, tmp_path))
+    _viewer_with_level(env, ["L1", "L3"])
+    n = _drop_count(env)
+    text = env.element_metrics_text()
+    assert "# TYPE openddil_pep_label_hold_dropped_total counter" in text
+    assert (f'openddil_pep_label_hold_dropped_total{{tier="hub",dimension="level"}} {n}'
+            in text.splitlines())
+
+
+# ---- a report's ledger rows follow the key rule when the switch is on -------------
+ATL_NATION = {"originator_nation": "ATL", "releasable_to": []}
+
+
+def _rec_labels(key, **nation):
+    """Labels as the pane carries them. `key` None is a row with no key."""
+    return {**(nation or ATL_NATION), "label_key": key}
+
+
+def _pane_for_ledger(released=(), records=(), unmatched=()):
+    ep = _episode("E-LEDGER", REL_KEY, SUBJECT["atl_no_holder"])
+    row = {"route": "to-case-desk", "event_id": "ev-1", "outcome": "delivered",
+           "http_status": 202, "case_id": "case-1", "episode_id": "egress-1",
+           "recorded_at": "2026-11-01T10:05:00+00:00",
+           "first_recorded_at": "2026-11-01T10:05:00+00:00", "case_id_mismatch": False}
+    return ep, {"faults": [{
+        "asset_id": ep["asset_id"], "component": ep["component"],
+        "fault_code": ep["fault_code"], "ledger": [row], "released": list(released),
+        "completion": {"declared": True, "records": list(records)},
+        "unmatched_completions": list(unmatched)}], "unkeyed_ledger": 0}
+
+
+def _rel(key, labels=None):
+    return {"kind": "ActionRecord", "key": f"act-{key}", "case_id": "case-1",
+            "decided_at": "2026-11-01T10:20:00+00:00", "allowed": True, "reason": None,
+            "labels": labels if labels is not None else _rec_labels(key)}
+
+
+def _done(key, labels=None, completes="act-1"):
+    return {"kind": "Completion", "key": f"done-{key}", "completes": completes,
+            "decided_at": "2026-11-01T10:30:00+00:00", "allowed": True, "reason": None,
+            "outcome": "done", "episode_id_carried": "egress-1",
+            "labels": labels if labels is not None else _rec_labels(key)}
+
+
+def _mine_with_pane(env, monkeypatch, pane, subject="atl_no_holder"):
+    ep = state["episodes"][0]
+    monkeypatch.setattr(env, "_reports_pane", lambda ids: (env.reports_view.DOOR_OK, pane))
+    logged: list[dict] = []
+    real = env.record_decision
+    monkeypatch.setattr(env, "record_decision", lambda **f: (logged.append(f), real(**f))[1])
+    status, raw = _call(f"{state['base']}/reports/mine", SUBJECT[subject])
+    assert status == 200
+    body = json.loads(raw)
+    # `withheld` is in the decision record and not in the body.
+    body["withheld"] = [f for f in logged if "withheld" in f][-1]["withheld"]
+    [rep] = [r for r in body["reports"] if r["episode_id"] == ep["episode_id"]]
+    return rep, body
+
+
+def _states_named(rep, prefix):
+    return [s for s in rep["states"] if s["state"].startswith(prefix)]
+
+
+def test_switch_on_a_released_record_follows_the_key_rule(env, monkeypatch):
+    ep, pane = _pane_for_ledger(released=[
+        _rel(REL_KEY), _rel(H1_KEY), _rel(None, labels=_rec_labels(None))])
+    state["episodes"] = [ep]
+    rep, body = _mine_with_pane(env, monkeypatch, pane)
+    shown = _states_named(rep, "released")
+    withheld = _states_named(rep, "disposition withheld")
+    assert [s["detail"]["key"] for s in shown] == [f"act-{REL_KEY}"]
+    assert len(withheld) == 2
+    assert body["withheld"] == 2
+
+
+def test_switch_on_a_work_record_follows_the_key_rule(env, monkeypatch):
+    ep, pane = _pane_for_ledger(
+        released=[_rel(REL_KEY)],
+        records=[_done(REL_KEY), _done(H1_KEY), _done(None)])
+    state["episodes"] = [ep]
+    rep, body = _mine_with_pane(env, monkeypatch, pane)
+    assert [s["detail"]["key"] for s in _states_named(rep, "work recorded")] == [
+        f"done-{REL_KEY}"]
+    assert len(_states_named(rep, "work record withheld")) == 2
+    assert body["withheld"] == 2
+
+
+def test_switch_on_an_unmatched_completion_follows_the_key_rule(env, monkeypatch):
+    ep, pane = _pane_for_ledger(
+        released=[_rel(REL_KEY)],
+        unmatched=[_done(REL_KEY, completes="x"), _done(H1_KEY, completes="x"),
+                   _done(None, completes="x")])
+    state["episodes"] = [ep]
+    rep, body = _mine_with_pane(env, monkeypatch, pane)
+    got = rep["unmatched"]
+    assert got[0]["key"] == f"done-{REL_KEY}"
+    assert got[1] == {"withheld": True} and got[2] == {"withheld": True}
+    assert body["withheld"] == 2
+
+
+def test_switch_on_the_withheld_count_adds_up_across_the_three_kinds(env, monkeypatch):
+    ep, pane = _pane_for_ledger(
+        released=[_rel(REL_KEY), _rel(H1_KEY), _rel(None)],
+        records=[_done(H1_KEY), _done(None)],
+        unmatched=[_done(H1_KEY, completes="x")])
+    state["episodes"] = [ep]
+    _, body = _mine_with_pane(env, monkeypatch, pane)
+    assert body["withheld"] == 2 + 2 + 1
+
+
+def test_switch_on_a_key_less_record_is_withheld_though_its_nation_would_admit(
+        env, monkeypatch):
+    ep, pane = _pane_for_ledger(released=[_rel(None, labels=dict(ATL_NATION))])
+    state["episodes"] = [ep]
+    rep, body = _mine_with_pane(env, monkeypatch, pane)
+    assert _states_named(rep, "released") == []
+    assert len(_states_named(rep, "disposition withheld")) == 1
+
+
+def test_switch_off_a_record_with_a_non_admitted_key_is_shown_by_its_nation(
+        env, monkeypatch):
+    monkeypatch.setattr(env, "LABEL_KEY_FILTER", False)
+    ep, pane = _pane_for_ledger(released=[_rel(H1_KEY)])
+    state["episodes"] = [ep]
+    rep, body = _mine_with_pane(env, monkeypatch, pane)
+    assert len(_states_named(rep, "released")) == 1
+    assert _states_named(rep, "disposition withheld") == []
+    assert body["withheld"] == 0

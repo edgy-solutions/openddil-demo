@@ -266,7 +266,8 @@ def test_action_labels_are_the_joined_action_rows_labels(server_for):
         action_row("act-1", "case-1", nation="BDR", releasable=["ATL", "CHA"])])
     [case] = cases(server_for(conn, {"ActionRecord": ACTION}, {"ActionRecord"}))
     assert case["action_labels"] == {"originator_nation": "BDR",
-                                     "releasable_to": ["ATL", "CHA"]}
+                                     "releasable_to": ["ATL", "CHA"],
+                                     "label_key": None}
 
 
 def test_action_labels_null_array_reads_empty_and_null_originator_stays_null(server_for):
@@ -274,7 +275,8 @@ def test_action_labels_null_array_reads_empty_and_null_originator_stays_null(ser
     row["originator_nation"], row["releasable_to"] = None, None
     conn = FakeConn([ledger_row()], [row])
     [case] = cases(server_for(conn, {"ActionRecord": ACTION}, {"ActionRecord"}))
-    assert case["action_labels"] == {"originator_nation": None, "releasable_to": []}
+    assert case["action_labels"] == {"originator_nation": None, "releasable_to": [],
+                                     "label_key": None}
 
 
 def test_action_labels_are_the_latest_actions(server_for):
@@ -357,7 +359,8 @@ def test_states_groups_by_the_fault_triple_sorted(server_for):
     assert one["released"] == [{
         "kind": "ActionRecord", "key": "act-1", "case_id": "case-1",
         "decided_at": at(10).isoformat(), "allowed": True, "reason": None,
-        "labels": {"originator_nation": "ATL", "releasable_to": []}}]
+        "labels": {"originator_nation": "ATL", "releasable_to": [],
+                   "label_key": None}}]
     assert fault(body, "comp-2")["released"] == []
     assert fault(body, asset=ASSET_B)["ledger"][0]["outcome"] == "held"
     assert body["unkeyed_ledger"] == 0
@@ -403,12 +406,12 @@ def test_states_released_and_completion_records_carry_the_intake_labels(server_f
     body = states(server_for(conn, DECLS_WITH_COMPLETION, {"ActionRecord"}), ASSET_A)
     block = fault(body)
     assert block["released"][0]["labels"] == {
-        "originator_nation": "BDR", "releasable_to": ["CHA"]}
+        "originator_nation": "BDR", "releasable_to": ["CHA"], "label_key": None}
     assert block["completion"]["records"][0]["labels"] == {
-        "originator_nation": "CHA", "releasable_to": ["ATL"]}
+        "originator_nation": "CHA", "releasable_to": ["ATL"], "label_key": None}
     # A null releasable_to reads [].
     assert block["unmatched_completions"][0]["labels"] == {
-        "originator_nation": "BDR", "releasable_to": []}
+        "originator_nation": "BDR", "releasable_to": [], "label_key": None}
 
 
 def test_completion_undeclared(server_for):
@@ -550,3 +553,37 @@ def test_fixture_ids_follow_both_formulas():
         assert uuid.UUID(row["episode_id"]).version == 5
         assert row["episode_id"] != cm
         assert row["first_recorded_at"] == row["recorded_at"]
+
+
+# --- label_key rides with the labels (the key rule at the gateway) ---------------
+
+LABEL_KEY_EXPR = "to_jsonb(intake_records) ->> 'label_key'"
+
+
+def test_every_intake_select_names_the_label_key_expression(server_for):
+    conn = FakeConn([ledger_row()], [action_row("act-1", "case-1")])
+    cases(server_for(conn, {"ActionRecord": ACTION}, {"ActionRecord"}))
+    states(server_for(conn, DECLS_WITH_COMPLETION, {"ActionRecord"}), ASSET_A)
+    sql = [q for q in conn.sql if "intake_records" in q]
+    assert len(sql) >= 2 and all(LABEL_KEY_EXPR in q for q in sql)
+
+
+def test_intake_row_and_completion_record_carry_label_key_none_when_absent(server_for):
+    conn = FakeConn([ledger_row()], [
+        action_row("act-1", "case-1"), completion_row("c-1", "act-1")])
+    block = fault(states(server_for(conn, DECLS_WITH_COMPLETION, {"ActionRecord"}), ASSET_A))
+    assert block["released"][0]["labels"]["label_key"] is None
+    assert block["completion"]["records"][0]["labels"]["label_key"] is None
+
+
+def test_label_key_is_carried_when_the_row_has_it(server_for):
+    act = action_row("act-1", "case-1")
+    act["label_key"] = "k-act"
+    comp = completion_row("c-1", "act-1")
+    comp["label_key"] = "k-comp"
+    conn = FakeConn([ledger_row()], [act, comp])
+    block = fault(states(server_for(conn, DECLS_WITH_COMPLETION, {"ActionRecord"}), ASSET_A))
+    assert block["released"][0]["labels"]["label_key"] == "k-act"
+    assert block["completion"]["records"][0]["labels"]["label_key"] == "k-comp"
+    [case] = cases(server_for(conn, DECLS_WITH_COMPLETION, {"ActionRecord"}))
+    assert case["action_labels"]["label_key"] == "k-act"

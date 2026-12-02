@@ -1110,7 +1110,15 @@ def element_metrics_text() -> str:
             for who in st["holders"]:
                 per[who] = per.get(who, 0) + 1
     t = f'tier="{PEP_TIER}"'
+    with _hold_drop_lock:
+        dropped = dict(_hold_dropped)
     out = [
+        "# TYPE openddil_pep_label_hold_dropped_total counter",
+    ]
+    for dim_name in sorted(dropped):
+        out.append(f'openddil_pep_label_hold_dropped_total{{{t},dimension="{dim_name}"}} '
+                   f'{dropped[dim_name]}')
+    out += [
         "# TYPE openddil_pep_viewer_shape_refusals_total counter",
         f"openddil_pep_viewer_shape_refusals_total{{{t}}} {counts['refusals']}",
         "# TYPE openddil_pep_element_view_deletes_total counter",
@@ -1491,13 +1499,20 @@ def _parse_holds(raw) -> dict:
     return {k: out[k] for k in sorted(out)}
 
 
+# Hierarchical holds dropped by _viewer, by dimension name.
+_hold_dropped: dict[str, int] = {}
+_hold_drop_lock = threading.Lock()
+
+
 def _viewer(decision: dict) -> dict:
     """The admission viewer of a decision: its nations and its holds.
 
     A hierarchical dimension is held at ONE level, and admission compares
     that single level, so a hold under a hierarchical dimension of the loaded
     policy is passed as its one value. A hold naming more than one level is
-    ambiguous and is dropped, which admits nothing under that dimension."""
+    ambiguous and is dropped, counted and logged, which admits nothing under
+    that dimension. The log and the counter name the dimension and the number
+    of levels, never a level value."""
     viewer = {"nation": list(decision["allowed_nations"]), **decision.get("holds", {})}
     if LABEL_POLICY is not None:
         for dim in LABEL_POLICY.declaration.dimensions:
@@ -1506,7 +1521,12 @@ def _viewer(decision: dict) -> dict:
                 if isinstance(held, list) and len(held) == 1:
                     viewer[dim.name] = held[0]
                 else:
+                    levels = len(held) if isinstance(held, list) else 0
                     del viewer[dim.name]
+                    with _hold_drop_lock:
+                        _hold_dropped[dim.name] = _hold_dropped.get(dim.name, 0) + 1
+                    log.warning("label hold dropped: dimension=%s names %d levels; "
+                                "a hierarchical hold names one", dim.name, levels)
     return viewer
 
 
@@ -4999,11 +5019,13 @@ class Pep(BaseHTTPRequestHandler):
             return
 
         hidden: list = []
+        # With the switch on, the admitted set is computed once per request and
+        # serves the tier filter, the mine filter and the ledger rows.
+        admitted = set(_admitted_keys(_viewer(decision))) if LABEL_KEY_FILTER else None
         if tier_route:
             if LABEL_KEY_FILTER:
                 # The same rule as every other labelled read: listed iff the
                 # row's key is admitted for the viewer. NULL is never admitted.
-                admitted = set(_admitted_keys(_viewer(decision)))
                 listed = [e for e in episodes if e["labels"].get("label_key") in admitted]
             else:
                 records = [{**e["labels"], "_i": i} for i, e in enumerate(episodes)]
@@ -5033,8 +5055,7 @@ class Pep(BaseHTTPRequestHandler):
             if LABEL_KEY_FILTER:
                 # Switch on: the tier route's rule, a key the viewer is
                 # admitted to. A missing key is hidden.
-                admitted_ = set(_admitted_keys(_viewer(decision)))
-                is_hidden = lambda e: e["labels"].get("label_key") not in admitted_  # noqa: E731
+                is_hidden = lambda e: e["labels"].get("label_key") not in admitted  # noqa: E731
             else:
                 nations_ = decision["allowed_nations"]
                 is_hidden = lambda e: reports_view.episode_hidden(e, nations_)  # noqa: E731
@@ -5044,7 +5065,7 @@ class Pep(BaseHTTPRequestHandler):
         door, pane = _reports_pane(asset_ids) if asset_ids else (reports_view.DOOR_OK, None)
         body = reports_view.build_reports(
             listed, episodes, door=door, pane=pane, viewer=viewer,
-            nations=decision["allowed_nations"])
+            nations=decision["allowed_nations"], admitted=admitted)
         withheld = body.pop("withheld")
         if hidden:
             body["reports"] += reports_view.withheld_reports(hidden, viewer)
