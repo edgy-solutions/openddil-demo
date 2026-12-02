@@ -2457,6 +2457,34 @@ def _follow_shape(table: str, where: str, columns: list[str] | None,
 HUB_TIER = "hub"
 REPORTS_CACHE_S = float(os.environ.get("OPENDDIL_REPORTS_CACHE_S", "5"))
 REPORTS_LIMIT = 200   # distinct episode ids per request (the pane's cap)
+# The keys of a /egress/cases case that may reach a viewer (egress/pane_api.py
+# builds them, and attach_dispositions adds the disposition keys). Nested:
+# `disposition` and `decision` keep only the keys below.
+CASE_KEYS = ("route", "case_id", "episode_id", "event_id", "asset_id",
+             "component", "fault_code", "delivered_at",
+             "disposition", "decided_at", "decision", "disposition_state")
+_CASE_DISPOSITION_KEYS = ("option", "stage", "kind", "key")
+_CASE_DECISION_KEYS = ("allowed", "reason")
+
+
+def _case_view(case: dict) -> dict:
+    """A new dict holding only the CASE_KEYS the pane sent; a key it did not
+    send stays absent."""
+    out = {}
+    for k in CASE_KEYS:
+        if k not in case:
+            continue
+        v = case[k]
+        if k == "disposition":
+            v = ({n: v.get(n) for n in _CASE_DISPOSITION_KEYS if n in v}
+                 if isinstance(v, dict) else None)
+        elif k == "decision":
+            v = ({n: v.get(n) for n in _CASE_DECISION_KEYS if n in v}
+                 if isinstance(v, dict) else None)
+        out[k] = v
+    return out
+
+
 REPORTS_SUPERVISOR_ROLE = "supervisor"
 REPORTS_NOT_SUPERVISOR_STATE = "reports at this tier are for a supervisor"
 _REPORT_COLUMNS = {
@@ -2595,20 +2623,21 @@ def report_episodes() -> list[dict]:
     return list(out.values())
 
 
-def _reports_pane(episode_ids: list[str]) -> tuple[str, dict | None]:
-    """One call to the hub's pane for all episode ids. The door is
+def _reports_pane(asset_ids: list[str]) -> tuple[str, dict | None]:
+    """One call to the hub's pane for all asset ids; the pane answers per
+    fault (asset_id, component, fault_code). The door is
     `unreachable` for a connection error, a timeout, a non-200 or a body
     that is not the shape; `not_configured` when no pane URL is set."""
     if not EGRESS_PANE:
         return reports_view.DOOR_NOT_CONFIGURED, None
     url = f"{EGRESS_PANE}/reports/states?" + urllib.parse.urlencode(
-        [("episode_id", i) for i in episode_ids])
+        [("asset_id", i) for i in asset_ids])
     try:
         with urllib.request.urlopen(url, timeout=15) as resp:
             if resp.status != 200:
                 return reports_view.DOOR_UNREACHABLE, None
             payload = json.loads(resp.read())
-        if not isinstance(payload, dict) or not isinstance(payload.get("episodes"), dict):
+        if not isinstance(payload, dict) or not isinstance(payload.get("faults"), list):
             return reports_view.DOOR_UNREACHABLE, None
         return reports_view.DOOR_OK, payload
     except Exception as exc:  # noqa: BLE001 -- a transport fault, said as such
@@ -4785,10 +4814,12 @@ class Pep(BaseHTTPRequestHandler):
     def _handle_reports(self, parsed) -> None:
         """Serve GET /reports/mine and GET /reports/tier. Read only: the
         episodes come from the cached shapes and the hub's states from one
-        pane GET. `mine` filters on the viewer's own subject alone; `tier`
-        is for a supervisor and applies the PEP's label rule (the same
-        visibility rule as `policy_predicate`, as `egress_view` restates it)
-        to every episode at the tier and below."""
+        pane GET. Both routes apply the PEP's label rule (the same visibility
+        rule as `policy_predicate`, as `egress_view` restates it). `tier` is
+        for a supervisor and drops every episode at the tier and below that
+        the viewer may not see. `mine` lists the episodes whose sources hold
+        a report by the viewer; one the viewer filed but may not see is
+        listed as "report withheld", with nothing from the episode."""
         path = parsed.path
         try:
             subject, _principal, _session = self._resolve_principal()
@@ -4834,6 +4865,7 @@ class Pep(BaseHTTPRequestHandler):
                        [("Content-Type", "application/json")])
             return
 
+        hidden: list = []
         if tier_route:
             if LABEL_KEY_FILTER:
                 # The same rule as every other labelled read: listed iff the
@@ -4862,9 +4894,25 @@ class Pep(BaseHTTPRequestHandler):
             ids = sorted(order[:REPORTS_LIMIT])
             keep = set(ids)
             listed = [e for e in listed if e["episode_id"] in keep]
-        door, pane = _reports_pane(ids) if ids else (reports_view.DOOR_OK, None)
+        if not tier_route:
+            # The label rule, as everywhere else: an episode the viewer filed
+            # but may not see goes no further than a "report withheld" entry.
+            nations_ = decision["allowed_nations"]
+            hidden = [e for e in listed if reports_view.episode_hidden(e, nations_)]
+            listed = [e for e in listed if not reports_view.episode_hidden(e, nations_)]
+        asset_ids = sorted({e["asset_id"] for e in listed if e.get("asset_id")})
+        door, pane = _reports_pane(asset_ids) if asset_ids else (reports_view.DOOR_OK, None)
         body = reports_view.build_reports(
-            listed, episodes, door=door, pane=pane, viewer=viewer)
+            listed, episodes, door=door, pane=pane, viewer=viewer,
+            nations=decision["allowed_nations"])
+        withheld = body.pop("withheld")
+        if hidden:
+            body["reports"] += reports_view.withheld_reports(hidden, viewer)
+            withheld += len(hidden)
+        unkeyed = body.get("unkeyed_ledger")
+        if unkeyed:
+            log.warning("reports: %d ledger row(s) carry no component or fault_code "
+                        "and cannot be joined", unkeyed)
         if truncated:
             body["truncated"] = True
         if not body["reports"]:
@@ -4875,7 +4923,9 @@ class Pep(BaseHTTPRequestHandler):
                         corpus_version=decision["corpus_version"],
                         allowed_nations=decision["allowed_nations"],
                         **(_key_fields(decision["allowed_nations"]) if tier_route else {}),
-                        shown=len(body["reports"]))
+                        shown=len(body["reports"]) - len(hidden), withheld=withheld,
+                        unkeyed_ledger=unkeyed,
+                        unmatched_ledger=len(body["unmatched_ledger"]))
         self._send(200, json.dumps(body).encode(),
                    [("Content-Type", "application/json"), ("Cache-Control", "no-store")])
 
@@ -5004,11 +5054,19 @@ class Pep(BaseHTTPRequestHandler):
     def _handle_egress_cases(self, parsed) -> None:
         """Serve /egress/cases?asset_id=: the cortex cases our forwarder
         opened for one asset. Same gate as /egress/decisions: a resolved
-        principal, a Topaz answer, and an entitled subject. The rows are ids
-        and fault codes the forwarder itself recorded, not releasability-
-        labelled records, so there is nothing for the nation filter to act
-        on; the entitlement check is the whole rule. Only a validated
-        asset_id is forwarded."""
+        principal, a Topaz answer, and an entitled subject; then the label
+        rule, in two places:
+
+        - the case list is scoped by the asset's labels, read from
+          asset_cm_state at this tier (the cached shape `/reports` reads);
+        - each disposition is scoped by its action record's labels.
+
+        A hidden asset reads as no cases: 200 `{"cases": []}`, the same
+        body as an asset that has none, and the pane is not asked. A hidden
+        action reads "withheld": the disposition is nulled and its state
+        says so. Unlabelled is hidden from everyone. Labels are stripped:
+        no label field leaves this route, and the withheld count goes in
+        the decision log only. Only a validated asset_id is forwarded."""
         path = parsed.path
         params = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
         asset_id = (params.get("asset_id") or [""])[0]
@@ -5037,6 +5095,38 @@ class Pep(BaseHTTPRequestHandler):
             self._deny(cause, subject=subject, resource=f"egress:cases:{asset_id}")
             return
 
+        resource = f"egress:cases:{asset_id}"
+        nations = decision["allowed_nations"]
+        try:
+            asset_rows = _reports_rows("asset_cm_state")
+        except ElectricUnavailable as exc:
+            log.error("egress cases shape read failed user=%s asset=%s: %s",
+                      subject, asset_id, _scrub(exc))
+            record_decision(decision_id=new_decision_id(), outcome="allow",
+                            subject=subject, resource=resource,
+                            policy_version=decision["policy_version"],
+                            corpus_version=decision["corpus_version"],
+                            upstream_error="electric")
+            self._send(502, json.dumps({"error": "cases unavailable"}).encode(),
+                       [("Content-Type", "application/json")])
+            return
+        asset_visible = any(
+            row.get("asset_id") == asset_id
+            and _reports_in_scope(row.get("edge_id"), row.get("region_id"))
+            and egress_view.is_visible(
+                {"originator_nation": row.get("originator_nation"),
+                 "releasable_to": _pg_array(row.get("releasable_to"))}, nations)
+            for row in asset_rows)
+        headers = [("Content-Type", "application/json"), ("Cache-Control", "no-store")]
+        if not asset_visible:
+            record_decision(decision_id=new_decision_id(), outcome="allow",
+                            subject=subject, resource=resource,
+                            policy_version=decision["policy_version"],
+                            corpus_version=decision["corpus_version"],
+                            allowed_nations=nations, shown=0)
+            self._send(200, json.dumps({"cases": []}).encode(), headers)
+            return
+
         url = f"{EGRESS_PANE}/cases?" + urllib.parse.urlencode({"asset_id": asset_id})
         try:
             with urllib.request.urlopen(url, timeout=15) as resp:
@@ -5049,28 +5139,42 @@ class Pep(BaseHTTPRequestHandler):
             self._send(502, json.dumps({"error": "egress pane unavailable"}).encode(),
                        [("Content-Type", "application/json")])
             return
-        if status != 200:
+        cases = cases_payload.get("cases") if isinstance(cases_payload, dict) else None
+        if (status != 200 or not isinstance(cases, list)
+                or not all(isinstance(c, dict) for c in cases)):
             self._send(502, json.dumps({"error": "egress pane unavailable"}).encode(),
                        [("Content-Type", "application/json")])
             return
-        if PEP_TIER != HUB_TIER and isinstance(cases_payload, dict):
-            # The action is admitted at the hub only until the route change
-            # (3c): a tier that is not the hub says where the disposition is,
-            # and does not draw the pane's reading of it.
-            for case in cases_payload.get("cases") or []:
-                if isinstance(case, dict):
-                    case["disposition"] = None
-                    case["decided_at"] = None
-                    case["decision"] = {"allowed": None, "reason": None}
-                    case["disposition_state"] = "held at the hub"
-            raw = json.dumps(cases_payload).encode()
+        withheld = 0
+        out_cases = []
+        for case in cases:
+            labels = case.pop("action_labels", None)
+            if labels is not None and not (
+                    isinstance(labels, dict) and egress_view.is_visible(labels, nations)):
+                case["disposition"] = None
+                case["decided_at"] = None
+                case["decision"] = {"allowed": None, "reason": None}
+                case["disposition_state"] = "withheld"
+                withheld += 1
+            if PEP_TIER != HUB_TIER:
+                # The action is admitted at the hub only until the route change
+                # (3c): a tier that is not the hub says where the disposition is,
+                # and does not draw the pane's reading of it.
+                case["disposition"] = None
+                case["decided_at"] = None
+                case["decision"] = {"allowed": None, "reason": None}
+                case["disposition_state"] = "held at the hub"
+            out_cases.append(_case_view(case))
         record_decision(decision_id=new_decision_id(), outcome="allow",
-                        subject=subject, resource=f"egress:cases:{asset_id}",
+                        subject=subject, resource=resource,
                         policy_version=decision["policy_version"],
                         corpus_version=decision["corpus_version"],
-                        allowed_nations=decision["allowed_nations"])
-        self._send(200, raw,
-                   [("Content-Type", "application/json"), ("Cache-Control", "no-store")])
+                        allowed_nations=nations, shown=len(out_cases), withheld=withheld)
+        # Each case is a new dict built from CASE_KEYS (and, inside
+        # `disposition` and `decision`, their own nested keys): no other key of
+        # the pane's body leaves this route. A new pane key must be added to
+        # CASE_KEYS before it can reach a viewer.
+        self._send(200, json.dumps({"cases": out_cases}).encode(), headers)
 
     def _picture_reply(self, status: int, detail: str,
                        headers: list | None = None) -> None:
