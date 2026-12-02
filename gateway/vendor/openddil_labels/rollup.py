@@ -210,6 +210,10 @@ def _admits_class(viewer, class_label, declaration):
     for dim in declaration.dimensions:
         rec = rec_all[dim.name]
         entry = held_by_name.get(dim.name)
+        if dim.type == EXCLUSIONARY and entry is None:
+            # An exclusionary dimension needs an explicit hold entry, even an
+            # empty one. No entry is refused: an absent entitlement never admits.
+            return False
         if dim.type == HIERARCHICAL:
             if entry is None or not isinstance(entry, str) or entry not in dim.vocabulary:
                 return False

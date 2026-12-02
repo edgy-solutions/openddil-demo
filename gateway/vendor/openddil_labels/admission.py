@@ -164,6 +164,10 @@ def _admits(viewer, label, declaration, single_authorship):
     for dim in declaration.dimensions:
         rec = res.label[dim.name]
         entry = held_by_name.get(dim.name)
+        if dim.type == EXCLUSIONARY and entry is None:
+            # An exclusionary dimension needs an explicit hold entry, even an
+            # empty one. No entry is refused: an absent entitlement never admits.
+            return False
         if dim.type == HIERARCHICAL:
             if entry is None or not isinstance(entry, str) or entry not in dim.vocabulary:
                 return False
