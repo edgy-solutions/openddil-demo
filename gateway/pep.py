@@ -80,6 +80,15 @@ import manual_qa
 import oidc
 import reports_view
 
+# The contracts label library, vendored as byte copies (see vendor/SOURCE.md).
+# `gateway/vendor` goes on the path here so the import works whether pytest
+# runs from the repo root or the gateway runs as `python gateway/pep.py`.
+_VENDOR_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "vendor")
+if _VENDOR_DIR not in sys.path:
+    sys.path.insert(0, _VENDOR_DIR)
+from openddil_labels import pdp as _label_pdp  # noqa: E402
+from openddil_labels.policy import Policy, PolicyError, policy_from_data  # noqa: E402
+
 # --- configuration ----------------------------------------------------------
 ELECTRIC = os.environ["OPENDDIL_ELECTRIC_URL"].rstrip("/")
 # Electric's shared secret (secure mode). Unset or empty means Electric is not
@@ -1426,9 +1435,15 @@ def ask_topaz(subject: str) -> dict:
     try:
         bindings = payload["response"]["result"][0]["bindings"]["x"]
         nations = sorted(set(bindings["allowed_nations"]))
+        holds = _parse_holds(bindings.get("holds", {}))
         return {
             "allow": bool(bindings["allow"]),
             "allowed_nations": nations,
+            # THE HOLDS: {dimension: [values]} the subject asserts, beyond
+            # nation. Absent in an older bundle, which reads as none, so a
+            # policy upgrade cannot look like an outage. A present value of
+            # the wrong shape IS an unparseable answer. Never logged.
+            "holds": holds,
             "policy_version": bindings["policy_version"],
             # WHICH ENTITLEMENTS CORPUS DECIDED. `policy_version` versions the
             # RULES; this versions the DATA, and they move independently — a
@@ -1455,8 +1470,44 @@ def ask_topaz(subject: str) -> dict:
             "role": bindings.get("role", "observer"),
             "subject_known": bool(bindings["subject_known"]),
         }
+    except AuthzUnavailable:
+        raise
     except Exception as exc:  # noqa: BLE001
         raise AuthzUnavailable(f"unparseable topaz answer: {exc}") from exc
+
+
+def _parse_holds(raw) -> dict:
+    """A subject's holds from the PDP's answer: {dimension: [values]}, keys
+    sorted, values sorted and de-duplicated. Nation is never a hold. A value
+    of any other shape raises, and the message never carries the value."""
+    if not isinstance(raw, dict):
+        raise AuthzUnavailable("unparseable topaz answer: holds")
+    out = {}
+    for k, v in raw.items():
+        if (not isinstance(k, str) or not k or k == "nation"
+                or not isinstance(v, list) or not all(isinstance(m, str) for m in v)):
+            raise AuthzUnavailable("unparseable topaz answer: holds")
+        out[k] = sorted(set(v))
+    return {k: out[k] for k in sorted(out)}
+
+
+def _viewer(decision: dict) -> dict:
+    """The admission viewer of a decision: its nations and its holds.
+
+    A hierarchical dimension is held at ONE level, and admission compares
+    that single level, so a hold under a hierarchical dimension of the loaded
+    policy is passed as its one value. A hold naming more than one level is
+    ambiguous and is dropped, which admits nothing under that dimension."""
+    viewer = {"nation": list(decision["allowed_nations"]), **decision.get("holds", {})}
+    if LABEL_POLICY is not None:
+        for dim in LABEL_POLICY.declaration.dimensions:
+            if dim.type == "hierarchical" and dim.name in viewer:
+                held = viewer[dim.name]
+                if isinstance(held, list) and len(held) == 1:
+                    viewer[dim.name] = held[0]
+                else:
+                    del viewer[dim.name]
+    return viewer
 
 
 # --- predicate composition --------------------------------------------------
@@ -2066,7 +2117,7 @@ if not LABEL_REGISTRY_MAX_STALE_S > LABEL_REGISTRY_REFRESH_S:
                      f"must be above refresh ({LABEL_REGISTRY_REFRESH_S})")
 _LABEL_REGISTRY_COLUMNS = ["label_key", "label"]
 _label_registry_lock = threading.Lock()
-# (monotonic time of the last SUCCESSFUL read, [(key, author, release set | None)]),
+# (monotonic time of the last SUCCESSFUL read, [(key, body dict)]),
 # or None until a read has succeeded once. A failed read never moves the
 # stamp, so the last good copy is never served past LABEL_REGISTRY_MAX_STALE_S.
 _label_registry_cache: tuple[float, list[tuple]] | None = None
@@ -2077,17 +2128,73 @@ _LABEL_REGISTRY_BACKOFF_MAX_S = 30.0
 _label_registry_failures: int = 0
 _label_registry_next_try: float = 0.0
 
+# The declared label policy (every dimension this gateway judges), loaded once
+# by main() when the key filter is on and OPENDDIL_LABEL_POLICY_FILE is set.
+# None means the nation-only rule of the first slice.
+LABEL_POLICY_FILE = os.environ.get("OPENDDIL_LABEL_POLICY_FILE", "").strip()
+LABEL_POLICY: Policy | None = None
 
-def _label_entry(row: dict) -> tuple | None:
-    """(key, author, release) of one registry row, or None when the row does
-    not have the shape of a label body: dims.nation = {author: str|null,
-    release: [str]|null}. Such a row is not admitted for anybody."""
+
+class LabelPolicyError(Exception):
+    """The label policy file could not be loaded. The message carries reason
+    codes only, never a value from the file."""
+
+
+def _no_duplicate_keys(pairs):
+    out = {}
+    for k, v in pairs:
+        if k in out:
+            raise ValueError("duplicate_key")
+        out[k] = v
+    return out
+
+
+def _load_label_policy(path: str) -> Policy:
+    """Read, parse and validate the policy file. Any failure raises
+    LabelPolicyError carrying reason codes: a fixed code, or for a
+    PolicyError each problem's member and reason (never its message)."""
+    try:
+        with open(path, "rb") as fh:
+            raw = fh.read()
+    except OSError:
+        raise LabelPolicyError("file_unreadable") from None
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        raise LabelPolicyError("file_not_utf8") from None
+    try:
+        data = json.loads(text, object_pairs_hook=_no_duplicate_keys)
+    except ValueError as exc:
+        code = "duplicate_key" if str(exc) == "duplicate_key" else "json_malformed"
+        raise LabelPolicyError(code) from None
+    try:
+        return policy_from_data(data)
+    except PolicyError as exc:
+        raise LabelPolicyError("; ".join(f"{p.member}: {p.reason}" for p in exc.problems)) from None
+
+
+def _registry_row(row: dict) -> tuple | None:
+    """(key, body) of one registry row, or None when the row's key is not a
+    non-empty string or its label does not decode to a dict. Such a row is
+    not admitted for anybody."""
     key = row.get("label_key")
     if not isinstance(key, str) or not key:
         return None
     body = _json_field(row.get("label"), dict)
-    dims = body.get("dims") if body else None
-    nation = dims.get("nation") if isinstance(dims, dict) else None
+    if not isinstance(body, dict):
+        return None
+    return key, body
+
+
+def _label_entry(body: dict) -> tuple | None:
+    """(author, release set | None) of a body for the nation-only rule, or
+    None when the body is not of the shape dims.nation = {author: str|null,
+    release: [str]|null}, or carries a dimension this gateway was not
+    configured to judge: such a body is admitted for nobody."""
+    dims = body.get("dims")
+    if not isinstance(dims, dict) or any(k != "nation" for k in dims):
+        return None
+    nation = dims.get("nation")
     if not isinstance(nation, dict):
         return None
     author, release = nation.get("author"), nation.get("release")
@@ -2096,7 +2203,7 @@ def _label_entry(row: dict) -> tuple | None:
     if release is not None and not (
             isinstance(release, list) and all(isinstance(r, str) for r in release)):
         return None
-    return key, author, (None if release is None else set(release))
+    return author, (None if release is None else set(release))
 
 
 def _label_registry() -> list[tuple] | None:
@@ -2141,7 +2248,7 @@ def _label_registry() -> list[tuple] | None:
                       "until a read succeeds; next try in %.1f s: %s",
                       _label_registry_failures, delay, _scrub(exc))
             return None
-        entries = [e for e in (_label_entry(r) for r in rows) if e is not None]
+        entries = [e for e in (_registry_row(r) for r in rows) if e is not None]
         if _label_registry_failures > 0:
             log.info("label registry read succeeded after %d failed attempts",
                      _label_registry_failures)
@@ -2151,36 +2258,59 @@ def _label_registry() -> list[tuple] | None:
         return entries
 
 
-def _admitted_keys(nations: list[str]) -> list[str]:
-    """The distinct label keys these nations admit, in code-point order (the
-    same as "C" order for UTF-8). `policy_predicate`'s test, per label."""
+def _need_viewer(viewer) -> dict:
+    """A viewer mapping ({dimension: [values]}, with "nation"), never a bare
+    nation list: a call site that still passes one fails loudly."""
+    if isinstance(viewer, (list, tuple)) or not isinstance(viewer, dict):
+        raise TypeError("a viewer mapping is required, not a nation list")
+    return viewer
+
+
+def _admitted_keys(viewer: dict) -> list[str]:
+    """The distinct label keys this viewer is admitted to, in code-point order
+    (the same as "C" order for UTF-8). With no policy loaded, the nation test
+    of `policy_predicate`, per label; with one, the vendored admission."""
+    viewer = _need_viewer(viewer)
     entries = _label_registry()
-    if not entries or not nations:
+    if not entries:
         return []
-    n = set(nations)
-    return sorted({k for k, author, release in entries
-                   if (author and author in n) or (release is not None and release & n)})
+    if LABEL_POLICY is None:
+        n = set(viewer.get("nation", ()))
+        if not n:
+            return []
+        out = set()
+        for k, body in entries:
+            rule = _label_entry(body)
+            if rule is None:
+                continue
+            author, release = rule
+            if (author and author in n) or (release is not None and release & n):
+                out.add(k)
+        return sorted(out)
+    return _label_pdp.admitted_keys(viewer, entries, {LABEL_POLICY.policy_id: LABEL_POLICY})
 
 
-def admitted_key_count(nations: list[str]) -> int:
-    """How many keys these nations admit; for the decision line."""
-    return len(_admitted_keys(nations))
+def admitted_key_count(viewer: dict) -> int:
+    """How many keys this viewer is admitted to; for the decision line."""
+    return len(_admitted_keys(viewer))
 
 
-def row_filter(nations: list[str]) -> str:
+def row_filter(viewer: dict) -> str:
     """The one place a labelled read's row filter is built."""
+    viewer = _need_viewer(viewer)
     if not LABEL_KEY_FILTER:
-        return policy_predicate(nations)
-    keys = _admitted_keys(nations)
+        return policy_predicate(viewer["nation"])
+    keys = _admitted_keys(viewer)
     if not keys:
         return "false"
     return "label_key IN (" + ", ".join(_sql_str(k) for k in keys) + ")"
 
 
-def _key_fields(nations: list[str]) -> dict:
+def _key_fields(viewer: dict) -> dict:
     """The decision line's extra field for a filtered read: how many keys the
     viewer was admitted, never which."""
-    return {"admitted_keys": admitted_key_count(nations)} if LABEL_KEY_FILTER else {}
+    viewer = _need_viewer(viewer)
+    return {"admitted_keys": admitted_key_count(viewer)} if LABEL_KEY_FILTER else {}
 
 
 # --- the CM write path's own visibility check --------------------------------
@@ -2191,7 +2321,7 @@ class ElectricUnavailable(Exception):
     a correctly scoped answer that this asset is not visible here."""
 
 
-def read_visible_row(table: str, asset_id: str, nations: list[str]) -> dict | None:
+def read_visible_row(table: str, asset_id: str, viewer: dict) -> dict | None:
     """One bounded, non-streaming read of `table`, filtered through the SAME
     machinery the read path uses -- `compose`, `row_filter`,
     `_sql_str` -- not a second decision about who may see what. Zero rows
@@ -2213,7 +2343,7 @@ def read_visible_row(table: str, asset_id: str, nations: list[str]) -> dict | No
     delete in order, so the row returned reflects what Electric has actually
     replicated rather than a point-in-time snapshot that may be hours stale.
     """
-    where = compose(f"asset_id = {_sql_str(asset_id)}", row_filter(nations))
+    where = compose(f"asset_id = {_sql_str(asset_id)}", row_filter(viewer))
     rows = _follow_shape(table, where, None, asset_id)
     return rows[0] if rows else None
 
@@ -2645,12 +2775,12 @@ def _reports_pane(asset_ids: list[str]) -> tuple[str, dict | None]:
         return reports_view.DOOR_UNREACHABLE, None
 
 
-def read_cm_visibility_row(asset_id: str, nations: list[str]) -> dict | None:
+def read_cm_visibility_row(asset_id: str, viewer: dict) -> dict | None:
     """Thin wrapper kept for existing tests/stubs: the asset_cm_state read,
     exactly as before `read_visible_row` grew a `table` argument so the
     fault-code route could read `platform_variant` from telemetry_latest_state through the same
     machinery."""
-    return read_visible_row("asset_cm_state", asset_id, nations)
+    return read_visible_row("asset_cm_state", asset_id, viewer)
 
 
 def _component_installed(row: dict, component: str) -> bool:
@@ -3161,7 +3291,7 @@ class Pep(BaseHTTPRequestHandler):
 
         try:
             row = read_visible_row("telemetry_latest_state", asset_id,
-                                   decision["allowed_nations"])
+                                   _viewer(decision))
         except ElectricUnavailable as exc:
             self._deny(f"electric unavailable: {exc}", subject=subject,
                        resource=parsed.path, status=502)
@@ -3219,17 +3349,17 @@ class Pep(BaseHTTPRequestHandler):
             self._deny(cause, subject=subject, resource=parsed.path, status=403)
             return
 
-        nations = decision["allowed_nations"]
+        viewer = _viewer(decision)
         try:
-            tel = read_visible_row("telemetry_latest_state", asset_id, nations)
+            tel = read_visible_row("telemetry_latest_state", asset_id, viewer)
             if tel is None:
                 self._deny("asset not visible at this tier", subject=subject,
                            resource=parsed.path, status=404,
                            marker="GATEWAY REFUSED (PRE-PDP)")
                 return
-            cm = read_visible_row("asset_cm_state", asset_id, nations)
-            logi = read_visible_row("asset_logistics_status", asset_id, nations)
-            decl = read_visible_row("asset_declaration", asset_id, nations)
+            cm = read_visible_row("asset_cm_state", asset_id, viewer)
+            logi = read_visible_row("asset_logistics_status", asset_id, viewer)
+            decl = read_visible_row("asset_declaration", asset_id, viewer)
         except ElectricUnavailable as exc:
             self._deny(f"electric unavailable: {exc}", subject=subject,
                        resource=parsed.path, status=502)
@@ -3393,7 +3523,7 @@ class Pep(BaseHTTPRequestHandler):
         # Step 4: visibility and slot check, through the read path's own
         # predicate -- never a second decision about who may see the asset.
         try:
-            row = read_cm_visibility_row(asset_id, decision["allowed_nations"])
+            row = read_cm_visibility_row(asset_id, _viewer(decision))
         except ElectricUnavailable as exc:
             self._cm_deny(502, f"electric unavailable: {exc}", subject=subject,
                           asset_id=asset_id, fault_code=fault_code)
@@ -3418,7 +3548,7 @@ class Pep(BaseHTTPRequestHandler):
         if fault_code:
             try:
                 variant_row = read_visible_row("telemetry_latest_state", asset_id,
-                                               decision["allowed_nations"])
+                                               _viewer(decision))
             except ElectricUnavailable as exc:
                 self._cm_deny(502, f"electric unavailable: {exc}", subject=subject,
                               asset_id=asset_id, fault_code=fault_code)
@@ -3563,7 +3693,7 @@ class Pep(BaseHTTPRequestHandler):
 
         # 3. visibility row and installed slot.
         try:
-            row = read_cm_visibility_row(asset_id, decision["allowed_nations"])
+            row = read_cm_visibility_row(asset_id, _viewer(decision))
         except ElectricUnavailable as exc:
             self._cm_deny(502, f"electric unavailable: {exc}", subject=subject,
                           asset_id=asset_id, fault_code=fault_code)
@@ -3580,7 +3710,7 @@ class Pep(BaseHTTPRequestHandler):
         # 4. fault code in the variant's catalog and bound to the component.
         try:
             variant_row = read_visible_row("telemetry_latest_state", asset_id,
-                                           decision["allowed_nations"])
+                                           _viewer(decision))
         except ElectricUnavailable as exc:
             self._cm_deny(502, f"electric unavailable: {exc}", subject=subject,
                           asset_id=asset_id, fault_code=fault_code)
@@ -3684,6 +3814,7 @@ class Pep(BaseHTTPRequestHandler):
             return
         subject, decision = gate
         allowed = decision["allowed_nations"]
+        viewer = _viewer(decision)
         e = _sql_str(edge_id)
         try:
             tel = _follow_shape(
@@ -3695,7 +3826,7 @@ class Pep(BaseHTTPRequestHandler):
             decl = _follow_shape("asset_declaration", f"edge_id = {e}", ["asset_id"], "")
             fielding = _follow_shape(
                 "asset_fielding",
-                compose(f"fielded_to = {e}", row_filter(allowed)),
+                compose(f"fielded_to = {e}", row_filter(viewer)),
                 ["serial", "platform_variant", "unit", "originator_nation",
                  "releasable_to", "due_by"], "")
             corr = _follow_shape("asset_correlation", f"edge_id = {e}", ["serial"], "")
@@ -3763,12 +3894,13 @@ class Pep(BaseHTTPRequestHandler):
                        status=403)
             return
         allowed = decision["allowed_nations"]
+        viewer = _viewer(decision)
         try:
             tel = _follow_shape("telemetry_latest_state", "true",
                                 ["asset_id", "edge_id"], "")
             decl = _follow_shape("asset_declaration", "true", ["asset_id", "edge_id"], "")
             fielding = _follow_shape(
-                "asset_fielding", compose(None, row_filter(allowed)),
+                "asset_fielding", compose(None, row_filter(viewer)),
                 ["serial", "fielded_to", "due_by"], "")
             corr = _follow_shape("asset_correlation", "true", ["serial"], "")
         except ElectricUnavailable as exc:
@@ -3859,6 +3991,7 @@ class Pep(BaseHTTPRequestHandler):
             return
         subject, decision = gate
         allowed = decision["allowed_nations"]
+        viewer = _viewer(decision)
 
         try:
             f = _parse_declare_body(payload)
@@ -3916,7 +4049,7 @@ class Pep(BaseHTTPRequestHandler):
                 fielding = _follow_shape(
                     "asset_fielding",
                     compose(f"serial = {_sql_str(serial)} AND fielded_to = {e}",
-                            row_filter(allowed)),
+                            row_filter(viewer)),
                     ["serial", "platform_variant", "unit", "originator_nation",
                      "releasable_to"], serial)
             except ElectricUnavailable as exc:
@@ -4093,7 +4226,7 @@ class Pep(BaseHTTPRequestHandler):
         # path's own visibility read, never a second decision about who may
         # see it.
         try:
-            row = read_cm_visibility_row(asset_id, decision["allowed_nations"])
+            row = read_cm_visibility_row(asset_id, _viewer(decision))
         except ElectricUnavailable as exc:
             self._deny(f"electric unavailable: {exc}", subject=subject,
                        resource="manual-ask", status=502)
@@ -4544,7 +4677,7 @@ class Pep(BaseHTTPRequestHandler):
                        marker="GATEWAY REFUSED (MALFORMED PARAMETER)")
             return
         where = compose((params.get("where") or [None])[0],
-                        row_filter(decision["allowed_nations"]))
+                        row_filter(_viewer(decision)))
         element_release(principal, (table, where or "", (params.get("columns") or [""])[0]))
         self.send_response(204)
         self.send_header("Content-Length", "0")
@@ -4870,7 +5003,7 @@ class Pep(BaseHTTPRequestHandler):
             if LABEL_KEY_FILTER:
                 # The same rule as every other labelled read: listed iff the
                 # row's key is admitted for the viewer. NULL is never admitted.
-                admitted = set(_admitted_keys(decision["allowed_nations"]))
+                admitted = set(_admitted_keys(_viewer(decision)))
                 listed = [e for e in episodes if e["labels"].get("label_key") in admitted]
             else:
                 records = [{**e["labels"], "_i": i} for i, e in enumerate(episodes)]
@@ -4897,9 +5030,16 @@ class Pep(BaseHTTPRequestHandler):
         if not tier_route:
             # The label rule, as everywhere else: an episode the viewer filed
             # but may not see goes no further than a "report withheld" entry.
-            nations_ = decision["allowed_nations"]
-            hidden = [e for e in listed if reports_view.episode_hidden(e, nations_)]
-            listed = [e for e in listed if not reports_view.episode_hidden(e, nations_)]
+            if LABEL_KEY_FILTER:
+                # Switch on: the tier route's rule, a key the viewer is
+                # admitted to. A missing key is hidden.
+                admitted_ = set(_admitted_keys(_viewer(decision)))
+                is_hidden = lambda e: e["labels"].get("label_key") not in admitted_  # noqa: E731
+            else:
+                nations_ = decision["allowed_nations"]
+                is_hidden = lambda e: reports_view.episode_hidden(e, nations_)  # noqa: E731
+            hidden = [e for e in listed if is_hidden(e)]
+            listed = [e for e in listed if not is_hidden(e)]
         asset_ids = sorted({e["asset_id"] for e in listed if e.get("asset_id")})
         door, pane = _reports_pane(asset_ids) if asset_ids else (reports_view.DOOR_OK, None)
         body = reports_view.build_reports(
@@ -4922,7 +5062,7 @@ class Pep(BaseHTTPRequestHandler):
                         policy_version=decision["policy_version"],
                         corpus_version=decision["corpus_version"],
                         allowed_nations=decision["allowed_nations"],
-                        **(_key_fields(decision["allowed_nations"]) if tier_route else {}),
+                        **(_key_fields(_viewer(decision)) if tier_route else {}),
                         shown=len(body["reports"]) - len(hidden), withheld=withheld,
                         unkeyed_ledger=unkeyed,
                         unmatched_ledger=len(body["unmatched_ledger"]))
@@ -5376,7 +5516,7 @@ class Pep(BaseHTTPRequestHandler):
             else:
                 policy_clause = f"{col} = {_sql_str(subject)}"
         else:
-            policy_clause = row_filter(decision["allowed_nations"])
+            policy_clause = row_filter(_viewer(decision))
 
         client_where = (params.get("where") or [None])[0]
         where = compose(client_where, policy_clause) if policy_clause else client_where
@@ -5526,7 +5666,7 @@ class Pep(BaseHTTPRequestHandler):
                             policy_version=decision["policy_version"],
                             corpus_version=decision["corpus_version"],
                             allowed_nations=decision["allowed_nations"],
-                            **(_key_fields(decision["allowed_nations"])
+                            **(_key_fields(_viewer(decision))
                                if cls == "nation" else {}),
                             upstream_error=_scrub(exc))
             self.send_response(502)
@@ -5545,7 +5685,7 @@ class Pep(BaseHTTPRequestHandler):
                         corpus_version=decision["corpus_version"],
                         role=decision["role"],
                         allowed_nations=decision["allowed_nations"],
-                        **(_key_fields(decision["allowed_nations"])
+                        **(_key_fields(_viewer(decision))
                            if cls == "nation" else {}),
                         predicate=logged_where, shape_handle=new_handle or None)
 
@@ -5640,7 +5780,26 @@ class Pep(BaseHTTPRequestHandler):
             log.info("shape served resource=%s bytes=%d", table, sent)
 
 
+def _load_label_policy_at_start() -> None:
+    """Set LABEL_POLICY from OPENDDIL_LABEL_POLICY_FILE, only when the key
+    filter is on. A load failure logs the reason codes and exits non-zero:
+    the gateway does not start."""
+    global LABEL_POLICY
+    if not LABEL_POLICY_FILE:
+        return
+    if not LABEL_KEY_FILTER:
+        log.info("OPENDDIL_LABEL_POLICY_FILE is set and ignored: the label key "
+                 "filter is off")
+        return
+    try:
+        LABEL_POLICY = _load_label_policy(LABEL_POLICY_FILE)
+    except LabelPolicyError as exc:
+        log.error("label policy file refused (%s); not starting", exc)
+        raise SystemExit(2) from None
+
+
 def main() -> None:
+    _load_label_policy_at_start()
     log.info("read-path PEP listening on :%s", LISTEN_PORT)
     log.info("  electric:  %s secret=%s", ELECTRIC,
              "configured" if ELECTRIC_SECRET else "none")
@@ -5648,6 +5807,11 @@ def main() -> None:
     log.info("  picture: %s (%d mapped clients)", PICTURE_URL or "(none)",
              len(PICTURE_CLIENTS))
     log.info("  topaz:     %s", TOPAZ)
+    if LABEL_POLICY is None:
+        log.info("  label policy: not loaded (nation-only rule)")
+    else:
+        log.info("  label policy: loaded id=%s dimensions=%s", LABEL_POLICY.policy_id,
+                 ",".join(d.name for d in LABEL_POLICY.declaration.dimensions))
     # THE AUTH MODE IS ANNOUNCED AT BOOT, ONCE, LOUDLY. An operator asking
     # "is this thing actually authenticating?" should not have to infer the
     # answer from a request that happened to fail.

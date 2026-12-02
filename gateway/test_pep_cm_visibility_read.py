@@ -27,7 +27,7 @@ from pathlib import Path
 import pytest
 
 ASSET = "dis:1:1:4773"
-NATIONS = ["ATL"]
+NATIONS = {"nation": ["ATL"]}
 
 UP_TO_DATE = {"headers": {"control": "up-to-date"}}
 MUST_REFETCH = {"headers": {"control": "must-refetch"}}

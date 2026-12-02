@@ -344,7 +344,7 @@ def test_vectors_file_is_the_one_the_design_names():
 # ---- check 4 ---------------------------------------------------------------
 def test_check4_zero_registry_rows_is_false(on):
     state["registry"] = []
-    assert on.row_filter(["ATL"]) == "false"
+    assert on.row_filter({"nation": ["ATL"]}) == "false"
 
 
 class _Clock:
@@ -375,60 +375,60 @@ def _registry_reads():
 
 def test_check4_registry_never_read_is_false(on, clock):
     state["registry_error"] = True
-    assert on.row_filter(["ATL"]) == "false"
+    assert on.row_filter({"nation": ["ATL"]}) == "false"
     state["registry_error"] = False
     clock.now += 1.0                                  # past the 0.5 s backoff
-    assert on.row_filter(["ATL"]).startswith("label_key IN (")   # a later read heals it
+    assert on.row_filter({"nation": ["ATL"]}).startswith("label_key IN (")   # a later read heals it
 
 
 def test_below_the_refresh_interval_makes_no_read(on, clock):
-    on.row_filter(["ATL"])
+    on.row_filter({"nation": ["ATL"]})
     clock.now += 0.9
-    on.row_filter(["ATL"])
+    on.row_filter({"nation": ["ATL"]})
     assert _registry_reads() == 1
 
 
 def test_at_the_refresh_interval_reads_and_serves_the_new_rows(on, clock):
-    assert on.row_filter(["ATL"]).startswith("label_key IN (")
+    assert on.row_filter({"nation": ["ATL"]}).startswith("label_key IN (")
     state["registry"] = []
     clock.now += 1.0
-    assert on.row_filter(["ATL"]) == "false"          # the new (empty) rows are served
+    assert on.row_filter({"nation": ["ATL"]}) == "false"          # the new (empty) rows are served
     assert _registry_reads() == 2
 
 
 def test_failed_refresh_below_the_ttl_serves_the_earlier_keys_and_backs_off(on, clock, caplog):
-    first = on.row_filter(["ATL"])
+    first = on.row_filter({"nation": ["ATL"]})
     state["registry_error"] = True
     clock.now += 6.0
     with caplog.at_level("WARNING", logger="pep"):
-        assert on.row_filter(["ATL"]) == first
+        assert on.row_filter({"nation": ["ATL"]}) == first
     assert any("refresh failed (attempt 1), serving the last copy until it expires in 4.0 s"
                in r.getMessage() for r in caplog.records)
     reads = _registry_reads()
     clock.now += 0.4                                  # inside the 0.5 s backoff
-    assert on.row_filter(["ATL"]) == first
+    assert on.row_filter({"nation": ["ATL"]}) == first
     assert _registry_reads() == reads
 
 
 def test_failed_refresh_at_the_ttl_denies(on, clock, caplog):
-    on.row_filter(["ATL"])
+    on.row_filter({"nation": ["ATL"]})
     state["registry_error"] = True
     clock.now += 10.0
     with caplog.at_level("ERROR", logger="pep"):
-        assert on.row_filter(["ATL"]) == "false"
-        assert on.admitted_key_count(["ATL"]) == 0
+        assert on.row_filter({"nation": ["ATL"]}) == "false"
+        assert on.admitted_key_count({"nation": ["ATL"]}) == 0
     assert any("read failed (attempt 1), denying labelled reads" in r.getMessage()
                for r in caplog.records)
 
 
 def test_past_the_ttl_inside_a_backoff_makes_no_read_and_denies(on, clock):
-    on.row_filter(["ATL"])
+    on.row_filter({"nation": ["ATL"]})
     state["registry_error"] = True
     clock.now += 10.0
-    assert on.row_filter(["ATL"]) == "false"
+    assert on.row_filter({"nation": ["ATL"]}) == "false"
     reads = _registry_reads()
     clock.now += 0.4
-    assert on.row_filter(["ATL"]) == "false"
+    assert on.row_filter({"nation": ["ATL"]}) == "false"
     assert _registry_reads() == reads
 
 
@@ -436,25 +436,25 @@ def test_backoff_delays_double_and_cap_at_30(on, clock):
     state["registry_error"] = True
     delays = []
     for _ in range(9):
-        on.row_filter(["ATL"])
+        on.row_filter({"nation": ["ATL"]})
         delays.append(on._label_registry_next_try - clock.now)
         clock.now = on._label_registry_next_try
     assert delays == [0.5, 1, 2, 4, 8, 16, 30, 30, 30]
 
 
 def test_success_after_failures_resets_the_backoff_and_logs(on, clock, caplog):
-    on.row_filter(["ATL"])
+    on.row_filter({"nation": ["ATL"]})
     state["registry_error"] = True
     clock.now += 6.0
-    on.row_filter(["ATL"])
+    on.row_filter({"nation": ["ATL"]})
     clock.now = on._label_registry_next_try
-    on.row_filter(["ATL"])
+    on.row_filter({"nation": ["ATL"]})
     assert on._label_registry_failures == 2
     state["registry_error"] = False
     state["registry"] = []
     clock.now = on._label_registry_next_try
     with caplog.at_level("INFO", logger="pep"):
-        assert on.row_filter(["ATL"]) == "false"      # the new rows are served
+        assert on.row_filter({"nation": ["ATL"]}) == "false"      # the new rows are served
     assert on._label_registry_failures == 0 and on._label_registry_next_try == 0.0
     assert any("label registry read succeeded after 2 failed attempts" in r.getMessage()
                for r in caplog.records)
@@ -462,44 +462,44 @@ def test_success_after_failures_resets_the_backoff_and_logs(on, clock, caplog):
 
 def test_never_read_failure_is_false_and_the_backoff_holds(on, clock):
     state["registry_error"] = True
-    assert on.row_filter(["ATL"]) == "false"
+    assert on.row_filter({"nation": ["ATL"]}) == "false"
     reads = _registry_reads()
     clock.now += 0.4
-    assert on.row_filter(["ATL"]) == "false"
+    assert on.row_filter({"nation": ["ATL"]}) == "false"
     assert _registry_reads() == reads
 
 
 def test_check4_ttl_serves_the_cache(on, monkeypatch):
     monkeypatch.setattr(on, "LABEL_REGISTRY_REFRESH_S", 300.0)
     monkeypatch.setattr(on, "LABEL_REGISTRY_MAX_STALE_S", 600.0)
-    on.row_filter(["ATL"])
-    on.row_filter(["ATL", "BDR"])
+    on.row_filter({"nation": ["ATL"]})
+    on.row_filter({"nation": ["ATL", "BDR"]})
     assert [r["table"] for r in state["shape_reads"]].count("label_registry") == 1
     read = next(r for r in state["shape_reads"] if r["table"] == "label_registry")
     assert read["where"] == "true" and read["columns"] == ["label_key", "label"]
 
 
 def test_check4_nation_order_does_not_change_the_text(on):
-    a, b = on.row_filter(["ATL", "BDR"]), on.row_filter(["BDR", "ATL"])
+    a, b = on.row_filter({"nation": ["ATL", "BDR"]}), on.row_filter({"nation": ["BDR", "ATL"]})
     assert a == b
     keys = [k.strip("'") for k in a[len("label_key IN ("):-1].split(", ")]
     assert keys == sorted(set(keys)) and len(keys) >= 3
 
 
 def test_check4_empty_nations_and_no_admitted_keys_are_false(on):
-    assert on.row_filter([]) == "false"
-    assert on.row_filter(["CYR"]) == "false"
-    assert on.admitted_key_count(["CYR"]) == 0
+    assert on.row_filter({"nation": []}) == "false"
+    assert on.row_filter({"nation": ["CYR"]}) == "false"
+    assert on.admitted_key_count({"nation": ["CYR"]}) == 0
 
 
 def test_check4_body_may_arrive_as_a_string_or_a_dict(on):
     state["registry"] = _registry_rows(as_string=False)
-    as_dict = on.row_filter(["ATL"])
+    as_dict = on.row_filter({"nation": ["ATL"]})
     on._label_registry_cache = None
     on._label_registry_failures = 0
     on._label_registry_next_try = 0.0
     state["registry"] = _registry_rows(as_string=True)
-    assert on.row_filter(["ATL"]) == as_dict
+    assert on.row_filter({"nation": ["ATL"]}) == as_dict
 
 
 def _body(author, release):
@@ -515,13 +515,13 @@ def test_check4_a_body_of_the_wrong_shape_is_not_admitted(on):
         {"label_key": "k-5", "label": _body("ATL", [1])},
         {"label_key": "k-6", "label": json.dumps([1])},
         {"label_key": None, "label": _body("ATL", None)}]
-    assert on.row_filter(["ATL"]) == "false"
+    assert on.row_filter({"nation": ["ATL"]}) == "false"
 
 
 def test_check4_empty_author_admits_nothing_by_itself(on):
     state["registry"] = [{"label_key": "k-e", "label": _body("", None)}]
-    assert on.row_filter([""]) == "false"
-    assert on.row_filter(["ATL"]) == "false"
+    assert on.row_filter({"nation": [""]}) == "false"
+    assert on.row_filter({"nation": ["ATL"]}) == "false"
 
 
 NATION_SETS = [[], ["ATL"], ["BDR"], ["ATL", "BDR"], ["CYR"]]
@@ -552,7 +552,7 @@ def test_check4_truth_table_against_the_vectors(on):
                 if by_predicate:   # no key, so the key rule admits nothing here
                     differ.add(v["name"])
                 continue
-            by_key = v["label_key"] in on._admitted_keys(nations)
+            by_key = v["label_key"] in on._admitted_keys({"nation": nations})
             assert by_key == by_predicate, (v["name"], nations)
     assert differ == set(NO_KEY_ADMITTED_BY_PREDICATE), differ
 
@@ -590,7 +590,7 @@ def test_decision_line_switch_on(on, caplog):
     assert lines
     d = lines[-1]
     assert d["filter"] == "key" and isinstance(d["admitted_keys"], int)
-    assert d["admitted_keys"] == on.admitted_key_count(["ATL", "BDR"]) > 0
+    assert d["admitted_keys"] == on.admitted_key_count({"nation": ["ATL", "BDR"]}) > 0
     assert not any("lk1:" in m for m in raw)
     assert "label_key IN (<admitted keys>)" in d["predicate"]
     # and the upstream request did carry the real filter
@@ -639,7 +639,7 @@ def test_reports_tier_with_no_registry_lists_nothing(on, monkeypatch):
 
 def test_reports_tier_past_expiry_with_a_failing_refresh_lists_nothing(on, clock, monkeypatch):
     state["report_rows"] = _report_rows_with_keys()
-    on.row_filter(["ATL"])                            # cache filled
+    on.row_filter({"nation": ["ATL"]})                            # cache filled
     state["registry_error"] = True
     clock.now += 10.0
     monkeypatch.setattr(on, "PEP_TIER", "hub")
@@ -675,12 +675,12 @@ def test_registry_settings_refused_at_import(refresh, max_stale):
 
 
 def test_refresh_and_max_stale_are_independent(on, clock):
-    on.row_filter(["ATL"])
+    on.row_filter({"nation": ["ATL"]})
     state["registry_error"] = True
     clock.now += 1.0                                  # at refresh: a read, which fails
-    assert on.row_filter(["ATL"]).startswith("label_key IN (")   # copy served, below max
+    assert on.row_filter({"nation": ["ATL"]}).startswith("label_key IN (")   # copy served, below max
     assert _registry_reads() == 2
     clock.now += 8.9                                  # age 9.9, still below max
-    assert on.row_filter(["ATL"]).startswith("label_key IN (")
+    assert on.row_filter({"nation": ["ATL"]}).startswith("label_key IN (")
     clock.now += 0.1                                  # age 10.0, at max
-    assert on.row_filter(["ATL"]) == "false"
+    assert on.row_filter({"nation": ["ATL"]}) == "false"
