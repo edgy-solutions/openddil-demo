@@ -46,9 +46,9 @@ def _amend_shape(table, where, columns, default_key):
         state["shape_reads"].append((table, where, columns))
         if state.get("electric_down"):
             raise state["electric_down"]
-        a = re.search(r"asset_id = '((?:[^']|'')*)'", where).group(1).replace("''", "'")
-        e = re.search(r"edge_id = '((?:[^']|'')*)'", where).group(1).replace("''", "'")
-        rows = [r for r in state["decl_rows"] if r["asset_id"] == a and r["edge_id"] == e]
+        lit = state["pep"]._sql_str
+        rows = [r for r in state["decl_rows"] if "asset_id = " + lit(r["asset_id"]) + " AND" in where
+                and "edge_id = " + lit(r["edge_id"]) + ")" in where]
         m = re.search(r"originator_nation IN \(([^)]*)\)", where)
         nations = re.findall(r"'([^']*)'", m.group(1)) if m else []
         pep = state["pep"]
