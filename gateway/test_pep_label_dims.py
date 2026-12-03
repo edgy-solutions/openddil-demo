@@ -159,6 +159,7 @@ def env(rig, monkeypatch, tmp_path):
     monkeypatch.setattr(pep, "_follow_shape", _fake_shape)
     monkeypatch.setattr(pep, "LABEL_KEY_FILTER", True)
     monkeypatch.setattr(pep, "LABEL_POLICY", pep._load_label_policy(str(POLICY_JSON)))
+    monkeypatch.setattr(pep, "LABEL_POLICIES", None)
     monkeypatch.setattr(pep, "PEP_TIER", "hub")
     monkeypatch.setattr(pep, "LABELED_TABLES", set(pep.LABELED_TABLES) | {"telemetry_latest_state"})
     bdir = tmp_path / "baselines"
@@ -507,6 +508,11 @@ def _hier_policy(env, tmp_path):
     return env._load_label_policy(str(p))
 
 
+def _policy_viewer(env, pol, levels):
+    return env._policy_viewer(
+        env._viewer({"allowed_nations": ["ATL"], "holds": {"level": levels}}), pol)
+
+
 def test_a_hierarchical_hold_is_passed_as_its_one_level(env, monkeypatch, tmp_path):
     from openddil_labels.stamp import Stamped, declared_from_row, stamp  # noqa: PLC0415
 
@@ -521,13 +527,13 @@ def test_a_hierarchical_hold_is_passed_as_its_one_level(env, monkeypatch, tmp_pa
         holds = {} if levels is None else {"level": levels}
         return env._admitted_keys(env._viewer({"allowed_nations": ["ATL"], "holds": holds}))
 
-    assert env._viewer({"allowed_nations": ["ATL"], "holds": {"level": ["L3"]}})["level"] == "L3"
+    assert _policy_viewer(env, pol, ["L3"])["level"] == "L3"
     assert keys(["L3"]) == [st.label_key]
     assert keys(["L2"]) == [st.label_key]
     assert keys(["L1"]) == []
     assert keys(None) == []
     # Two levels are ambiguous: dropped, so nothing under that dimension admits.
-    assert "level" not in env._viewer({"allowed_nations": ["ATL"], "holds": {"level": ["L1", "L3"]}})
+    assert "level" not in _policy_viewer(env, pol, ["L1", "L3"])
     assert keys(["L1", "L3"]) == []
 
 
@@ -559,7 +565,8 @@ def test_a_zero_level_hold_is_counted_and_logged(env, monkeypatch, tmp_path, cap
     monkeypatch.setattr(env, "LABEL_POLICY", _hier_policy(env, tmp_path))
     before = _drop_count(env)
     with caplog.at_level(logging.WARNING, logger=env.log.name):
-        assert "level" not in _viewer_with_level(env, [])
+        viewer = _viewer_with_level(env, [])
+    assert "level" not in env._policy_viewer(viewer, env.LABEL_POLICY)
     assert _drop_count(env) == before + 1
     assert any("0 levels" in r.getMessage() for r in caplog.records)
 
@@ -568,7 +575,8 @@ def test_a_one_level_hold_is_not_counted_and_not_logged(env, monkeypatch, tmp_pa
     monkeypatch.setattr(env, "LABEL_POLICY", _hier_policy(env, tmp_path))
     before = _drop_count(env)
     with caplog.at_level(logging.WARNING, logger=env.log.name):
-        assert _viewer_with_level(env, ["L2"])["level"] == "L2"
+        viewer = _viewer_with_level(env, ["L2"])
+    assert env._policy_viewer(viewer, env.LABEL_POLICY)["level"] == "L2"
     assert _drop_count(env) == before
     assert not [r for r in caplog.records if r.levelno == logging.WARNING]
 

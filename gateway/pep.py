@@ -74,6 +74,7 @@ import urllib.parse
 import urllib.request
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import NamedTuple
 
 import egress_view
 import manual_qa
@@ -1505,29 +1506,37 @@ _hold_drop_lock = threading.Lock()
 
 
 def _viewer(decision: dict) -> dict:
-    """The admission viewer of a decision: its nations and its holds.
+    """The admission viewer of a decision: its nations and its holds, each a
+    list. Two held policies may type one dimension name differently, so a
+    hierarchical hold is turned into its one level per policy, by
+    _policy_viewer, and not here.
 
-    A hierarchical dimension is held at ONE level, and admission compares
-    that single level, so a hold under a hierarchical dimension of the loaded
-    policy is passed as its one value. A hold naming more than one level is
-    ambiguous and is dropped, counted and logged, which admits nothing under
-    that dimension. The log and the counter name the dimension and the number
-    of levels, never a level value."""
+    A hold under a name some held policy types hierarchical that names any
+    number of levels but one is ambiguous. It admits nothing under that
+    policy, and it is counted and logged here, once per dimension, with the
+    dimension and the number of levels, never a level value."""
     viewer = {"nation": list(decision["allowed_nations"]), **decision.get("holds", {})}
-    if LABEL_POLICY is not None:
-        for dim in LABEL_POLICY.declaration.dimensions:
-            if dim.type == "hierarchical" and dim.name in viewer:
-                held = viewer[dim.name]
-                if isinstance(held, list) and len(held) == 1:
-                    viewer[dim.name] = held[0]
-                else:
-                    levels = len(held) if isinstance(held, list) else 0
-                    del viewer[dim.name]
-                    with _hold_drop_lock:
-                        _hold_dropped[dim.name] = _hold_dropped.get(dim.name, 0) + 1
-                    log.warning("label hold dropped: dimension=%s names %d levels; "
-                                "a hierarchical hold names one", dim.name, levels)
+    hier = {d.name for p in (_held_policies() or {}).values()
+            for d in p.declaration.dimensions if d.type == "hierarchical"}
+    for name in sorted(hier & set(viewer)):
+        if len(viewer[name]) != 1:
+            with _hold_drop_lock:
+                _hold_dropped[name] = _hold_dropped.get(name, 0) + 1
+            log.warning("label hold dropped: dimension=%s names %d levels; "
+                        "a hierarchical hold names one", name, len(viewer[name]))
     return viewer
+
+
+def _policy_viewer(viewer: dict, policy: Policy) -> dict:
+    """`viewer` as `policy` types it: a hierarchical hold is its one level,
+    and is left out when it names any other number of levels."""
+    out = dict(viewer)
+    for dim in policy.declaration.dimensions:
+        if dim.type == "hierarchical" and dim.name in out:
+            held = out.pop(dim.name)
+            if isinstance(held, list) and len(held) == 1:
+                out[dim.name] = held[0]
+    return out
 
 
 # --- predicate composition --------------------------------------------------
@@ -2153,6 +2162,32 @@ _label_registry_next_try: float = 0.0
 # None means the nation-only rule of the first slice.
 LABEL_POLICY_FILE = os.environ.get("OPENDDIL_LABEL_POLICY_FILE", "").strip()
 LABEL_POLICY: Policy | None = None
+# Several held policies: OPENDDIL_LABEL_POLICY_SET names one JSON index and its
+# policy files sit beside it. One file is `active` (the ingest stamp uses only
+# that one) and one is `no_body` (the nation-only policy a row with no body is
+# decided under). Each label body is judged under the policy it names, so rows
+# keyed before an activation stay decidable after it. Setting both variables
+# is a start refusal.
+LABEL_POLICY_SET = os.environ.get("OPENDDIL_LABEL_POLICY_SET", "").strip()
+
+
+class PolicySet(NamedTuple):
+    policies: dict  # policy id -> Policy
+    active: str     # the active policy's id
+    no_body: str    # the nation-only policy's id
+
+
+LABEL_POLICIES: PolicySet | None = None
+
+
+def _held_policies() -> dict | None:
+    """{policy id: Policy} of every policy this gateway judges by, or None for
+    the nation-only rule of the first slice."""
+    if LABEL_POLICIES is not None:
+        return LABEL_POLICIES.policies
+    if LABEL_POLICY is not None:
+        return {LABEL_POLICY.policy_id: LABEL_POLICY}
+    return None
 
 
 class LabelPolicyError(Exception):
@@ -2169,10 +2204,9 @@ def _no_duplicate_keys(pairs):
     return out
 
 
-def _load_label_policy(path: str) -> Policy:
-    """Read, parse and validate the policy file. Any failure raises
-    LabelPolicyError carrying reason codes: a fixed code, or for a
-    PolicyError each problem's member and reason (never its message)."""
+def _read_json_file(path: str):
+    """The parsed JSON document at `path`, duplicate keys refused, or
+    LabelPolicyError with a fixed reason code."""
     try:
         with open(path, "rb") as fh:
             raw = fh.read()
@@ -2183,14 +2217,58 @@ def _load_label_policy(path: str) -> Policy:
     except UnicodeDecodeError:
         raise LabelPolicyError("file_not_utf8") from None
     try:
-        data = json.loads(text, object_pairs_hook=_no_duplicate_keys)
+        return json.loads(text, object_pairs_hook=_no_duplicate_keys)
     except ValueError as exc:
         code = "duplicate_key" if str(exc) == "duplicate_key" else "json_malformed"
         raise LabelPolicyError(code) from None
+
+
+def _load_label_policy(path: str) -> Policy:
+    """Read, parse and validate the policy file. Any failure raises
+    LabelPolicyError carrying reason codes: a fixed code, or for a
+    PolicyError each problem's member and reason (never its message)."""
+    data = _read_json_file(path)
     try:
         return policy_from_data(data)
     except PolicyError as exc:
         raise LabelPolicyError("; ".join(f"{p.member}: {p.reason}" for p in exc.problems)) from None
+
+
+def _plain_name(x) -> bool:
+    return (isinstance(x, str) and x not in ("", ".", "..")
+            and not any(c in x for c in "/\\:\0"))
+
+
+def _load_label_policy_set(path: str) -> PolicySet:
+    """The held policies the index at `path` names, or LabelPolicyError.
+
+    The index is {"policy_set": {"active": f, "no_body": f, "files": [f, ...]}},
+    each f a plain file name beside the index. All of it loads or none of it
+    does: a gateway never starts with a shorter list than it was given."""
+    data = _read_json_file(path)
+    idx = data.get("policy_set") if isinstance(data, dict) and len(data) == 1 else None
+    if not isinstance(idx, dict) or set(idx) != {"active", "no_body", "files"}:
+        raise LabelPolicyError("policy_set_malformed")
+    files = idx["files"]
+    if (not isinstance(files, list) or not files or not all(_plain_name(f) for f in files)
+            or len(set(files)) != len(files)):
+        raise LabelPolicyError("policy_set_files_malformed")
+    for role in ("active", "no_body"):
+        if not isinstance(idx[role], str) or idx[role] not in files:
+            raise LabelPolicyError(f"policy_set_{role}_not_in_files")
+    by_file: dict = {}
+    for i, name in enumerate(files):
+        try:
+            by_file[name] = _load_label_policy(os.path.join(os.path.dirname(path), name))
+        except LabelPolicyError as exc:
+            raise LabelPolicyError(f"policy_set.files[{i}]: {exc}") from None
+    policies = {p.policy_id: p for p in by_file.values()}
+    if len(policies) != len(files):
+        raise LabelPolicyError("policy_set_duplicate_policy_id")
+    no_body = by_file[idx["no_body"]]
+    if [d.name for d in no_body.declaration.dimensions] != ["nation"]:
+        raise LabelPolicyError("policy_set_no_body_not_nation_only")
+    return PolicySet(policies, by_file[idx["active"]].policy_id, no_body.policy_id)
 
 
 def _registry_row(row: dict) -> tuple | None:
@@ -2289,12 +2367,14 @@ def _need_viewer(viewer) -> dict:
 def _admitted_keys(viewer: dict) -> list[str]:
     """The distinct label keys this viewer is admitted to, in code-point order
     (the same as "C" order for UTF-8). With no policy loaded, the nation test
-    of `policy_predicate`, per label; with one, the vendored admission."""
+    of `policy_predicate`, per label; with any, the vendored admission, each
+    label under the policy its body names."""
     viewer = _need_viewer(viewer)
     entries = _label_registry()
     if not entries:
         return []
-    if LABEL_POLICY is None:
+    held = _held_policies()
+    if held is None:
         n = set(viewer.get("nation", ()))
         if not n:
             return []
@@ -2307,7 +2387,15 @@ def _admitted_keys(viewer: dict) -> list[str]:
             if (author and author in n) or (release is not None and release & n):
                 out.add(k)
         return sorted(out)
-    return _label_pdp.admitted_keys(viewer, entries, {LABEL_POLICY.policy_id: LABEL_POLICY})
+    # One viewer and one call per held policy. admitted_keys skips every entry
+    # whose body names a policy other than the one it is given, so each entry
+    # is judged under its own policy and under no other, and an entry naming a
+    # policy that is not held is admitted for nobody.
+    out = set()
+    for pid, policy in held.items():
+        out.update(_label_pdp.admitted_keys(_policy_viewer(viewer, policy), entries,
+                                            {pid: policy}))
+    return sorted(out)
 
 
 def admitted_key_count(viewer: dict) -> int:
@@ -5802,18 +5890,26 @@ class Pep(BaseHTTPRequestHandler):
 
 
 def _load_label_policy_at_start() -> None:
-    """Set LABEL_POLICY from OPENDDIL_LABEL_POLICY_FILE, only when the key
-    filter is on. A load failure logs the reason codes and exits non-zero:
-    the gateway does not start."""
-    global LABEL_POLICY
-    if not LABEL_POLICY_FILE:
+    """Set LABEL_POLICIES from OPENDDIL_LABEL_POLICY_SET, or LABEL_POLICY from
+    OPENDDIL_LABEL_POLICY_FILE, only when the key filter is on. Both set, or a
+    load failure, logs the reason codes and exits non-zero: the gateway does
+    not start."""
+    global LABEL_POLICY, LABEL_POLICIES
+    given = [n for n, v in (("OPENDDIL_LABEL_POLICY_SET", LABEL_POLICY_SET),
+                            ("OPENDDIL_LABEL_POLICY_FILE", LABEL_POLICY_FILE)) if v]
+    if not given:
         return
     if not LABEL_KEY_FILTER:
-        log.info("OPENDDIL_LABEL_POLICY_FILE is set and ignored: the label key "
-                 "filter is off")
+        for name in given:
+            log.info("%s is set and ignored: the label key filter is off", name)
         return
     try:
-        LABEL_POLICY = _load_label_policy(LABEL_POLICY_FILE)
+        if len(given) > 1:
+            raise LabelPolicyError("both_policy_variables_set")
+        if LABEL_POLICY_SET:
+            LABEL_POLICIES = _load_label_policy_set(LABEL_POLICY_SET)
+        else:
+            LABEL_POLICY = _load_label_policy(LABEL_POLICY_FILE)
     except LabelPolicyError as exc:
         log.error("label policy file refused (%s); not starting", exc)
         raise SystemExit(2) from None
@@ -5828,7 +5924,11 @@ def main() -> None:
     log.info("  picture: %s (%d mapped clients)", PICTURE_URL or "(none)",
              len(PICTURE_CLIENTS))
     log.info("  topaz:     %s", TOPAZ)
-    if LABEL_POLICY is None:
+    if LABEL_POLICIES is not None:
+        log.info("  label policies: held=%s active=%s no_body=%s",
+                 ",".join(sorted(LABEL_POLICIES.policies)), LABEL_POLICIES.active,
+                 LABEL_POLICIES.no_body)
+    elif LABEL_POLICY is None:
         log.info("  label policy: not loaded (nation-only rule)")
     else:
         log.info("  label policy: loaded id=%s dimensions=%s", LABEL_POLICY.policy_id,
