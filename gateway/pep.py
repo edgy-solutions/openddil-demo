@@ -95,7 +95,9 @@ from openddil_labels.door import (  # noqa: E402
     check_site_dims, check_site_withdrawal)
 from dis_assign.assign import _parse_match as _sidecar_parse_match  # noqa: E402
 from openddil_labels.admission import DIMENSION_UNDECLARED, VALUE_OUT_OF_VOCABULARY  # noqa: E402
+from openddil_labels.lk1 import compile_lk1  # noqa: E402
 from openddil_labels.policy import Policy, PolicyError, policy_from_data  # noqa: E402
+from openddil_labels.stamp import Stamped, declared_from_row, stamp  # noqa: E402
 
 # --- configuration ----------------------------------------------------------
 ELECTRIC = os.environ["OPENDDIL_ELECTRIC_URL"].rstrip("/")
@@ -2398,8 +2400,11 @@ def _admitted_keys(viewer: dict) -> list[str]:
     (the same as "C" order for UTF-8). With no policy loaded, the nation test
     of `policy_predicate`, per label; with any, the vendored admission, each
     label under the policy its body names."""
-    viewer = _need_viewer(viewer)
-    entries = _label_registry()
+    return _judged_keys(_need_viewer(viewer), _label_registry())
+
+
+def _judged_keys(viewer: dict, entries: list[tuple] | None) -> list[str]:
+    """The keys of `entries` ((key, body) pairs) this viewer is admitted to."""
     if not entries:
         return []
     held = _held_policies()
@@ -3387,8 +3392,49 @@ def _site_nations(wire: dict) -> list[str]:
 def _site_visibility(decision: dict) -> str:
     """The rows this subject may see: an exemption (it carries no label), or one
     the nation predicate admits. The table has no label_key column, so the
-    viewer's label-key row filter is not used."""
+    viewer's label-key row filter is not used. With the key filter on this only
+    narrows the read, and _site_admitted decides each row."""
     return "kind IN ('exemption') OR (" + policy_predicate(decision["allowed_nations"]) + ")"
+
+
+def _site_entry(labels: dict, under: str | None) -> tuple | None:
+    """The (key, body) a record labelled as this declaration would be stored
+    with, or None when it would get no key. With no dims that is the store's
+    rule for a row with no body: the nation-only policy's lk1 body. With dims it
+    is the stamp under `declared_under`; a policy this gateway does not hold, or
+    values that policy does not accept, give None."""
+    held = _held_policies()
+    nation, rel = labels["originator_nation"], labels["releasable_to"]
+    if "dims" not in labels:
+        if LABEL_POLICIES is not None:
+            pid = LABEL_POLICIES.no_body
+        else:
+            # With no policy loaded the nation test reads no policy id.
+            pid = LABEL_POLICY.policy_id if LABEL_POLICY is not None else "nation-only"
+        return compile_lk1(pid, nation, rel)
+    policy = (held or {}).get(under)
+    if policy is None:
+        return None
+    got = stamp(declared_from_row(nation, rel, labels["dims"]), policy, life=None)
+    return (got.label_key, got.body) if isinstance(got, Stamped) else None
+
+
+def _site_admitted(decision: dict, wires: list[dict]) -> list[dict]:
+    """Of these decoded declarations, the ones this subject may see. With the
+    key filter off: all of them, since _site_visibility has decided. With it on:
+    each on its own labels, by the same judgment as a stored row's label key. An
+    exemption carries no label and is shown."""
+    if not LABEL_KEY_FILTER:
+        return wires
+    viewer = _viewer(decision)
+    out = []
+    for wire in wires:
+        if wire["kind"] != "exemption":
+            entry = _site_entry(wire["labels"], wire.get("declared_under"))
+            if entry is None or not _judged_keys(viewer, [entry]):
+                continue
+        out.append(wire)
+    return out
 
 
 def _site_stamp(wire: dict, *, subject: str, role, at: datetime.datetime, reason: str) -> dict:
@@ -4822,7 +4868,7 @@ class Pep(BaseHTTPRequestHandler):
             record(409, _SITE_UNREADABLE, subject)
             return None
         wire, _at = got
-        if wire["status"] != "active" or any(
+        if not _site_admitted(decision, [wire]) or wire["status"] != "active" or any(
                 n not in decision["allowed_nations"] for n in _site_nations(wire)):
             record(404, _SITE_NOT_ACTIVE, subject)
             return None
@@ -5099,7 +5145,7 @@ class Pep(BaseHTTPRequestHandler):
             return
         body = {"owning_tier": ARRIVALS_OWNING_TIER, "root": ARRIVALS_OWNING_TIER == "root",
                 "edges": sorted(ARRIVALS_EDGES),
-                "declarations": sorted((d[0] for d in decoded),
+                "declarations": sorted(_site_admitted(decision, [d[0] for d in decoded]),
                                        key=lambda w: w["declaration_id"])}
         self._send(200, json.dumps(body).encode(), [("Content-Type", "application/json")])
 

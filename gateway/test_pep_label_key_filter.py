@@ -563,7 +563,9 @@ def test_check5_policy_predicate_has_two_named_callers():
     """row_filter is the caller for every labelled read. _site_visibility is the
     one exception: site_declaration has no label_key column, so the key filter
     cannot serve it. A third caller is a read that skips the key filter. The
-    exception itself is held to its one table."""
+    exception itself is held to its one table, and each of its callers passes
+    what it read through _site_admitted, which judges each row with the key
+    filter on."""
     src = (HERE / "pep.py").read_text(encoding="utf-8")
     lines = [ln for ln in src.splitlines() if "policy_predicate(" in ln]
     assert len(lines) == 3, lines
@@ -579,6 +581,8 @@ def test_check5_policy_predicate_has_two_named_callers():
                 and isinstance(n.func, ast.Name) and n.func.id == "_site_visibility"]
         if used:
             calls += len(used)
+            assert [n for n in ast.walk(fn) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+                    and n.func.id == "_site_admitted"], fn.name
             tables |= {n.args[0].value for n in ast.walk(fn) if isinstance(n, ast.Call)
                        and isinstance(n.func, ast.Name) and n.func.id == "_follow_shape"}
     assert (tables, calls) == ({"site_declaration"}, 2)

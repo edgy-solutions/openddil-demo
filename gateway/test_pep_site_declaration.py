@@ -106,7 +106,7 @@ def _site_shape(table, where, columns, default_key):
 @pytest.fixture
 def site(env, pep_url, monkeypatch):
     pep, _base, intake = env
-    state.update(pep=pep, site_rows=[])
+    state.update(pep=pep, site_rows=[], holds={})
     monkeypatch.setattr(pep, "SITE_DECLARATION_INTAKE_URL", intake + PATH)
     monkeypatch.setattr(pep, "SITE_DECLARE_ROLES", frozenset({"supervisor", "edge-operator"}))
     monkeypatch.setattr(pep, "_follow_shape", _site_shape)
@@ -904,6 +904,144 @@ def test_get_canonical_equals_with_dims_left_out(dsite):
     [got] = _req(dsite + "/declarations/site", "sup")[1]["declarations"]
     assert got["labels"]["dims"] == {H: ["H1"]} and got["declared_under"] == POLICY_ID
     assert _canonical(got) == _canonical(_body("rule"))
+
+
+# --- who sees a declaration with the label key filter on ------------------------
+CHAIN = json.loads((DATA / "first_dimension_chain.json").read_text(encoding="utf-8"))["cases"]
+NOT_ACTIVE = "declaration is not active at this tier"
+
+
+@pytest.fixture
+def keyed(dsite, monkeypatch):
+    """The door with dims on, and the key filter on over the same policy set."""
+    pep = state["pep"]
+    monkeypatch.setattr(pep, "LABEL_KEY_FILTER", True)
+    monkeypatch.setattr(pep, "LABEL_POLICY", None)
+    monkeypatch.setattr(pep, "LABEL_POLICIES", pep._load_label_policy_set(str(AFTER)))
+    return dsite
+
+
+def _four_rows():
+    return [_row(declaration_id="sd:tier-x:bare"),
+            _stored_rule({H: []}, declaration_id="sd:tier-x:empty"),
+            _stored_rule({H: ["H1"]}, declaration_id="sd:tier-x:held"),
+            _row(declaration_id="sd:tier-x:ex", kind="exemption", asset_id="dis:1:1:7",
+                 scope_kind=None, scope_id=None, records=None, originator_nation=None,
+                 releasable_to=None)]
+
+
+def _ids(url, subject="sup"):
+    status, out = _req(url + "/declarations/site", subject)
+    assert status == 200, out
+    return [d["declaration_id"].rsplit(":", 1)[1] for d in out["declarations"]]
+
+
+def test_keyed_get_judges_each_row_on_its_own_labels(keyed):
+    state["site_rows"] = _four_rows()
+    assert _ids(keyed) == ["bare", "empty", "ex"]
+    state["holds"] = {"sup": {H: ["H2"]}}
+    assert _ids(keyed) == ["bare", "empty", "ex"]
+    state["holds"] = {"sup": {H: ["H1"]}}
+    assert _ids(keyed) == ["bare", "empty", "ex", "held"]
+
+
+def test_the_switch_off_shows_the_row_and_sends_the_same_where(dsite, monkeypatch):
+    state["site_rows"] = _four_rows()
+    assert _ids(dsite) == ["bare", "empty", "ex", "held"]
+    pep = state["pep"]
+    off = state["shape_reads"][-1]
+    assert off[1] == pep.compose(
+        "owning_tier = 'tier-x'", "kind IN ('exemption') OR (" + pep.policy_predicate(["ATL", "BDR"]) + ")")
+    monkeypatch.setattr(pep, "_judged_keys", None)  # and nothing is judged
+    assert _ids(dsite) == ["bare", "empty", "ex", "held"]
+
+
+def test_keyed_a_hold_does_not_open_another_nations_row(keyed):
+    state["holds"] = {"op-atl": {H: ["H1"]}}
+    state["site_rows"] = [_stored_rule({H: ["H1"]}, originator_nation="BDR", releasable_to="{}")]
+    assert _ids(keyed, "op-atl") == []
+
+
+def test_keyed_a_policy_this_gateway_does_not_hold_is_admitted_for_nobody(keyed):
+    state["holds"] = {"sup": {H: ["H1"]}}
+    state["site_rows"] = [_rule_row(dims=json.dumps({H: ["H1"]}), declared_under="urn:oid:1.3.6.1.4.1.32473.99")]
+    assert _ids(keyed) == []
+
+
+@pytest.mark.parametrize("dims", [{}, {H: ["H9"]}, {H: "H1"}, {H: ["H1"], "colour": ["x"]}])
+def test_keyed_values_the_policy_does_not_accept_are_admitted_for_nobody(keyed, dims):
+    state["holds"] = {"sup": {H: ["H1", "H9"], "colour": ["x"]}}
+    state["site_rows"] = [_stored_rule(dims)]
+    assert _ids(keyed) == []
+
+
+def test_keyed_with_no_policy_loaded_only_rows_with_no_dims_are_shown(keyed, monkeypatch):
+    monkeypatch.setattr(state["pep"], "LABEL_POLICIES", None)
+    state["holds"] = {"sup": {H: ["H1"]}}
+    state["site_rows"] = _four_rows()
+    assert _ids(keyed) == ["bare", "ex"]
+
+
+def test_keyed_with_one_policy_a_row_with_no_dims_is_judged_under_it(keyed, monkeypatch):
+    pep = state["pep"]
+    monkeypatch.setattr(pep, "LABEL_POLICIES", None)
+    state["site_rows"] = _four_rows()
+    monkeypatch.setattr(pep, "LABEL_POLICY", pep._load_label_policy(str(DATA / "policy-first-dimension.json")))
+    assert _ids(keyed) == ["empty", "ex"]  # its second dimension has no value on the bare row
+    monkeypatch.setattr(pep, "LABEL_POLICY", pep._load_label_policy(str(DATA / "policy-nation-only.json")))
+    assert _ids(keyed) == ["bare", "ex"]
+
+
+@pytest.mark.parametrize("case", CHAIN, ids=lambda c: c["name"])
+def test_keyed_a_declaration_is_judged_by_the_key_a_record_with_its_labels_has(keyed, case):
+    got = state["pep"]._site_entry({"originator_nation": case["originator_nation"],
+                                    "releasable_to": case["releasable_to"],
+                                    "dims": case["dims"]}, POLICY_ID)
+    want = case["expect"]
+    assert got == ((want["label_key"], want["body"]) if "label_key" in want else None)
+
+
+def test_keyed_a_row_with_no_dims_has_the_nation_only_policys_key(keyed):
+    pep = state["pep"]
+    key, body = pep._site_entry({"originator_nation": "ATL", "releasable_to": ["BDR"]}, POLICY_ID)
+    assert key.startswith("lk1:") and body["policy"] == pep.LABEL_POLICIES.no_body != POLICY_ID
+    assert pep._site_entry({"originator_nation": "atl", "releasable_to": []}, None) is None
+
+
+HIDDEN_WRITES = [lambda i: {"declaration_id": i, "status": "withdrawn", "reason": "r"},
+                 lambda i: _body("rule", labels=_rule_labels({H: ["H1", "H2"]}), supersedes=i)]
+
+
+@pytest.mark.parametrize("write", HIDDEN_WRITES, ids=["withdraw", "supersede"])
+def test_keyed_a_hidden_row_reads_as_not_found_to_a_write(keyed, write):
+    state["site_rows"] = [_stored_rule({H: ["H1"]})]
+    status, hidden = _post(keyed, "sup", **write(OLD_ID))
+    assert (status, hidden["cause"]) == (404, NOT_ACTIVE) and not _sent()
+    state["site_rows"] = []
+    status, absent = _post(keyed, "sup", **write(OLD_ID))
+    assert status == 404
+    for out in (hidden, absent):
+        out.pop("reference", None)
+    assert hidden == absent
+    state["site_rows"] = [_stored_rule({H: ["H1"]})]
+    state["holds"] = {"sup": {H: ["H1"]}}
+    assert _post(keyed, "sup", **write(OLD_ID))[0] in (200, 201) and _sent()
+
+
+def test_keyed_an_exemption_still_counts_a_rule_the_subject_cannot_see(keyed):
+    state["site_rows"] = [_stored_rule({H: ["H1"]})]
+    assert _ids(keyed, "op-atl") == []
+    status, out = _post(keyed, "op-atl", **_body("exemption"))
+    assert (status, out["cause"]) == (403, "role_not_named_for_dimension") and not _sent()
+
+
+def test_keyed_no_value_is_logged(keyed, caplog):
+    state["site_rows"] = [_rule_row(dims=json.dumps({H: ["H1"]}), declared_under="urn:oid:1.3.6.1.4.1.32473.99"),
+                          _stored_rule({H: [CANARY]}, declaration_id="sd:tier-x:c")]
+    with caplog.at_level(logging.DEBUG):
+        assert _ids(keyed) == []
+        _post(keyed, "sup", declaration_id=OLD_ID, status="withdrawn", reason="r")
+    assert CANARY not in caplog.text and "H1" not in caplog.text
 
 
 # --- nothing private in a log line or a decision ------------------------------

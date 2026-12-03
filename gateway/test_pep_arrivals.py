@@ -39,6 +39,8 @@ class FakeTopaz(BaseHTTPRequestHandler):
         x = {"allow": bool(nations), "allowed_nations": nations,
              "subject_known": subject in ENT, "policy_version": "p1",
              "corpus_version": "c1", "role": role}
+        if subject in state.get("holds", {}):
+            x["holds"] = state["holds"][subject]
         out = json.dumps({"response": {"result": [{"bindings": {"x": x}}]}}).encode()
         self.send_response(200)
         self.send_header("Content-Length", str(len(out)))
