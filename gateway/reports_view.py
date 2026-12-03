@@ -61,7 +61,7 @@ def _pane_blocks(pane_faults: list[Any]) -> dict[tuple, Mapping[str, Any]]:
 
 def join_ledger(
     episodes: list[dict[str, Any]], pane_faults: list[Any],
-    listed_triples: set[tuple],
+    listed_triples: set[tuple], *, admitted: set[str] | None = None,
 ) -> tuple[dict[tuple[str, str], list[dict[str, Any]]], list[dict[str, Any]]]:
     """Ledger rows per episode, and the rows that fit none.
 
@@ -75,7 +75,12 @@ def join_ledger(
     Where several episodes hold it, a row joins the one whose interval holds
     its `first_recorded_at`; a row that fits none is returned in the second
     value, never dropped. A block whose triple no LISTED episode holds is
-    skipped."""
+    skipped.
+
+    With `admitted` (the label-key switch is on) a row that fits several
+    episodes joins one the viewer is NOT admitted to, if there is one: a send
+    or case row carries no label, so it is shown only when its parent is
+    admitted, and a parent in doubt is read as the hidden one."""
     by_triple: dict[tuple, list[dict[str, Any]]] = {}
     for ep in episodes:
         by_triple.setdefault(_triple(ep), []).append(ep)
@@ -90,7 +95,11 @@ def join_ledger(
                 target = holders[0]
             else:
                 when = _parse(row.get("first_recorded_at"))
-                target = next((e for e in holders if interval_holds(e, when)), None)
+                fits = [e for e in holders if interval_holds(e, when)]
+                target = fits[0] if fits else None
+                if admitted is not None:
+                    target = next((e for e in fits
+                                   if _hidden(e, [], admitted=admitted)), target)
             if target is None:
                 unmatched.append(dict(row))
             else:
@@ -275,6 +284,10 @@ def build_reports(
 ) -> dict[str, Any]:
     """The timeline of every listed episode, newest first.
 
+    `listed` is what the viewer may see: the caller has applied the label rule.
+    A joined send or case row is shown on its episode, so only when that
+    episode is listed.
+
     `door` is how the hub's pane answered: `ok` (with `pane` the parsed
     body), `unreachable` or `not_configured`. When it is not `ok` the
     hub-owned states are not drawn as queued; one state names the door."""
@@ -282,10 +295,16 @@ def build_reports(
     pane_faults = (pane or {}).get("faults") or []
     blocks = _pane_blocks(pane_faults)
     joined, unmatched_ledger = (
-        join_ledger(all_episodes, pane_faults, {_triple(e) for e in listed})
+        join_ledger(all_episodes, pane_faults, {_triple(e) for e in listed},
+                    admitted=admitted)
         if door == DOOR_OK else ({}, []))
     unmatched_given: set[tuple] = set()
     withheld = 0
+    if admitted is not None:
+        # A row that fits no episode has no parent to be admitted by: it is
+        # counted and listed as withheld, with nothing of the row.
+        withheld += len(unmatched_ledger)
+        unmatched_ledger = [{"withheld": True} for _ in unmatched_ledger]
     reports = []
     for ep in listed:
         eid = ep["episode_id"]

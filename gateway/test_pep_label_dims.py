@@ -702,3 +702,73 @@ def test_switch_off_a_record_with_a_non_admitted_key_is_shown_by_its_nation(
     assert len(_states_named(rep, "released")) == 1
     assert _states_named(rep, "disposition withheld") == []
     assert body["withheld"] == 0
+
+
+# ---- 27 extended: a send or case row is shown only when its parent is admitted
+def _at(ep, detected, cleared):
+    return {**ep, "detected_at": f"2026-11-01 {detected}:00+00",
+            "cleared_at": f"2026-11-01 {cleared}:00+00" if cleared else None}
+
+
+def _send(case, first):
+    return {"route": "to-case-desk", "event_id": f"ev-{case}", "outcome": "delivered",
+            "http_status": 202, "case_id": case, "episode_id": f"egress-{case}",
+            "recorded_at": f"2026-11-01T{first}:00+00:00",
+            "first_recorded_at": f"2026-11-01T{first}:00+00:00", "case_id_mismatch": False}
+
+
+def _two_parents(env, monkeypatch, ledger, *, subject="atl_no_holder", route="mine",
+                 open_span=("10:00", "11:00"), held_span=("12:00", "13:00")):
+    """One fault, two episodes: E-OPEN (admitted) and E-H1 (held). Returns the
+    raw body, {episode: [case ids shown]} and the body."""
+    filer = SUBJECT[subject]
+    state["episodes"] = [_at(_episode("E-OPEN", REL_KEY, filer), *open_span),
+                         _at(_episode("E-H1", H1_KEY, filer), *held_span)]
+    _, pane = _pane_for_ledger()
+    pane["faults"][0]["ledger"] = list(ledger)
+    monkeypatch.setattr(env, "_reports_pane", lambda ids: (env.reports_view.DOOR_OK, pane))
+    status, raw = _call(f"{state['base']}/reports/{route}", filer)
+    assert status == 200
+    body = json.loads(raw)
+    cases = {r["episode_id"]: [s["detail"]["case_id"] for s in r["states"]
+                               if s["state"] == "case opened"] for r in body["reports"]}
+    return raw.decode(), cases, body
+
+
+TWO_ROWS = [_send("case-open", "10:30"), _send("case-held", "12:30")]
+
+
+def test_a_held_episodes_send_and_case_rows_are_not_shown_without_the_hold(env, monkeypatch):
+    raw, cases, body = _two_parents(env, monkeypatch, TWO_ROWS)
+    assert cases["E-OPEN"] == ["case-open"]
+    assert "case-held" not in raw and "E-H1" not in raw
+    assert body["unmatched_ledger"] == []
+
+
+def test_the_holder_is_shown_both_episodes_rows(env, monkeypatch):
+    _, cases, _ = _two_parents(env, monkeypatch, TWO_ROWS, subject="atl_h1")
+    assert cases == {"E-OPEN": ["case-open"], "E-H1": ["case-held"]}
+
+
+@pytest.mark.parametrize("subject", ["atl_no_holder", "atl_h1"])
+def test_a_row_that_fits_no_episode_is_withheld_and_counted(env, monkeypatch, subject):
+    raw, _, body = _two_parents(env, monkeypatch, [_send("case-gap", "11:30")], subject=subject)
+    assert body["unmatched_ledger"] == [{"withheld": True}]
+    assert "case-gap" not in raw
+
+
+def test_a_row_that_fits_two_episodes_is_read_as_the_held_ones(env, monkeypatch):
+    spans = {"open_span": ("10:00", "13:00"), "held_span": ("10:00", "13:00")}
+    row = [_send("case-either", "10:30")]
+    raw, cases, _ = _two_parents(env, monkeypatch, row, **spans)
+    assert cases["E-OPEN"] == [] and "case-either" not in raw
+    _, cases, _ = _two_parents(env, monkeypatch, row, subject="atl_h1", **spans)
+    assert sorted(sum(cases.values(), [])) == ["case-either"]
+
+
+def test_switch_off_the_same_rows_are_shown_by_nation(env, monkeypatch):
+    monkeypatch.setattr(env, "LABEL_KEY_FILTER", False)
+    rows = [*TWO_ROWS, _send("case-gap", "11:30")]
+    _, cases, body = _two_parents(env, monkeypatch, rows)
+    assert cases == {"E-OPEN": ["case-open"], "E-H1": ["case-held"]}
+    assert [u["case_id"] for u in body["unmatched_ledger"]] == ["case-gap"]
