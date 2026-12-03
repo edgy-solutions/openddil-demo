@@ -10,10 +10,23 @@
 # (dimension_missing), not a guess (ADR-0055 s1a), and a record with no
 # originator is unlabelled (s2).
 #
-# NO POLICY FILE = NO LABEL WRITTEN. Where the file at
-# OPENDDIL_LABEL_POLICY_FILE (default /labels/policy.yaml) does not exist, the
-# record leaves unchanged and the store derives its lk1 label from the nation
-# columns, exactly as today.
+# WHICH POLICY. OPENDDIL_LABEL_POLICY_SET names one JSON index, with the policy
+# files beside it: {"policy_set": {"active", "no_body", "files"}}. The stamp
+# reads the index, then the active file only, so only the active policy's id is
+# ever stamped. Unset, it reads the one file at OPENDDIL_LABEL_POLICY_FILE
+# (default /labels/policy.yaml).
+#
+# NO POLICY = NO LABEL WRITTEN. With no index named and no file at that path,
+# the record leaves unchanged and the store derives its lk1 label from the
+# nation columns, exactly as today. An index that is named but cannot be read,
+# whose active file is missing or is not a policy, or that is set together with
+# OPENDDIL_LABEL_POLICY_FILE, is never read as "no policy": every record is
+# refused as policy_set_unreadable.
+#
+# A REFUSAL IS WRITTEN ON THE RECORD. provenance.label gets the key
+# refused:<reason> and an empty body. Without it, the store would take the
+# record for one nobody stamped, key it by nation alone, and show it to every
+# viewer its nations admit.
 #
 # The two maps are pure ports of the contracts library (openddil_labels, as of
 # contracts commit fbab484): label_compile is lk2.compile_label (with lk1's
@@ -29,7 +42,7 @@
 #   label_source          asset_declaration | file_row | sidecar_stamp | file_default
 #   label_declaration_id  the declaring asset id
 #   label_declared_under  the policy the declaration was made under
-# All four are deleted at the end. A refusal leaves label_no_key (the reason)
+# All four are deleted at the end. A refusal also leaves label_no_key (the reason)
 # and label_no_key_dimension (the dimension name, or empty) for the next
 # processors; no nation value and no dimension value is ever logged.
 # =============================================================================
@@ -321,7 +334,23 @@ processor_resources:
 
       # ---- the processor ----------------------------------------------------
       root = this
-      let pol = file(path: "${OPENDDIL_LABEL_POLICY_FILE:/labels/policy.yaml}", no_cache: true).parse_yaml().catch(null)
+      let set_path = "${OPENDDIL_LABEL_POLICY_SET:}"
+      let file_path = "${OPENDDIL_LABEL_POLICY_FILE:}"
+      let in_set = $set_path != ""
+
+      # The index. "active" names a file beside the index: a plain name, also listed in "files".
+      let index = if $in_set { file(path: $set_path, no_cache: true).parse_json().catch(null) } else { null }
+      let pset = if $index.type() == "object" { $index.policy_set } else { null }
+      let active = if $pset.type() == "object" { $pset.active } else { null }
+      let listed = if $pset.type() == "object" && $pset.files.type() == "array" { $pset.files } else { [] }
+      let active_ok = $active.type() == "string" && !$active.contains("/") && $listed.contains($active)
+      let raw = if $in_set {
+        if $file_path == "" && $active_ok { file(path: $set_path.re_replace_all("[^/]*$", "") + $active, no_cache: true).catch(null) } else { null }
+      } else {
+        file(path: if $file_path != "" { $file_path } else { "/labels/policy.yaml" }, no_cache: true).catch(null)
+      }
+      # A file that is there but is not YAML is a policy nobody can read, not "no policy".
+      let pol = if $raw != null { $raw.parse_yaml().catch("unreadable") } else { null }
 
       # The one place the clock is read. life is built only for an exporting
       # policy; it rides in the body, never in the key (ruled 2026-11-17).
@@ -334,9 +363,13 @@ processor_resources:
 
       let dims_raw = meta("label_dims")
       let dims = if $dims_raw != null { $dims_raw.parse_json().catch("malformed") } else { null }
-      let res = if $pol != null {
+      let stamped = if $raw != null {
         {"policy": $pol, "originator_nation": this.provenance.originator_nation, "releasable_to": this.provenance.releasable_to, "dims": $dims, "life": $life}.apply("label_stamp")
       } else { null }
+      # label_stamp says no_policy only for a document it cannot read. In a set, that is the set's fault.
+      let res = if $in_set && ($raw == null || $stamped.no_key == "no_policy") {
+        {"no_key": "policy_set_unreadable", "dimension": null}
+      } else { $stamped }
 
       if $res.key != null {
         root.provenance.label = {"policy": $res.body.policy, "v": $res.body.v, "key": $res.key, "body": $res.body.format_json(no_indent: true).encode("base64")}
@@ -345,6 +378,7 @@ processor_resources:
         root.provenance.label_declared_under = meta("label_declared_under").or("")
       }
       if $res.no_key != null {
+        root.provenance.label = {"key": "refused:" + $res.no_key, "body": ""}
         meta label_no_key = $res.no_key
         meta label_no_key_dimension = $res.dimension.or("")
       }

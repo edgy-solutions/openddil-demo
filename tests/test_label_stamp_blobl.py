@@ -254,16 +254,17 @@ def test_fixture_hashes_match_source_md():
 # ----------------------------------------------------------------------------- 6f
 
 
-def _processor(policy_path):
+def _processor(policy_path="", policy_set=""):
     """The whole mapping as one blobl program: meta reads become fields of the input's
-    `meta` object, meta writes land in `out_meta`, the policy path is the fixture's, and
-    the one now() is a fixed time."""
+    `meta` object, meta writes land in `out_meta`, the two policy variables are the
+    test's, and the one now() is a fixed time."""
     text = _mapping()
     assert text.count(TIME_FMT_NOW) == 1, "the clock is read in exactly one place"
     text = text.replace(TIME_FMT_NOW, FIXED_NOW)
-    default = '"${OPENDDIL_LABEL_POLICY_FILE:/labels/policy.yaml}"'
-    assert text.count(default) == 1
-    text = text.replace(default, json.dumps(str(policy_path).replace("\\", "/")))
+    for var, value in (("FILE", policy_path), ("SET", policy_set)):
+        ref = '"${OPENDDIL_LABEL_POLICY_' + var + ':}"'
+        assert text.count(ref) == 1
+        text = text.replace(ref, json.dumps(str(value).replace("\\", "/")))
     for name in ("label_dims", "label_source", "label_declaration_id", "label_declared_under"):
         assert f'meta("{name}")' in text
         text = text.replace(f'meta("{name}")', f"this.meta.{name}")
@@ -299,6 +300,13 @@ DECLARED = dict(label_source="asset_declaration", label_declaration_id="dis:1:1:
                 label_declared_under="urn:oid:1.3.6.1.4.1.32473.2")
 
 
+def _refused(got, rec, reason, dimension=""):
+    """A refusal is written on the record, as a key with an empty body, and nothing else is."""
+    assert got["provenance"] == dict(rec["provenance"], label={"key": "refused:" + reason, "body": ""}), \
+        json.dumps(got)[:300]
+    assert got["out_meta"] == {"label_no_key": reason, "label_no_key_dimension": dimension}
+
+
 def _decode(label):
     return json.loads(base64.b64decode(label["body"]).decode("utf-8"))
 
@@ -324,18 +332,14 @@ def test_processor_refuses_a_declaration_without_dims(blobl, tmp_path):
     pol = _policy_file(tmp_path, _chain_policy())
     rec = _record(**DECLARED)
     (got,) = _run(blobl, _processor(pol), [rec], tmp_path)
-    assert got["provenance"] == rec["provenance"], "no label and no citation"
-    assert got["out_meta"] == {"label_no_key": "dimension_missing",
-                               "label_no_key_dimension": "data_rights_holder"}
+    _refused(got, rec, "dimension_missing", "data_rights_holder")
 
 
-def test_processor_file_row_under_two_dimensions_gets_no_label(blobl, tmp_path):
+def test_processor_file_row_under_two_dimensions_is_refused(blobl, tmp_path):
     pol = _policy_file(tmp_path, _chain_policy())
     rec = _record(label_source="file_row", label_declaration_id="dis:1:1:7")
     (got,) = _run(blobl, _processor(pol), [rec], tmp_path)
-    assert got["provenance"] == rec["provenance"]
-    assert got["out_meta"]["label_no_key"] == "dimension_missing"
-    assert got["out_meta"]["label_no_key_dimension"] == "data_rights_holder"
+    _refused(got, rec, "dimension_missing", "data_rights_holder")
 
 
 def test_processor_file_row_under_a_nation_only_policy_gets_the_lk1_label(blobl, tmp_path):
@@ -375,14 +379,127 @@ def test_processor_life_rides_in_the_body_not_the_key(blobl, tmp_path):
     assert {k: v for k, v in _decode(label).items() if k != "life"} == want["body"]
 
 
-def test_processor_unreadable_review_period_stamps_nothing(blobl, tmp_path):
+def test_processor_unreadable_review_period_is_refused(blobl, tmp_path):
     doc = _chain_policy()
     doc["policy"].update(exports_4774=True, review_period="soon")
     pol = _policy_file(tmp_path, doc)
     rec = _record(label_dims=json.dumps({"data_rights_holder": ["H1"]}), **DECLARED)
     (got,) = _run(blobl, _processor(pol), [rec], tmp_path)
-    assert got["provenance"] == rec["provenance"]
-    assert got["out_meta"]["label_no_key"] == "life_malformed"
+    _refused(got, rec, "life_malformed")
+
+
+def test_processor_record_with_no_originator_is_refused_under_a_policy(blobl, tmp_path):
+    """A record nobody labelled is not left to be keyed from its columns once a policy is mounted."""
+    pol = _policy_file(tmp_path, _nation_only_policy("urn:oid:1.3.6.1.4.1.32473.1"))
+    rec = _record(nation=None)
+    (got,) = _run(blobl, _processor(pol), [rec], tmp_path)
+    _refused(got, rec, "dimension_missing", "nation")
+
+
+@pytest.mark.parametrize("text", ["policy: [", "", "just a string", "policy: {id: x}"])
+def test_processor_policy_file_that_is_not_a_policy_is_refused(blobl, tmp_path, text):
+    """A file that is there and cannot be read is not "no policy"."""
+    (tmp_path / "policy.yaml").write_text(text, encoding="utf-8", newline="\n")
+    rec = _record("ATL", ["BDR"], **DECLARED)
+    (got,) = _run(blobl, _processor(tmp_path / "policy.yaml"), [rec], tmp_path)
+    _refused(got, rec, "no_policy")
+
+
+# ---------------------------------------------------------------------------- 6f2
+# Several held policies: the index, and the active file only.
+
+NATION_ONLY_ID = "urn:oid:1.3.6.1.4.1.32473.1"
+SECOND_ID = "urn:oid:1.3.6.1.4.1.32473.2"
+
+
+def _policy_set(tmp_path, active, files=("nation-only.json", "second.json"), write=("nation-only.json", "second.json")):
+    """The index and its files, as JSON, the way the PEP mounts them."""
+    docs = {"nation-only.json": _nation_only_policy(NATION_ONLY_ID), "second.json": _chain_policy()}
+    for name in write:
+        (tmp_path / name).write_text(json.dumps(docs[name]), encoding="utf-8", newline="\n")
+    index = tmp_path / "index.json"
+    index.write_text(json.dumps({"policy_set": {"active": active, "no_body": "nation-only.json",
+                                                "files": list(files)}}), encoding="utf-8", newline="\n")
+    return index
+
+
+def test_policy_set_only_the_active_policy_is_ever_stamped(blobl, tmp_path):
+    """The same record under the same two files: the id, the key form and the format version follow `active`."""
+    rec = _record(label_dims=json.dumps({"data_rights_holder": ["H1"]}), **DECLARED)
+    plain = _record("ATL", None, label_source="file_row")
+    (got, bare) = _run(blobl, _processor(policy_set=_policy_set(tmp_path, "second.json")), [rec, plain], tmp_path)
+    want = _chain("h1_only")["expect"]
+    assert got["provenance"]["label"]["key"] == want["label_key"]
+    assert _decode(got["provenance"]["label"]) == want["body"]
+    assert got["provenance"]["label"]["policy"] == SECOND_ID
+    _refused(bare, plain, "dimension_missing", "data_rights_holder")
+
+    (got, bare) = _run(blobl, _processor(policy_set=_policy_set(tmp_path, "nation-only.json")), [rec, plain], tmp_path)
+    _refused(got, rec, "dimension_undeclared", "data_rights_holder")
+    label = bare["provenance"]["label"]
+    assert label["policy"] == NATION_ONLY_ID and label["v"] == 1 and label["key"].startswith("lk1:")
+
+
+def test_policy_set_stamps_what_the_single_file_stamps(blobl, tmp_path):
+    rec = _record(label_dims=json.dumps({"data_rights_holder": ["H1"]}), **DECLARED)
+    index = _policy_set(tmp_path, "second.json")
+    (by_set,) = _run(blobl, _processor(policy_set=index), [rec], tmp_path)
+    (by_file,) = _run(blobl, _processor(tmp_path / "second.json"), [rec], tmp_path)
+    assert by_set == by_file and by_set["provenance"]["label"]["key"].startswith("lk2:")
+
+
+def test_policy_set_reads_the_active_file_only(blobl, tmp_path):
+    """A listed file that is missing but not active is the PEP's refusal to make, not the stamp's."""
+    index = _policy_set(tmp_path, "nation-only.json", write=("nation-only.json",))
+    (got,) = _run(blobl, _processor(policy_set=index), [_record("ATL", None)], tmp_path)
+    assert got["provenance"]["label"]["policy"] == NATION_ONLY_ID
+
+
+def _unreadable_sets(tmp_path):
+    """Every way the set can be named and not be usable."""
+    def put(name, text):
+        (tmp_path / name).write_text(text, encoding="utf-8", newline="\n")
+        return tmp_path / name
+    good = {"active": "second.json", "no_body": "nation-only.json", "files": ["nation-only.json", "second.json"]}
+    _policy_set(tmp_path, "second.json")
+    (tmp_path / "sub").mkdir()
+    put("sub/second.json", json.dumps(_chain_policy()))
+    put("torn.json", '{"policy": ')
+    return {
+        "missing index": tmp_path / "absent.json",
+        "index not json": put("i1.json", "{"),
+        "index not a set": put("i2.json", "[]"),
+        "no policy_set": put("i3.json", json.dumps(good)),
+        "no active": put("i4.json", json.dumps({"policy_set": {k: v for k, v in good.items() if k != "active"}})),
+        "active not listed": put("i5.json", json.dumps({"policy_set": dict(good, files=["nation-only.json"])})),
+        "active file missing": put("i6.json", json.dumps({"policy_set": dict(good, active="gone.json",
+                                                                             files=["gone.json"])})),
+        "active has a path": put("i7.json", json.dumps({"policy_set": dict(good, active="sub/second.json",
+                                                                           files=["sub/second.json"])})),
+        "active file torn": put("i8.json", json.dumps({"policy_set": dict(good, active="torn.json",
+                                                                          files=["torn.json"])})),
+        "active is an index": put("i9.json", json.dumps({"policy_set": dict(good, active="i9.json",
+                                                                            files=["i9.json"])})),
+    }
+
+
+def test_policy_set_that_cannot_be_read_refuses_every_record(blobl, tmp_path):
+    recs = [_record("ATL", ["BDR"], label_source="file_row"),
+            _record(label_dims=json.dumps({"data_rights_holder": ["H1"]}), **DECLARED)]
+    cases = _unreadable_sets(tmp_path)
+    assert len(cases) == 10
+    for name, index in cases.items():
+        for rec, got in zip(recs, _run(blobl, _processor(policy_set=index), recs, tmp_path)):
+            assert got["provenance"].get("label", {}).get("key") == "refused:policy_set_unreadable", name
+            _refused(got, rec, "policy_set_unreadable")
+
+
+def test_policy_set_and_policy_file_together_are_refused(blobl, tmp_path):
+    """The PEP refuses to start on both. The stamp cannot, so it refuses each record."""
+    index = _policy_set(tmp_path, "second.json")
+    rec = _record(label_dims=json.dumps({"data_rights_holder": ["H1"]}), **DECLARED)
+    (got,) = _run(blobl, _processor(tmp_path / "second.json", index), [rec], tmp_path)
+    _refused(got, rec, "policy_set_unreadable")
 
 
 # ----------------------------------------------------------------------------- 6g
