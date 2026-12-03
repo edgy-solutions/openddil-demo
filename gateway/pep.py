@@ -57,6 +57,7 @@ subject, never a client-supplied one.
 from __future__ import annotations
 
 import codecs
+import contextlib
 import datetime
 import html
 import json
@@ -88,6 +89,9 @@ _VENDOR_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "vendor")
 if _VENDOR_DIR not in sys.path:
     sys.path.insert(0, _VENDOR_DIR)
 from openddil_labels import pdp as _label_pdp  # noqa: E402
+from openddil_labels.door import (  # noqa: E402
+    ROLE_NOT_NAMED_FOR_DIMENSION, DoorAccepted, DoorRefused, check_dims)
+from openddil_labels.admission import DIMENSION_UNDECLARED  # noqa: E402
 from openddil_labels.policy import Policy, PolicyError, policy_from_data  # noqa: E402
 
 # --- configuration ----------------------------------------------------------
@@ -1752,6 +1756,14 @@ ARRIVALS_OWNING_TIER = os.getenv("OPENDDIL_ARRIVALS_OWNING_TIER", "root").strip(
 RELEASABILITY_FILE = os.getenv("OPENDDIL_RELEASABILITY_FILE", "/ontology/releasability.yaml")
 BASELINES_DIRS = os.getenv("OPENDDIL_BASELINES_DIRS", "/baselines")
 MAX_ARRIVALS_BODY_BYTES = 8 * 1024
+# The declaration door for dimensions (ADR-0055). Off by default: with it off
+# `dims` in a declare body is an unknown field and POST /arrivals/amend-dims is
+# an unknown route. On, it needs the held policy set (see DOOR_POLICIES).
+ARRIVALS_DIMS = os.getenv("OPENDDIL_ARRIVALS_DIMS", "false").strip().lower() == "true"
+# How long an accepted declare or amend is remembered. Until the store shows it
+# a later amend is refused; past this a record the projector refused no longer
+# blocks the asset.
+AMEND_PENDING_MAX_S = 300
 
 
 def _parse_arrivals_units(raw: str) -> list:
@@ -2178,6 +2190,11 @@ class PolicySet(NamedTuple):
 
 
 LABEL_POLICIES: PolicySet | None = None
+# The policies the declaration door judges dims by. Set at start when
+# ARRIVALS_DIMS is on, from OPENDDIL_LABEL_POLICY_SET, whether or not the key
+# filter is on. Kept apart from LABEL_POLICIES so the read path is untouched by
+# the door switch: _held_policies() never looks at it.
+DOOR_POLICIES: PolicySet | None = None
 
 
 def _held_policies() -> dict | None:
@@ -3018,7 +3035,7 @@ def _parse_declare_body(payload) -> dict:
     never read from the body."""
     if not isinstance(payload, dict):
         raise ValueError("body must be a JSON object")
-    extra = set(payload) - _DECLARE_KEYS
+    extra = set(payload) - (_DECLARE_KEYS | {"dims"} if ARRIVALS_DIMS else _DECLARE_KEYS)
     if extra:
         raise ValueError("unknown field: " + ", ".join(sorted(extra)))
 
@@ -3049,7 +3066,129 @@ def _parse_declare_body(payload) -> dict:
         raise ValueError("confirm_serial is only for source expect-confirm")
     else:
         out["confirm_serial"] = None
+    if "dims" in payload:  # only with the switch on; its shape is check_dims's to judge
+        out["dims"] = payload["dims"]
     return out
+
+
+_AMEND_KEYS = {"asset_id", "edge_id", "dims", "reason"}
+MAX_AMEND_REASON_CHARS = 500
+
+
+def _parse_amend_body(payload) -> dict:
+    """Strict shape check for POST /arrivals/amend-dims, or raise ValueError(reason).
+    The body is exactly asset_id, edge_id, dims and reason. The text of a
+    refusal names a member, never a value."""
+    if not isinstance(payload, dict):
+        raise ValueError("body must be a JSON object")
+    extra = set(payload) - _AMEND_KEYS
+    if extra:
+        raise ValueError("unknown field: " + ", ".join(sorted(extra)))
+    out = {}
+    for key in ("asset_id", "edge_id", "reason"):
+        v = payload.get(key)
+        if not isinstance(v, str) or not v.strip():
+            raise ValueError(f"{key} must be a non-empty string")
+        out[key] = v
+    if len(out["reason"]) > MAX_AMEND_REASON_CHARS:
+        raise ValueError(f"reason must be at most {MAX_AMEND_REASON_CHARS} characters")
+    if not isinstance(payload.get("dims"), dict):
+        raise ValueError("dims must be an object")
+    out["dims"] = payload["dims"]
+    return out
+
+
+def _door_status(refused) -> int:
+    return 403 if refused.reason == ROLE_NOT_NAMED_FOR_DIMENSION else 400
+
+
+def _door_cause(refused, policies) -> str:
+    """The refusal's cause: its reason, and its dimension when some held
+    policy declares that name. A key out of the body that no policy declares
+    is never echoed."""
+    name = refused.dimension
+    if name is None or not any(p.declaration.get(name) is not None for p in policies.values()):
+        return refused.reason
+    return f"{refused.reason}: {name}"
+
+
+def _door_note(accepted) -> str:
+    return (f"; declared_under={accepted.declared_under} dims={','.join(sorted(accepted.dims))} "
+            f"widened={','.join(sorted(accepted.widened)) or '-'}")
+
+
+def _norm_dims(dims) -> dict:
+    return {k: (sorted(v) if isinstance(v, list) else v)
+            for k, v in (dims or {}).items() if k != "nation"}
+
+
+def _stored_declaration(row: dict) -> dict | None:
+    """The members of a stored asset_declaration row that an amend carries over,
+    decoded from the strings Electric sends (a text[] as a Postgres literal, a
+    jsonb as JSON text), or None when any is not what the intake would accept."""
+    out = {}
+    for key in ("originator_nation", "unit", "owning_tier"):
+        v = row.get(key)
+        if not isinstance(v, str) or not v:
+            return None
+        out[key] = v
+    for key in ("serial", "baseline_id", "region_id"):
+        v = row.get(key)
+        if v is not None and not isinstance(v, str):
+            return None
+        out[key] = v or None if key == "region_id" else v
+    rel = row.get("releasable_to")
+    if rel is None:
+        rel = []
+    elif isinstance(rel, str):
+        if not (rel.startswith("{") and rel.endswith("}")):
+            return None
+        rel = _pg_array(rel)
+    elif not (isinstance(rel, list) and all(isinstance(n, str) for n in rel)):
+        return None
+    out["releasable_to"] = list(rel)
+    raw = row.get("dims")
+    if raw is None:
+        out["dims"] = None
+    else:
+        out["dims"] = _json_field(raw, dict)
+        if out["dims"] is None:
+            return None
+    out["declared_at"] = _parse_dt(row.get("declared_at"))
+    if out["declared_at"] is None:
+        return None
+    return out
+
+
+# The last declaration or amend this process sent per asset: asset_id ->
+# (declared_at sent, time.monotonic() when it was accepted). Guarded by
+# _amend_lock, which is held across the check, the intake post and the set, so
+# two concurrent writes cannot both pass. This holds for ONE gateway replica;
+# with several, each replica sees only its own.
+_amend_pending: dict = {}
+_amend_lock = threading.Lock()
+
+
+def _sent_lately(asset_id: str):
+    """The declared_at this process last sent for the asset, or None when it
+    sent none in the last AMEND_PENDING_MAX_S. Call with _amend_lock held."""
+    mono = time.monotonic()
+    for k in [k for k, (_at, since) in _amend_pending.items()
+              if mono - since >= AMEND_PENDING_MAX_S]:
+        del _amend_pending[k]
+    entry = _amend_pending.get(asset_id)
+    return None if entry is None else entry[0]
+
+
+_ANSWERED = object()
+
+
+def _post_json(url, obj) -> None:
+    req = urllib.request.Request(url, data=json.dumps(obj).encode(),
+                                 headers={"Content-Type": "application/json"},
+                                 method="POST")
+    with urllib.request.urlopen(req, timeout=15):
+        pass
 
 
 # 1024 bytes, fixed rather than configurable -- the body is one key (a bool,
@@ -4046,35 +4185,44 @@ class Pep(BaseHTTPRequestHandler):
         body = {"edges": [counts[k] for k in sorted(counts)]}
         self._send(200, json.dumps(body).encode(), [("Content-Type", "application/json")])
 
-    def _handle_arrivals_declare(self, parsed) -> None:
-        path = parsed.path
+    def _arrivals_read_json(self, path: str):
+        """The pre-checks the two arrivals writes share, before any subject is
+        known: route configured, JSON content type, same-site origin, the size
+        bound, and a body that parses. Returns the parsed body, or the _ANSWERED
+        sentinel after answering (a body of JSON null is a body, not an answer)."""
         if not self._arrivals_enabled():
             self._drain_body()
             self._deny("arrivals route not configured at this tier", subject="",
                        resource=path, status=404, marker="GATEWAY REFUSED (PRE-PDP)")
-            return
+            return _ANSWERED
         if not self._content_type_is_json():
             self._drain_body()
             self._deny("Content-Type must be application/json", subject="",
                        resource=path, status=415, marker="GATEWAY REFUSED (PRE-PDP)")
-            return
+            return _ANSWERED
         if self._origin_is_cross_site():
             self._drain_body()
             self._deny("cross-site origin", subject="", resource=path, status=403,
                        marker="GATEWAY REFUSED (PRE-PDP)")
-            return
+            return _ANSWERED
         length = self._content_length()
         if length > MAX_ARRIVALS_BODY_BYTES:
             self._deny("body too large", subject="", resource=path, status=413,
                        headers=[("Connection", "close")],
                        marker="GATEWAY REFUSED (PRE-PDP)")
-            return
+            return _ANSWERED
         raw = self.rfile.read(length) if length else b""
         try:
-            payload = json.loads(raw or b"{}")
+            return json.loads(raw or b"{}")
         except ValueError:
             self._send(400, json.dumps({"error": "malformed JSON body"}).encode(),
                        [("Content-Type", "application/json")])
+            return _ANSWERED
+
+    def _handle_arrivals_declare(self, parsed) -> None:
+        path = parsed.path
+        payload = self._arrivals_read_json(path)
+        if payload is _ANSWERED:
             return
         body = payload if isinstance(payload, dict) else {}
         asset_hint = body.get("asset_id") if isinstance(body.get("asset_id"), str) else None
@@ -4187,6 +4335,20 @@ class Pep(BaseHTTPRequestHandler):
                 record(409, "serial is already correlated to an asset", subject)
                 return
 
+        # With the switch on every declare is judged: a new declaration states
+        # every dimension the active policy declares, so one with no dims is
+        # refused there and still accepted under a nation-only active policy.
+        door = None
+        if ARRIVALS_DIMS:
+            if DOOR_POLICIES is None:
+                record(503, "dimension policies are not loaded", subject)
+                return
+            door = check_dims(f.get("dims"), DOOR_POLICIES.policies, DOOR_POLICIES.active,
+                              stored=None, role=decision.get("role"))
+            if isinstance(door, DoorRefused):
+                record(_door_status(door), _door_cause(door, DOOR_POLICIES.policies), subject)
+                return
+
         declared_rec = {
             "asset_id": asset_id, "serial": serial, "unit": f["unit"],
             "originator_nation": nation, "releasable_to": releasable,
@@ -4196,13 +4358,18 @@ class Pep(BaseHTTPRequestHandler):
             "region_id": row.get("region_id") or None,
             "owning_tier": ARRIVALS_OWNING_TIER,
         }
+        door_note = ""
+        if isinstance(door, DoorAccepted) and "dims" in f:
+            declared_rec["dims"] = door.dims
+            declared_rec["declared_under"] = door.declared_under
+            door_note = _door_note(door)
 
         def allow_line(note):
             ref = new_decision_id()
             record_decision(decision_id=ref, allowed=True, subject=subject,
                             asset_id=asset_id, resource="arrival:declare",
                             reason=f"{note}; nation={nation} source={f['source']} "
-                                   f"serial={serial}")
+                                   f"serial={serial}{door_note}")
             return ref
 
         def post(url, obj):
@@ -4212,13 +4379,26 @@ class Pep(BaseHTTPRequestHandler):
             with urllib.request.urlopen(req, timeout=15):
                 pass
 
-        try:
-            post(ARRIVALS_INTAKE_URL, declared_rec)
-        except urllib.error.HTTPError as exc:
-            record(502, f"declaration intake returned HTTP {exc.code}", subject)
-            return
-        except Exception as exc:  # noqa: BLE001 -- a transport fault, not a deny
-            record(502, f"declaration intake unreachable: {exc}", subject)
+        # A second declare before the store shows the first would replace it, and
+        # with dims that could drop a holder without the role that needs. So with
+        # the switch on an asset this process has just sent is not awaiting one.
+        refusal = None
+        with (_amend_lock if ARRIVALS_DIMS else contextlib.nullcontext()):
+            if ARRIVALS_DIMS and _sent_lately(asset_id) is not None:
+                refusal = (404, "asset is not awaiting declaration at this edge")
+            else:
+                try:
+                    post(ARRIVALS_INTAKE_URL, declared_rec)
+                except urllib.error.HTTPError as exc:
+                    refusal = (502, f"declaration intake returned HTTP {exc.code}")
+                except Exception as exc:  # noqa: BLE001 -- a transport fault, not a deny
+                    refusal = (502, f"declaration intake unreachable: {exc}")
+                else:
+                    if ARRIVALS_DIMS:
+                        _amend_pending[asset_id] = (_parse_dt(declared_rec["declared_at"]),
+                                                    time.monotonic())
+        if refusal is not None:
+            record(refusal[0], refusal[1], subject)
             return
 
         baseline_assigned = False
@@ -4247,6 +4427,119 @@ class Pep(BaseHTTPRequestHandler):
         self._send(201, json.dumps({"declared": declared_rec,
                                     "baseline_assigned": baseline_assigned}).encode(),
                    [("Content-Type", "application/json")])
+
+    def _handle_arrivals_amend_dims(self, parsed) -> None:
+        """POST /arrivals/amend-dims: change the dims of an asset's stored
+        declaration at this edge (ADR-0055). The body is exactly asset_id,
+        edge_id, dims and reason. The stored declaration is read through the
+        viewer's own row filter, so a declaration the subject cannot see is
+        the same 404 as one that is not there. The whole record is sent again
+        to the declaration intake with source "amend-dims"; the store, not this
+        process, holds the result.
+
+        Projection lag: an accepted amend is kept in _amend_pending for
+        AMEND_PENDING_MAX_S, and an amend that read a stored row older than it
+        is refused 409, so two amends cannot both be judged against the same
+        stale row. That memory is per process: it holds for one
+        gateway replica. No dims value, reason or nation is logged or echoed."""
+        path = parsed.path
+        payload = self._arrivals_read_json(path)
+        if payload is _ANSWERED:
+            return
+        body = payload if isinstance(payload, dict) else {}
+        asset_hint = body.get("asset_id") if isinstance(body.get("asset_id"), str) else None
+        edge_hint = body.get("edge_id") if isinstance(body.get("edge_id"), str) else ""
+
+        def record(status, reason, subject):
+            ref = new_decision_id()
+            record_decision(decision_id=ref, allowed=False, subject=subject or None,
+                            asset_id=asset_hint, resource="arrival:amend-dims", reason=reason)
+            log.warning("ARRIVAL AMEND-DIMS REFUSED ref=%s reason=%s subject=%s asset_id=%s",
+                        ref, reason, subject or "<none>", asset_hint or "-")
+            out = {"error": "arrival amendment refused", "cause": reason, "reference": ref}
+            self._send(status, json.dumps(out).encode(),
+                       [("Content-Type", "application/json")])
+
+        gate = self._arrivals_gate(path, edge_hint, record)
+        if gate is None:
+            return
+        subject, decision = gate
+        try:
+            f = _parse_amend_body(payload)
+        except ValueError as exc:
+            record(400, str(exc), subject)
+            return
+        if DOOR_POLICIES is None:
+            record(503, "dimension policies are not loaded", subject)
+            return
+        asset_id, edge_id = f["asset_id"], f["edge_id"]
+        e, a = _sql_str(edge_id), _sql_str(asset_id)
+        try:
+            rows = _follow_shape(
+                "asset_declaration",
+                compose(f"asset_id = {a} AND edge_id = {e}", row_filter(_viewer(decision))),
+                None, asset_id)
+        except ElectricUnavailable as exc:
+            record(502, f"electric unavailable: {exc}", subject)
+            return
+        if not rows:
+            record(404, "asset has no declaration at this edge", subject)
+            return
+        stored = _stored_declaration(rows[0])
+        if stored is None:
+            record(409, "stored declaration could not be read", subject)
+            return
+        if stored["originator_nation"] not in decision["allowed_nations"]:
+            record(403, "originator_nation is not one this subject may declare", subject)
+            return
+        door = check_dims(f["dims"], DOOR_POLICIES.policies, DOOR_POLICIES.active,
+                          stored=stored["dims"], role=decision.get("role"))
+        if isinstance(door, DoorRefused):
+            record(_door_status(door), _door_cause(door, DOOR_POLICIES.policies), subject)
+            return
+        now = datetime.datetime.now(datetime.timezone.utc)
+        if now <= stored["declared_at"]:
+            record(409, "declaration is newer than this gateway's clock", subject)
+            return
+        declared_rec = {
+            "asset_id": asset_id, "serial": stored["serial"], "unit": stored["unit"],
+            "originator_nation": stored["originator_nation"],
+            "releasable_to": stored["releasable_to"], "baseline_id": stored["baseline_id"],
+            "declared_by": subject, "declared_at": now.strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+            "source": "amend-dims", "edge_id": edge_id,
+            "region_id": stored["region_id"] or None,
+            "owning_tier": stored["owning_tier"],
+            "dims": door.dims, "declared_under": door.declared_under, "reason": f["reason"],
+        }
+        refusal = None
+        with _amend_lock:
+            # Judged against the row THIS request read. The entry is kept once the
+            # store has caught up, so a slower request that read the older row is
+            # still refused; only its age removes it.
+            sent = _sent_lately(asset_id)
+            if sent is not None and stored["declared_at"] < sent:
+                refusal = (409, "an earlier amend is not yet stored; try again")
+            elif _norm_dims(door.dims) == _norm_dims(stored["dims"]):
+                refusal = (409, "dims are unchanged")
+            else:
+                try:
+                    _post_json(ARRIVALS_INTAKE_URL, declared_rec)
+                except urllib.error.HTTPError as exc:
+                    refusal = (502, f"declaration intake returned HTTP {exc.code}")
+                except Exception as exc:  # noqa: BLE001 -- a transport fault, not a deny
+                    refusal = (502, f"declaration intake unreachable: {type(exc).__name__}")
+                else:
+                    _amend_pending[asset_id] = (now, time.monotonic())
+        if refusal is not None:
+            record(refusal[0], refusal[1], subject)
+            return
+        ref = new_decision_id()
+        record_decision(decision_id=ref, allowed=True, subject=subject, asset_id=asset_id,
+                        resource="arrival:amend-dims", reason="amended" + _door_note(door))
+        self._send(201, json.dumps({"amended": {
+            "asset_id": asset_id, "declared_at": declared_rec["declared_at"],
+            "declared_under": door.declared_under, "dimensions": sorted(door.dims)},
+            "reference": ref}).encode(), [("Content-Type", "application/json")])
 
     def _handle_manual_ask(self, parsed) -> None:
         """Serve POST /manual/ask: a maintainer's question, scoped to the
@@ -4804,6 +5097,9 @@ class Pep(BaseHTTPRequestHandler):
             return
         if parsed.path == "/arrivals/declare":
             self._handle_arrivals_declare(parsed)
+            return
+        if parsed.path == "/arrivals/amend-dims" and ARRIVALS_DIMS:
+            self._handle_arrivals_amend_dims(parsed)
             return
         if parsed.path.startswith("/proxies/"):
             self._handle_wan_control(parsed, "POST")
@@ -5891,25 +6187,36 @@ class Pep(BaseHTTPRequestHandler):
 
 def _load_label_policy_at_start() -> None:
     """Set LABEL_POLICIES from OPENDDIL_LABEL_POLICY_SET, or LABEL_POLICY from
-    OPENDDIL_LABEL_POLICY_FILE, only when the key filter is on. Both set, or a
-    load failure, logs the reason codes and exits non-zero: the gateway does
-    not start."""
-    global LABEL_POLICY, LABEL_POLICIES
+    OPENDDIL_LABEL_POLICY_FILE, only when the key filter is on. With ARRIVALS_DIMS
+    on, also set DOOR_POLICIES from the policy set (the single file is not
+    enough for the door). Both variables set with the key filter on, a missing
+    set for the door, or a load failure, logs the reason codes and exits
+    non-zero: the gateway does not start."""
+    global LABEL_POLICY, LABEL_POLICIES, DOOR_POLICIES
     given = [n for n, v in (("OPENDDIL_LABEL_POLICY_SET", LABEL_POLICY_SET),
                             ("OPENDDIL_LABEL_POLICY_FILE", LABEL_POLICY_FILE)) if v]
-    if not given:
+    if not given and not ARRIVALS_DIMS:
         return
     if not LABEL_KEY_FILTER:
         for name in given:
+            if name == "OPENDDIL_LABEL_POLICY_SET" and ARRIVALS_DIMS:
+                continue
             log.info("%s is set and ignored: the label key filter is off", name)
-        return
+        if not ARRIVALS_DIMS:
+            return
     try:
-        if len(given) > 1:
-            raise LabelPolicyError("both_policy_variables_set")
-        if LABEL_POLICY_SET:
-            LABEL_POLICIES = _load_label_policy_set(LABEL_POLICY_SET)
-        else:
-            LABEL_POLICY = _load_label_policy(LABEL_POLICY_FILE)
+        if ARRIVALS_DIMS and not LABEL_POLICY_SET:
+            raise LabelPolicyError("arrivals_dims_needs_policy_set")
+        if LABEL_KEY_FILTER:
+            if len(given) > 1:
+                raise LabelPolicyError("both_policy_variables_set")
+            if LABEL_POLICY_SET:
+                LABEL_POLICIES = _load_label_policy_set(LABEL_POLICY_SET)
+            else:
+                LABEL_POLICY = _load_label_policy(LABEL_POLICY_FILE)
+        if ARRIVALS_DIMS:
+            DOOR_POLICIES = (LABEL_POLICIES if LABEL_POLICIES is not None
+                             else _load_label_policy_set(LABEL_POLICY_SET))
     except LabelPolicyError as exc:
         log.error("label policy file refused (%s); not starting", exc)
         raise SystemExit(2) from None
@@ -5933,6 +6240,9 @@ def main() -> None:
     else:
         log.info("  label policy: loaded id=%s dimensions=%s", LABEL_POLICY.policy_id,
                  ",".join(d.name for d in LABEL_POLICY.declaration.dimensions))
+    if DOOR_POLICIES is not None:
+        log.info("  declaration door: dims on, active=%s held=%s", DOOR_POLICIES.active,
+                 ",".join(sorted(DOOR_POLICIES.policies)))
     # THE AUTH MODE IS ANNOUNCED AT BOOT, ONCE, LOUDLY. An operator asking
     # "is this thing actually authenticating?" should not have to infer the
     # answer from a request that happened to fail.

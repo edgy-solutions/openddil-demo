@@ -10,6 +10,15 @@ logger:
 # malformed record never reaches the log, but every AUTHORIZATION decision
 # (who may declare, for which nation, at which edge) is made in the PEP. This
 # container is a transport, not a second gate.
+#
+# source says what the record is: declare (a first declaration of an asset),
+# expect-confirm (a first declaration confirmed against an expected arrival),
+# or amend-dims (the whole declaration sent again with new dims; it carries a
+# reason and replaces the stored row's dims). dims, when present, is an object
+# of dimension name to a string or a list of strings, never the key nation
+# (nation is carried by originator_nation and releasable_to), and it names the
+# policy it was judged under in declared_under. The PEP judges the values; this
+# container checks only the shape, and no error text carries a value.
 # =============================================================================
 
 input:
@@ -33,8 +42,22 @@ pipeline:
           let missing = $required.filter(k -> this.get(k).type() != "string" || this.get(k) == "")
           root = if $missing.length() > 0 {
             throw("required string field missing or empty: " + $missing.join(","))
-          } else if !["declare", "expect-confirm"].contains(this.source) {
-            throw("source must be declare or expect-confirm")
+          } else if !["declare", "expect-confirm", "amend-dims"].contains(this.source) {
+            throw("source must be declare, expect-confirm or amend-dims")
+          } else if this.source == "amend-dims" && (this.reason.type() != "string" || this.reason == "") {
+            throw("reason must be a non-empty string for source amend-dims")
+          } else if this.source != "amend-dims" && this.reason != null {
+            throw("reason is only for source amend-dims")
+          } else if this.dims != null && this.dims.type() != "object" {
+            throw("dims must be an object")
+          } else if this.dims != null && this.dims.keys().contains("nation") {
+            throw("dims must not carry the key nation")
+          } else if this.dims != null && this.dims.values().any(v -> v.type() != "string" && (v.type() != "array" || v.any(x -> x.type() != "string"))) {
+            throw("each dims value must be a string or a list of strings")
+          } else if this.dims != null && (this.declared_under.type() != "string" || this.declared_under == "") {
+            throw("declared_under must be a non-empty string when dims is present")
+          } else if this.dims == null && this.declared_under != null {
+            throw("declared_under is only for a record with dims")
           } else if this.releasable_to.type() != "array" || this.releasable_to.any(n -> n.type() != "string") {
             throw("releasable_to must be a list of strings")
           } else if this.releasable_to.contains(this.originator_nation) {
