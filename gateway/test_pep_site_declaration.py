@@ -454,10 +454,13 @@ def test_releasable_to_may_be_empty_and_keeps_its_order(site):
         labels={"originator_nation": "BDR", "releasable_to": ["ATL"]}))[0] == 201
 
 
-def test_the_intake_refusing_the_record_is_502_and_nothing_else(site):
-    state["status"][PATH] = 500
+# A 4xx from this door means nothing was posted: the site migration script
+# relies on it, so a 4xx from the intake must not pass through.
+@pytest.mark.parametrize("intake", [400, 409, 422, 500])
+def test_the_intake_refusing_the_record_is_502_and_nothing_else(site, intake):
+    state["status"][PATH] = intake
     status, out = _post(site, "op-both", **_body())
-    assert status == 502 and "HTTP 500" in out["cause"]
+    assert status == 502 and f"HTTP {intake}" in out["cause"]
     assert len(_sent()) == 1
 
 

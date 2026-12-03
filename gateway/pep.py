@@ -4875,7 +4875,12 @@ class Pep(BaseHTTPRequestHandler):
         return got
 
     def _site_post_record(self, rec: dict):
-        """Send one record to the site intake: None, or (status, reason)."""
+        """Send one record to the site intake: None, or (status, reason).
+
+        Every intake fault is a 502, a 4xx from the intake too. The site
+        migration script reads a 4xx from this door as "nothing was posted" and
+        a 5xx as "not known", so a 4xx must never come from a record already
+        sent."""
         try:
             _post_json(SITE_DECLARATION_INTAKE_URL, rec)
         except urllib.error.HTTPError as exc:
