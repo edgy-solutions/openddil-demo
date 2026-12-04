@@ -5286,7 +5286,18 @@ class Pep(BaseHTTPRequestHandler):
 
         try:
             payload = json.loads(raw)
-            view = egress_view.filter_decisions(payload, decision["allowed_nations"])
+            if LABEL_KEY_FILTER:
+                view = egress_view.filter_decisions_by_key(
+                    payload, set(_admitted_keys(_viewer(decision))))
+            else:
+                # The pane sends each record's label_key; it must not reach the
+                # client. filter_decisions shares the record dicts, so it is
+                # dropped from the parsed payload's own records first.
+                if isinstance(payload, dict) and isinstance(payload.get("records"), list):
+                    for rec in payload["records"]:
+                        if isinstance(rec, dict):
+                            rec.pop("label_key", None)
+                view = egress_view.filter_decisions(payload, decision["allowed_nations"])
         except (ValueError, TypeError) as exc:
             _upstream_unavailable(str(exc))
             return
@@ -5296,7 +5307,8 @@ class Pep(BaseHTTPRequestHandler):
                         policy_version=decision["policy_version"],
                         corpus_version=decision["corpus_version"],
                         allowed_nations=decision["allowed_nations"],
-                        shown=len(view["records"]), withheld=view["withheld"])
+                        shown=len(view["records"]), withheld=view["withheld"],
+                        **(_key_fields(_viewer(decision)) if LABEL_KEY_FILTER else {}))
         self._send(200, json.dumps(view).encode(),
                    [("Content-Type", "application/json"), ("Cache-Control", "no-store")])
 
@@ -5359,12 +5371,18 @@ class Pep(BaseHTTPRequestHandler):
             self._send(502, json.dumps({"error": "cases unavailable"}).encode(),
                        [("Content-Type", "application/json")])
             return
+        # With the switch on, the admitted set is computed once per request:
+        # the asset is visible iff an in-scope row of it carries an admitted
+        # key (NULL is never admitted), the same rule as /reports.
+        admitted = set(_admitted_keys(_viewer(decision))) if LABEL_KEY_FILTER else None
+        key_log = _key_fields(_viewer(decision)) if LABEL_KEY_FILTER else {}
         asset_visible = any(
             row.get("asset_id") == asset_id
             and _reports_in_scope(row.get("edge_id"), row.get("region_id"))
-            and egress_view.is_visible(
-                {"originator_nation": row.get("originator_nation"),
-                 "releasable_to": _pg_array(row.get("releasable_to"))}, nations)
+            and (row.get("label_key") in admitted if LABEL_KEY_FILTER
+                 else egress_view.is_visible(
+                     {"originator_nation": row.get("originator_nation"),
+                      "releasable_to": _pg_array(row.get("releasable_to"))}, nations))
             for row in asset_rows)
         headers = [("Content-Type", "application/json"), ("Cache-Control", "no-store")]
         if not asset_visible:
@@ -5372,7 +5390,7 @@ class Pep(BaseHTTPRequestHandler):
                             subject=subject, resource=resource,
                             policy_version=decision["policy_version"],
                             corpus_version=decision["corpus_version"],
-                            allowed_nations=nations, shown=0)
+                            allowed_nations=nations, shown=0, **key_log)
             self._send(200, json.dumps({"cases": []}).encode(), headers)
             return
 
@@ -5398,8 +5416,13 @@ class Pep(BaseHTTPRequestHandler):
         out_cases = []
         for case in cases:
             labels = case.pop("action_labels", None)
-            if labels is not None and not (
-                    isinstance(labels, dict) and egress_view.is_visible(labels, nations)):
+            if LABEL_KEY_FILTER:
+                action_hidden = labels is not None and not (
+                    isinstance(labels, dict) and labels.get("label_key") in admitted)
+            else:
+                action_hidden = labels is not None and not (
+                    isinstance(labels, dict) and egress_view.is_visible(labels, nations))
+            if action_hidden:
                 case["disposition"] = None
                 case["decided_at"] = None
                 case["decision"] = {"allowed": None, "reason": None}
@@ -5418,7 +5441,8 @@ class Pep(BaseHTTPRequestHandler):
                         subject=subject, resource=resource,
                         policy_version=decision["policy_version"],
                         corpus_version=decision["corpus_version"],
-                        allowed_nations=nations, shown=len(out_cases), withheld=withheld)
+                        allowed_nations=nations, shown=len(out_cases), withheld=withheld,
+                        **key_log)
         # Each case is a new dict built from CASE_KEYS (and, inside
         # `disposition` and `decision`, their own nested keys): no other key of
         # the pane's body leaves this route. A new pane key must be added to

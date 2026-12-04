@@ -440,7 +440,7 @@ def test_the_policy_fixture_is_the_recorded_conversion():
 # ---- 10. call sites -----------------------------------------------------------
 SIX = ("row_filter", "_admitted_keys", "admitted_key_count", "_key_fields",
        "read_visible_row", "read_cm_visibility_row")
-CALL_SITES = 24
+CALL_SITES = 28   # +4 (C-4): _admitted_keys and _key_fields in /egress/decisions and /egress/cases
 
 
 def _call_sites():
