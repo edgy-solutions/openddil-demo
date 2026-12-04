@@ -20,3 +20,10 @@ the commit and the sha256 of the bytes.
 in this repository (nation plus one hierarchical dimension with an invented
 vocabulary). Its expected keys in `tests/test_label_stamp_blobl.py` were computed
 with the contracts library's `stamp` at the commit above.
+
+Two more byte-exact copies, from contracts commit `60e33ed` (PR #76, branch
+`lib/label-site-combine`): the golden vectors for combining an asset declaration
+and its site declaration, and the policy one of them names.
+
+- combine.json: source lib/python/openddil_labels/vectors/combine.json, contracts commit 60e33ed, sha256 4098bb5fb8d2291023c6437056752da42c625b469bc63edd5a4937550cc79c7c
+- policy-combine-test.yaml: source lib/python/openddil_labels/vectors/policy-combine-test.yaml, contracts commit 60e33ed, sha256 84270fec0a916caca40b3f8c27e7f2491e90a8fc3994edf98d5cd84bc6e1c91e
