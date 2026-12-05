@@ -61,7 +61,7 @@ def _pane_blocks(pane_faults: list[Any]) -> dict[tuple, Mapping[str, Any]]:
 
 def join_ledger(
     episodes: list[dict[str, Any]], pane_faults: list[Any],
-    listed_triples: set[tuple],
+    listed_triples: set[tuple], *, admitted: set[str] | None = None,
 ) -> tuple[dict[tuple[str, str], list[dict[str, Any]]], list[dict[str, Any]]]:
     """Ledger rows per episode, and the rows that fit none.
 
@@ -75,7 +75,12 @@ def join_ledger(
     Where several episodes hold it, a row joins the one whose interval holds
     its `first_recorded_at`; a row that fits none is returned in the second
     value, never dropped. A block whose triple no LISTED episode holds is
-    skipped."""
+    skipped.
+
+    With `admitted` (the label-key switch is on) a row that fits several
+    episodes joins one the viewer is NOT admitted to, if there is one: a send
+    or case row carries no label, so it is shown only when its parent is
+    admitted, and a parent in doubt is read as the hidden one."""
     by_triple: dict[tuple, list[dict[str, Any]]] = {}
     for ep in episodes:
         by_triple.setdefault(_triple(ep), []).append(ep)
@@ -90,7 +95,11 @@ def join_ledger(
                 target = holders[0]
             else:
                 when = _parse(row.get("first_recorded_at"))
-                target = next((e for e in holders if interval_holds(e, when)), None)
+                fits = [e for e in holders if interval_holds(e, when)]
+                target = fits[0] if fits else None
+                if admitted is not None:
+                    target = next((e for e in fits
+                                   if _hidden(e, [], admitted=admitted)), target)
             if target is None:
                 unmatched.append(dict(row))
             else:
@@ -147,12 +156,20 @@ UNMATCHED_KEYS = ("kind", "key", "completes", "decided_at", "allowed",
                   "reason", "outcome", "episode_id_carried")
 
 
-def _hidden(rec: Mapping[str, Any], nations: list[str]) -> bool:
+def _hidden(rec: Mapping[str, Any], nations: list[str], *,
+            admitted: set[str] | None = None) -> bool:
     """True when the record's labels are missing, unlabelled, or not visible
-    to a viewer holding `nations` (egress_view.is_visible)."""
+    to a viewer holding `nations` (egress_view.is_visible).
+
+    With `admitted` (the label-key switch is on) the key rule replaces the
+    nation rule: the record is hidden unless its `label_key` is a string in
+    the admitted set. A missing or NULL key is hidden."""
     labels = rec.get("labels")
     if not isinstance(labels, Mapping):
         return True
+    if admitted is not None:
+        key = labels.get("label_key")
+        return not (isinstance(key, str) and key in admitted)
     return not egress_view.is_visible(dict(labels), nations)
 
 
@@ -196,11 +213,12 @@ def withheld_reports(episodes: list[dict[str, Any]],
 
 
 def _released_states(released: list[dict[str, Any]],
-                     nations: list[str]) -> tuple[list[dict[str, Any]], int]:
+                     nations: list[str], *,
+                     admitted: set[str] | None = None) -> tuple[list[dict[str, Any]], int]:
     out = []
     withheld = 0
     for rec in released:
-        if _hidden(rec, nations):
+        if _hidden(rec, nations, admitted=admitted):
             withheld += 1
             out.append({"state": "disposition withheld", "source": "intake",
                         "at": None, "detail": {}})
@@ -216,14 +234,15 @@ def _released_states(released: list[dict[str, Any]],
 
 
 def _work_states(completion: Mapping[str, Any], egress_ids: set[str],
-                 nations: list[str]) -> tuple[list[dict[str, Any]], int]:
+                 nations: list[str], *,
+                 admitted: set[str] | None = None) -> tuple[list[dict[str, Any]], int]:
     if not completion.get("declared"):
         return [{"state": "work recorded", "source": "none", "at": None,
                  "detail": {"read": "no source"}}], 0
     out = []
     withheld = 0
     for rec in completion.get("records") or []:
-        if _hidden(rec, nations):
+        if _hidden(rec, nations, admitted=admitted):
             withheld += 1
             out.append({"state": "work record withheld", "source": "intake",
                         "at": None, "detail": {}})
@@ -245,11 +264,12 @@ def _work_states(completion: Mapping[str, Any], egress_ids: set[str],
 
 
 def _unmatched_view(items: list[Any],
-                    nations: list[str]) -> tuple[list[dict[str, Any]], int]:
+                    nations: list[str], *,
+                    admitted: set[str] | None = None) -> tuple[list[dict[str, Any]], int]:
     out: list[dict[str, Any]] = []
     withheld = 0
     for rec in items:
-        if not isinstance(rec, Mapping) or _hidden(rec, nations):
+        if not isinstance(rec, Mapping) or _hidden(rec, nations, admitted=admitted):
             withheld += 1
             out.append({"withheld": True})
         else:
@@ -260,9 +280,13 @@ def _unmatched_view(items: list[Any],
 def build_reports(
     listed: list[dict[str, Any]], all_episodes: list[dict[str, Any]], *,
     door: str, pane: Mapping[str, Any] | None, viewer: str | None,
-    nations: list[str],
+    nations: list[str], admitted: set[str] | None = None,
 ) -> dict[str, Any]:
     """The timeline of every listed episode, newest first.
+
+    `listed` is what the viewer may see: the caller has applied the label rule.
+    A joined send or case row is shown on its episode, so only when that
+    episode is listed.
 
     `door` is how the hub's pane answered: `ok` (with `pane` the parsed
     body), `unreachable` or `not_configured`. When it is not `ok` the
@@ -271,10 +295,16 @@ def build_reports(
     pane_faults = (pane or {}).get("faults") or []
     blocks = _pane_blocks(pane_faults)
     joined, unmatched_ledger = (
-        join_ledger(all_episodes, pane_faults, {_triple(e) for e in listed})
+        join_ledger(all_episodes, pane_faults, {_triple(e) for e in listed},
+                    admitted=admitted)
         if door == DOOR_OK else ({}, []))
     unmatched_given: set[tuple] = set()
     withheld = 0
+    if admitted is not None:
+        # A row that fits no episode has no parent to be admitted by: it is
+        # counted and listed as withheld, with nothing of the row.
+        withheld += len(unmatched_ledger)
+        unmatched_ledger = [{"withheld": True} for _ in unmatched_ledger]
     reports = []
     for ep in listed:
         eid = ep["episode_id"]
@@ -301,11 +331,11 @@ def build_reports(
             egress_ids = {r.get("episode_id") for r in own_rows if r.get("episode_id")}
             rel, n = _released_states(
                 [r for r in block.get("released") or [] if r.get("case_id") in held_case_ids],
-                nations)
+                nations, admitted=admitted)
             states += rel
             withheld += n
             work, n = _work_states(
-                block.get("completion") or {"declared": False}, egress_ids, nations)
+                block.get("completion") or {"declared": False}, egress_ids, nations, admitted=admitted)
             states += work
             withheld += n
             if triple not in unmatched_given:
@@ -313,7 +343,8 @@ def build_reports(
                 # newest listed episode that holds it.
                 unmatched_given.add(triple)
                 unmatched, n = _unmatched_view(
-                    list(block.get("unmatched_completions") or []), nations)
+                    list(block.get("unmatched_completions") or []), nations,
+                    admitted=admitted)
                 withheld += n
         reports.append({
             "episode_id": eid, "detected_at": _iso(ep["detected_at"]),

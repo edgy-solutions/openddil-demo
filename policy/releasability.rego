@@ -93,6 +93,31 @@ default allowed_nations := set()
 allowed_nations := {n | some n in subject_record.nations}
 
 # ---------------------------------------------------------------------------
+# holds — the subject's asserted holds beyond nation
+# ---------------------------------------------------------------------------
+# Holds are asserted in `users.yaml` under a subject's `holds:` key, as
+# `{dimension: [values]}` (for example `data_rights_holder: [H1]`). They are
+# data, like `nations:`, and an inferred hold has no accountable author, so
+# none is ever derived here.
+#
+# NATION IS NEVER A HOLD. It stays under `nations:` and in `allowed_nations`;
+# the gateway refuses a `nation` key in this object.
+#
+# Like `allowed_nations`, holds narrow rows only through the label filter:
+# the gateway hands them to the label admission rule and consults them
+# nowhere else.
+#
+# Total, with an empty default, for the reason every rule here has one: a
+# subject with no `holds:` key, or one that is not an object, must not make
+# the decision object undefined, which the gateway would report as an outage.
+default holds := {}
+
+holds := h if {
+	h := subject_record.holds
+	is_object(h)
+}
+
+# ---------------------------------------------------------------------------
 # allow — a coarse "may this subject read at all?"
 # ---------------------------------------------------------------------------
 # NOT the filter, and not sufficient on its own. It exists so the gateway can
@@ -230,6 +255,8 @@ registry_version := sprintf("%s+%s", [shipped_registry_version, deployment_regis
 decision := {
 	"allow": allow,
 	"allowed_nations": allowed_nations,
+	# The subject's holds beyond nation, {dimension: [values]}; see the note above `holds`.
+	"holds": holds,
 	"policy_version": policy_version,
 	# WHICH ENTITLEMENTS CORPUS PRODUCED THIS. `policy_version` above versions
 	# the RULES; this versions the DATA, and they move independently — a
