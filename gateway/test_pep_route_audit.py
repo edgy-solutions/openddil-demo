@@ -222,6 +222,10 @@ ROUTES = {
     ("POST", "/arrivals/declare"): _r(
         LF, "expect-confirm fielding read composes policy_predicate (pep.py:3738-3740); refusals are static text",
         ["test_probe_06_arrivals_declare"]),
+    ("POST", "/arrivals/amend-dims"): _r(
+        LF, "the stored declaration is read with row_filter(viewer) composed into the where (the amend read in "
+            "_handle_arrivals_amend_dims); one static 404 for not declared, not visible or another edge",
+        ["test_probe_06_arrivals_amend_dims"]),
     ("GET", "/v1/shape"): _r(
         LF, "table_class picks the clause: nation = policy_predicate (pep.py:5178), subject = subject column unless "
             "an oversight role (pep.py:5171-5176), refused = 403 pre-PDP (pep.py:5122); the role class is served "
@@ -855,6 +859,40 @@ def test_probe_06_arrivals_declare(rig, viewer):
     else:
         assert status == 201, (status, raw)
         assert len(S.called("arrivals-intake")) == 2
+
+
+def _amend_row(kind):
+    return dict(LABELS[kind], asset_id="ast-" + CANARIES[kind], edge_id=EDGE,
+                serial="SN-" + CANARIES[kind], unit="u1", baseline_id=None, region_id=None,
+                owning_tier="root", dims='{"data_rights_holder": ["H1"]}',
+                declared_at="2000-01-01 00:00:00+00")
+
+
+@viewer_param
+def test_probe_06_arrivals_amend_dims(rig, viewer, monkeypatch):
+    """Stored declarations labelled BDR, unlabelled and ATL (canaries in the asset id); proves the amend read composes row_filter, a viewer of another nation gets 404 and nothing is posted."""
+    pep = sys.modules["pep"]
+    monkeypatch.setattr(pep, "ARRIVALS_DIMS", True)
+    monkeypatch.setattr(pep, "DOOR_POLICIES", pep._load_label_policy_set(
+        str(GATEWAY / "testdata" / "policy-set-after.json")))
+    monkeypatch.setattr(pep, "_amend_pending", {})
+    S.rows["asset_declaration"] = [_amend_row(k) for k in ("UNL", "BDR", "ATL")]
+
+    def amend(kind):
+        return call(viewer, "POST", "/arrivals/amend-dims",
+                    {"asset_id": "ast-" + CANARIES[kind], "edge_id": EDGE,
+                     "dims": {"data_rights_holder": ["H1", "H2"]}, "reason": "holder added"})
+
+    for kind in forbidden(viewer):
+        status, raw = amend(kind)
+        assert status == 404, (kind, status, raw)
+        assert_no_leak(raw, viewer, "/arrivals/amend-dims refusal")
+        assert not S.called("arrivals-intake"), S.called("arrivals-intake")
+    status, raw = amend("ATL")
+    assert status == 201, (status, raw)
+    assert_positive(raw, "/arrivals/amend-dims")
+    assert_no_leak(raw, viewer, "/arrivals/amend-dims")
+    assert len(S.called("arrivals-intake")) == 1
 
 
 # --- 7. POST /cm/discrepancy and /cm/discrepancy/resolve ---------------------

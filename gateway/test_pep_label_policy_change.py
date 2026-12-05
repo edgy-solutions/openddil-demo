@@ -151,7 +151,8 @@ def _with_level(pid, dim_type):
     doc["policy"]["id"] = pid
     doc["policy"]["dimensions"].append(
         {"name": "level", "type": dim_type, "author": False,
-         "vocabulary": ["L1", "L2", "L3"], "owner": "level-steward"})
+         "vocabulary": ["L1", "L2", "L3"], "owner": "level-steward",
+         "widen_roles": ["supervisor"]})
     return doc
 
 
