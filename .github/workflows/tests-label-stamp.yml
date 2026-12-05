@@ -1,0 +1,57 @@
+name: Tests (label stamp)
+
+# The label stamp is Bloblang (dynamic-mappings/label-stamp.yaml), a port of the contracts label library.
+# These tests run it on the real redpanda-connect binary against the library's golden vectors
+# (tests/fixtures/labels), and the two existing tests that run the declared-label and precedence blocks.
+on:
+  push:
+    branches: [ "master" ]
+    paths:
+      - "dynamic-mappings/**"
+      - "openddil-base-connect.yaml"
+      - "redpanda-connect*.yaml"
+      - "tests/test_label_*.py"
+      - "tests/test_declared_label_branch.py"
+      - "tests/fixtures/labels/**"
+      - ".github/workflows/tests-label-stamp.yml"
+  pull_request:
+    branches: [ "master" ]
+    paths:
+      - "dynamic-mappings/**"
+      - "openddil-base-connect.yaml"
+      - "redpanda-connect*.yaml"
+      - "tests/test_label_*.py"
+      - "tests/test_declared_label_branch.py"
+      - "tests/fixtures/labels/**"
+      - ".github/workflows/tests-label-stamp.yml"
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install
+        run: pip install pytest "pyyaml>=6.0"
+      # 4.91.0 is the version the chart pins for the ingest, so the stamp is tested on the Bloblang it runs on.
+      # The archive must hash to the literal below, or the job fails before anything runs.
+      - name: Fetch redpanda-connect 4.91.0
+        run: |
+          set -euo pipefail
+          url=https://github.com/redpanda-data/connect/releases/download/v4.91.0/redpanda-connect_4.91.0_linux_amd64.tar.gz
+          curl -fsSL -o rpc.tar.gz "$url"
+          echo "fafd3262fe52848cf7da415ddc891f7abb1ad73f6c929ea28696efaf7c0da2cf  rpc.tar.gz" | sha256sum -c -
+          mkdir rpc
+          tar -xzf rpc.tar.gz -C rpc
+          bin=$(find "$PWD/rpc" -type f -name redpanda-connect | head -n 1)
+          test -x "$bin"
+          echo "OPENDDIL_BLOBL=$bin" >> "$GITHUB_ENV"
+      # OPENDDIL_BLOBL_REQUIRED=1: a test that cannot find the binary fails here instead of skipping.
+      # A skipped test is a pass nobody checked, and these tests exist to catch a mapping that drifts
+      # from the library, so no skip is allowed in this job.
+      - name: Label stamp tests
+        env:
+          OPENDDIL_BLOBL_REQUIRED: "1"
+        run: python -m pytest -q -p no:cacheprovider -rs tests/test_label_stamp_blobl.py tests/test_label_precedence.py tests/test_declared_label_branch.py

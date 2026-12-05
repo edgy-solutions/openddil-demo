@@ -1,15 +1,25 @@
 # =============================================================================
 # declared_label -- ingress lookup of the operator-declared label (ADR-0050 s2)
 # =============================================================================
-# Reads asset_declaration for the entity and leaves up to three metadata keys
-# for sim_dis_mapping: declared_originator (string), declared_releasable (JSON
-# array as a string) and declared_lookup_failed ("true", only on a failure
-# with nothing known). ADR-0050 s2.6: a failed lookup stamps nothing; a store
+# Reads asset_declaration for the entity and leaves up to five metadata keys
+# for sim_dis_mapping and label_stamp: declared_originator (string),
+# declared_releasable (JSON array as a string), declared_dims (the declared
+# dimensions beyond nation, a JSON object as a string, only when the row has
+# them), declared_under (the policy the declaration was made under, only when
+# the row has it) and declared_lookup_failed ("true", only on a failure with
+# nothing known). ADR-0050 s2.6: a failed lookup stamps nothing; a store
 # outage withholds and never mislabels.
+#
+# DEPLOY ORDER. The dims and declared_under columns come with the stack PR's
+# store migration: deploy the store migration first. Against a store that does
+# not have them the select fails, which reads as a failed lookup (case 3 below
+# for an asset with no known answer): nothing is stamped and the record is
+# withheld.
 #
 # Three cases:
 #   1. The lookup answers. A row sets declared_originator and
-#      declared_releasable; no row sets nothing. The answer, row or no row, is
+#      declared_releasable (and declared_dims and declared_under when the row
+#      has them); no row sets nothing. The answer, row or no row, is
 #      also kept in declared_labels_known (DECLARED_LABEL_KNOWN_TTL), apart
 #      from the short declared_labels cache, so it outlives the outage.
 #   2. The lookup fails and this process holds an earlier answer for the
@@ -67,6 +77,8 @@ processor_resources:
                       columns:
                         - originator_nation
                         - "array_to_json(releasable_to)::text AS releasable_json"
+                        - "dims::text AS dims_json"
+                        - declared_under
                       where: asset_id = $1
                       args_mapping: 'root = [ this.entity_id_urn ]'
             - switch:
@@ -95,4 +107,6 @@ processor_resources:
         let row = if this.type() == "array" && this.length() > 0 { this.index(0) } else { null }
         meta declared_originator = if $row != null { $row.originator_nation.string() } else { deleted() }
         meta declared_releasable = if $row != null { $row.releasable_json.string() } else { deleted() }
+        meta declared_dims = if $row != null && $row.dims_json != null { $row.dims_json.string() } else { deleted() }
+        meta declared_under = if $row != null && $row.declared_under != null { $row.declared_under.string() } else { deleted() }
         meta declared_lookup_failed = if this.type() == "object" { "true" } else { deleted() }

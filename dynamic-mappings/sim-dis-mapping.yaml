@@ -95,6 +95,14 @@ processor_resources:
         root.provenance.originator_nation = $rel.originator_nation.or(deleted())
         root.provenance.releasable_to     = $rel.releasable_to.or(deleted())
 
+        # The source of the label, for label_stamp (ADR-0055 s2): which branch of `let rel`
+        # above supplied the nation. A declaration also carries its dimensions and the
+        # policy it was made under. Nothing is guessed: unlabelled leaves no metadata.
+        meta label_source = if $declared.length() > 0 { "asset_declaration" } else if $rel_doc.assets.get($src.entity_id_urn) != null { "file_row" } else if $fallback.length() == 0 { deleted() } else if $stamped.length() > 0 { "sidecar_stamp" } else { "file_default" }
+        meta label_declaration_id = if $declared.length() > 0 || $rel_doc.assets.get($src.entity_id_urn) != null { $src.entity_id_urn } else { deleted() }
+        meta label_declared_under = if $declared.length() > 0 && meta("declared_under") != null { meta("declared_under") } else { deleted() }
+        meta label_dims = if $declared.length() > 0 && meta("declared_dims") != null { meta("declared_dims") } else { deleted() }
+
         # The one claim this signal makes. OPERATIONAL_STATUS_REMOVED is a
         # terminal lifecycle state ADR-0044's two-column model has a column
         # for; it is not a health axis and does not touch health_state,
@@ -286,6 +294,14 @@ processor_resources:
       # policy could ever release and no gate would ever flag.
       root.provenance.originator_nation = $rel.originator_nation.or(deleted())
       root.provenance.releasable_to     = $rel.releasable_to.or(deleted())
+
+      # The source of the label, for label_stamp (ADR-0055 s2): which branch of `let rel`
+      # above supplied the nation. A declaration also carries its dimensions and the
+      # policy it was made under. Nothing is guessed: unlabelled leaves no metadata.
+      meta label_source = if $declared.length() > 0 { "asset_declaration" } else if $rel_doc.assets.get($src.entity_id_urn) != null { "file_row" } else if $fallback.length() == 0 { deleted() } else if $stamped.length() > 0 { "sidecar_stamp" } else { "file_default" }
+      meta label_declaration_id = if $declared.length() > 0 || $rel_doc.assets.get($src.entity_id_urn) != null { $src.entity_id_urn } else { deleted() }
+      meta label_declared_under = if $declared.length() > 0 && meta("declared_under") != null { meta("declared_under") } else { deleted() }
+      meta label_dims = if $declared.length() > 0 && meta("declared_dims") != null { meta("declared_dims") } else { deleted() }
 
       # =====================================================================
       # OPERATIONAL STATE FROM ENTITY APPEARANCE (ADR-0026 / ADR-0030)
