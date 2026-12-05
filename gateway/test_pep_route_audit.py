@@ -226,6 +226,16 @@ ROUTES = {
         LF, "the stored declaration is read with row_filter(viewer) composed into the where (the amend read in "
             "_handle_arrivals_amend_dims); one static 404 for not declared, not visible or another edge",
         ["test_probe_06_arrivals_amend_dims"]),
+    ("POST", "/declarations/site"): _r(
+        LF, "the stored declaration a supersede or a withdraw names is read with the nation predicate composed "
+            "into the where (_site_load_active, _site_visibility); one static 404 for absent, hidden, "
+            "withdrawn or another tier; an exemption's rule read is deliberately unfiltered and its answer "
+            "names no value",
+        ["test_probe_11_site_declaration_post"]),
+    ("GET", "/declarations/site"): _r(
+        LF, "this tier's rows read with _site_visibility composed into the where (_handle_site_get); an "
+            "undecodable row is a 502, never listed",
+        ["test_probe_11_site_declaration_get"]),
     ("GET", "/v1/shape"): _r(
         LF, "table_class picks the clause: nation = policy_predicate (pep.py:5178), subject = subject column unless "
             "an oversight role (pep.py:5171-5176), refused = 403 pre-PDP (pep.py:5122); the role class is served "
@@ -381,6 +391,9 @@ class _Upstream(BaseHTTPRequestHandler):
         if path == "/arrivals-intake":
             S.calls.append(("arrivals-intake", json.loads(body)))
             return self._reply(200, {})
+        if path == "/site-intake":
+            S.calls.append(("site-intake", json.loads(body)))
+            return self._reply(200, {})
         if path == "/cm-intake":
             S.calls.append(("cm-intake", json.loads(body)))
             return self._reply(200, {})
@@ -497,6 +510,7 @@ def rig(pep_mod, monkeypatch, tmp_path):
         "ELECTRIC": up + "/electric", "EGRESS_PANE": up + "/pane",
         "CM_INTAKE_URL": up + "/cm-intake", "MANUAL_QA_URL": up + "/qa",
         "ARRIVALS_INTAKE_URL": up + "/arrivals-intake",
+        "SITE_DECLARATION_INTAKE_URL": up + "/site-intake",
         "ARRIVALS_EDGES": frozenset({EDGE}),
         "ARRIVALS_UNITS": [{"id": "u1", "name": "Unit One"}],
         "ARRIVALS_OWNING_TIER": "root",
@@ -893,6 +907,54 @@ def test_probe_06_arrivals_amend_dims(rig, viewer, monkeypatch):
     assert_positive(raw, "/arrivals/amend-dims")
     assert_no_leak(raw, viewer, "/arrivals/amend-dims")
     assert len(S.called("arrivals-intake")) == 1
+
+
+# --- 6b. POST and GET /declarations/site -------------------------------------
+
+def _site_row(kind):
+    return dict(LABELS[kind], declaration_id="sd:root:" + CANARIES[kind], kind="site",
+                scope_kind="edge", scope_id=EDGE, records="{logistics}", match=None,
+                asset_id=None, dims=None, declared_under=None, declared_by="someone",
+                declared_at="2000-01-01 00:00:00+00", declared_role="supervisor",
+                reason="stored", status="active", supersedes=None, edge_id=EDGE,
+                region_id=None, owning_tier="root")
+
+
+@viewer_param
+def test_probe_11_site_declaration_post(rig, viewer):
+    """Stored site declarations labelled BDR, unlabelled and ATL (canaries in the declaration id); proves the read a withdraw or a supersede makes composes the nation predicate, a viewer of another nation gets one static 404 and nothing is posted."""
+    S.rows["site_declaration"] = [_site_row(k) for k in ("UNL", "BDR", "ATL")]
+    new = {"kind": "site", "scope": {"kind": "edge", "id": EDGE, "records": ["logistics"]},
+           "labels": {"originator_nation": "ATL", "releasable_to": []}, "reason": "again"}
+    for kind in forbidden(viewer):
+        ident = "sd:root:" + CANARIES[kind]
+        status, raw = call(viewer, "POST", "/declarations/site",
+                           {"declaration_id": ident, "status": "withdrawn", "reason": "r"})
+        assert status == 404, (kind, status, raw)
+        assert_no_leak(raw, viewer, "/declarations/site withdraw refusal")
+        status, raw = call(viewer, "POST", "/declarations/site", {**new, "supersedes": ident})
+        assert status == 404, (kind, status, raw)
+        assert_no_leak(raw, viewer, "/declarations/site supersede refusal")
+        assert not S.called("site-intake"), S.called("site-intake")
+    status, raw = call(viewer, "POST", "/declarations/site",
+                       {"declaration_id": "sd:root:" + CANARY_ATL, "status": "withdrawn",
+                        "reason": "r"})
+    assert status == 200, (status, raw)
+    assert_positive(raw, "/declarations/site withdraw")
+    assert_no_leak(raw, viewer, "/declarations/site withdraw")
+    assert len(S.called("site-intake")) == 1
+
+
+@viewer_param
+def test_probe_11_site_declaration_get(rig, viewer):
+    """Stored site declarations labelled BDR, unlabelled and ATL (canaries in the declaration id); proves the list composes the nation predicate: the viewer is listed only what it may see."""
+    S.rows["site_declaration"] = [_site_row(k) for k in ("UNL", "BDR", "ATL")]
+    status, raw = call(viewer, "GET", "/declarations/site")
+    assert status == 200, (status, raw)
+    assert_positive(raw, "/declarations/site list")
+    assert_no_leak(raw, viewer, "/declarations/site list")
+    if viewer == "all":
+        assert CANARY_BDR.encode() in raw
 
 
 # --- 7. POST /cm/discrepancy and /cm/discrepancy/resolve ---------------------

@@ -16,6 +16,7 @@ from .policy import _AT_RE
 
 DIMS_MALFORMED = "dims_malformed"
 ROLE_NOT_NAMED_FOR_DIMENSION = "role_not_named_for_dimension"
+DIMS_NOT_CARRIED = "dims_not_carried"
 
 
 @dataclass(frozen=True)
@@ -149,3 +150,72 @@ def _check(dims, held, active_id, stored, role):
             return DoorRefused(ROLE_NOT_NAMED_FOR_DIMENSION, k)
         widened.append(k)
     return DoorAccepted(chosen.policy_id, accepted, tuple(widened))
+
+
+def _carries(kind, records):
+    """Whether the covered records get a label body. Only the entity stamp
+    writes one; the logistics sim and the spares publisher do not."""
+    return kind != "exemption" and list(records or ()) == ["entity"]
+
+
+def check_site_dims(dims, held, active_id, *, kind, records, replaced, role):
+    """The same check for a site declaration: DoorAccepted or DoorRefused.
+
+    replaced is None, or (dims, declared_under, same_coverage) of the
+    declaration named by supersedes. same_coverage is False when the new one
+    has another kind, scope, records or match: the records it no longer covers
+    lose the old values, which counts as a withdrawal. Never raises.
+    """
+    try:
+        return _check_site(dims, held, active_id, kind, records, replaced, role)
+    except Exception:
+        return DoorRefused(DIMS_MALFORMED, None)
+
+
+def check_site_withdrawal(stored, held, active_id, *, declared_under, role):
+    """None, or the DoorRefused of withdrawing a declaration with these dims.
+
+    Two declarations that disagree give no stamp, so withdrawing the stricter
+    one lets the other apply. Never raises.
+    """
+    try:
+        return _withdraw(stored, held, active_id, declared_under, role)
+    except Exception:
+        return DoorRefused(DIMS_MALFORMED, None)
+
+
+def _withdraw(stored, held, active_id, declared_under, role):
+    if not isinstance(held, Mapping) or active_id not in held:
+        return DoorRefused(DIMS_MALFORMED, None)
+    if stored is None:
+        return None
+    if not isinstance(stored, Mapping):
+        return DoorRefused(DIMS_MALFORMED, None)
+    for k in sorted(stored):
+        judges = [p for p in (held.get(declared_under), held[active_id])
+                  if p is not None and p.declaration.get(k) is not None]
+        if not judges:
+            judges = [p for p in (_declaring(held, k),) if p is not None]
+        # A declared empty set of a restrictive dimension names no holder, so
+        # nothing is lost. Under any other type, every value counts.
+        if stored[k] == [] and judges and all(
+                p.declaration.get(k).type in (RESTRICTIVE, EXCLUSIONARY) for p in judges):
+            continue
+        if role is None or not judges or not all(role in p.widen_roles.get(k, ()) for p in judges):
+            return DoorRefused(ROLE_NOT_NAMED_FOR_DIMENSION, k)
+    return None
+
+
+def _check_site(dims, held, active_id, kind, records, replaced, role):
+    old, old_under, same_coverage = replaced if replaced is not None else (None, None, True)
+    if not _carries(kind, records):
+        if dims is not None:
+            return DoorRefused(DIMS_NOT_CARRIED, None)
+        res = _withdraw(old, held, active_id, old_under, role)
+        return DoorAccepted(active_id, {}, ()) if res is None else res
+    res = _check(dims, held, active_id, old, role)
+    if isinstance(res, DoorAccepted) and not same_coverage:
+        lost = _withdraw(old, held, active_id, old_under, role)
+        if lost is not None:
+            return lost
+    return res
