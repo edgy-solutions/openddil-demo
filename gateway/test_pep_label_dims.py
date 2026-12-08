@@ -440,7 +440,7 @@ def test_the_policy_fixture_is_the_recorded_conversion():
 # ---- 10. call sites -----------------------------------------------------------
 SIX = ("row_filter", "_admitted_keys", "admitted_key_count", "_key_fields",
        "read_visible_row", "read_cm_visibility_row")
-CALL_SITES = 28   # +4 (C-4): _admitted_keys and _key_fields in /egress/decisions and /egress/cases
+CALL_SITES = 29   # +4 (C-4): _admitted_keys and _key_fields in /egress/decisions and /egress/cases; +1 the site door
 
 
 def _call_sites():
@@ -502,7 +502,8 @@ def _hier_policy(env, tmp_path):
     doc = json.loads(POLICY_JSON.read_text())
     doc["policy"]["dimensions"].append({
         "name": "level", "type": "hierarchical", "author": False,
-        "vocabulary": ["L1", "L2", "L3"], "owner": "level-steward"})
+        "vocabulary": ["L1", "L2", "L3"], "owner": "level-steward",
+        "widen_roles": ["supervisor"]})
     p = tmp_path / "policy-hier.json"
     p.write_text(json.dumps(doc))
     return env._load_label_policy(str(p))

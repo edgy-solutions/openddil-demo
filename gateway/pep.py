@@ -57,10 +57,12 @@ subject, never a client-supplied one.
 from __future__ import annotations
 
 import codecs
+import contextlib
 import datetime
 import html
 import json
 import logging
+import math
 import os
 import re
 import hashlib
@@ -88,7 +90,14 @@ _VENDOR_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "vendor")
 if _VENDOR_DIR not in sys.path:
     sys.path.insert(0, _VENDOR_DIR)
 from openddil_labels import pdp as _label_pdp  # noqa: E402
+from openddil_labels.door import (  # noqa: E402
+    ROLE_NOT_NAMED_FOR_DIMENSION, DoorAccepted, DoorRefused, check_dims,
+    check_site_dims, check_site_withdrawal)
+from dis_assign.assign import _parse_match as _sidecar_parse_match  # noqa: E402
+from openddil_labels.admission import DIMENSION_UNDECLARED, VALUE_OUT_OF_VOCABULARY  # noqa: E402
+from openddil_labels.lk1 import compile_lk1  # noqa: E402
 from openddil_labels.policy import Policy, PolicyError, policy_from_data  # noqa: E402
+from openddil_labels.stamp import Stamped, declared_from_row, stamp  # noqa: E402
 
 # --- configuration ----------------------------------------------------------
 ELECTRIC = os.environ["OPENDDIL_ELECTRIC_URL"].rstrip("/")
@@ -1753,6 +1762,23 @@ ARRIVALS_OWNING_TIER = os.getenv("OPENDDIL_ARRIVALS_OWNING_TIER", "root").strip(
 RELEASABILITY_FILE = os.getenv("OPENDDIL_RELEASABILITY_FILE", "/ontology/releasability.yaml")
 BASELINES_DIRS = os.getenv("OPENDDIL_BASELINES_DIRS", "/baselines")
 MAX_ARRIVALS_BODY_BYTES = 8 * 1024
+# The declaration door for dimensions (ADR-0055). Off by default: with it off
+# `dims` in a declare body is an unknown field and POST /arrivals/amend-dims is
+# an unknown route. On, it needs the held policy set (see DOOR_POLICIES).
+ARRIVALS_DIMS = os.getenv("OPENDDIL_ARRIVALS_DIMS", "false").strip().lower() == "true"
+# How long an accepted declare or amend is remembered. Until the store shows it
+# a later amend is refused; past this a record the projector refused no longer
+# blocks the asset.
+AMEND_PENDING_MAX_S = 300
+# The site declaration door (ADR-0055 section 1a): POST and GET
+# /declarations/site. Absent (404) unless its own intake URL AND the edges this
+# PEP owns are configured. Judged with the same switch (ARRIVALS_DIMS) and
+# the same held policies as the arrivals door.
+SITE_DECLARATION_INTAKE_URL = os.getenv("OPENDDIL_SITE_DECLARATION_INTAKE_URL",
+                                        "").strip().rstrip("/")
+SITE_DECLARE_ROLES = _parse_roles_csv(os.getenv("OPENDDIL_SITE_DECLARE_ROLES", "supervisor"))
+MAX_SITE_REASON_BYTES = 512
+MAX_SITE_ID_CHARS = 200
 
 
 def _parse_arrivals_units(raw: str) -> list:
@@ -2265,6 +2291,11 @@ class PolicySet(NamedTuple):
 
 
 LABEL_POLICIES: PolicySet | None = None
+# The policies the declaration door judges dims by. Set at start when
+# ARRIVALS_DIMS is on, from OPENDDIL_LABEL_POLICY_SET, whether or not the key
+# filter is on. Kept apart from LABEL_POLICIES so the read path is untouched by
+# the door switch: _held_policies() never looks at it.
+DOOR_POLICIES: PolicySet | None = None
 
 
 def _held_policies() -> dict | None:
@@ -2456,8 +2487,11 @@ def _admitted_keys(viewer: dict) -> list[str]:
     (the same as "C" order for UTF-8). With no policy loaded, the nation test
     of `policy_predicate`, per label; with any, the vendored admission, each
     label under the policy its body names."""
-    viewer = _need_viewer(viewer)
-    entries = _label_registry()
+    return _judged_keys(_need_viewer(viewer), _label_registry())
+
+
+def _judged_keys(viewer: dict, entries: list[tuple] | None) -> list[str]:
+    """The keys of `entries` ((key, body) pairs) this viewer is admitted to."""
     if not entries:
         return []
     held = _held_policies()
@@ -3120,7 +3154,7 @@ def _parse_declare_body(payload) -> dict:
     never read from the body."""
     if not isinstance(payload, dict):
         raise ValueError("body must be a JSON object")
-    extra = set(payload) - _DECLARE_KEYS
+    extra = set(payload) - (_DECLARE_KEYS | {"dims"} if ARRIVALS_DIMS else _DECLARE_KEYS)
     if extra:
         raise ValueError("unknown field: " + ", ".join(sorted(extra)))
 
@@ -3151,7 +3185,403 @@ def _parse_declare_body(payload) -> dict:
         raise ValueError("confirm_serial is only for source expect-confirm")
     else:
         out["confirm_serial"] = None
+    if "dims" in payload:  # only with the switch on; its shape is check_dims's to judge
+        out["dims"] = payload["dims"]
     return out
+
+
+_AMEND_KEYS = {"asset_id", "edge_id", "dims", "reason"}
+MAX_AMEND_REASON_CHARS = 500
+
+
+def _parse_amend_body(payload) -> dict:
+    """Strict shape check for POST /arrivals/amend-dims, or raise ValueError(reason).
+    The body is exactly asset_id, edge_id, dims and reason. The text of a
+    refusal names a member, never a value."""
+    if not isinstance(payload, dict):
+        raise ValueError("body must be a JSON object")
+    extra = set(payload) - _AMEND_KEYS
+    if extra:
+        raise ValueError("unknown field: " + ", ".join(sorted(extra)))
+    out = {}
+    for key in ("asset_id", "edge_id", "reason"):
+        v = payload.get(key)
+        if not isinstance(v, str) or not v.strip():
+            raise ValueError(f"{key} must be a non-empty string")
+        out[key] = v
+    if len(out["reason"]) > MAX_AMEND_REASON_CHARS:
+        raise ValueError(f"reason must be at most {MAX_AMEND_REASON_CHARS} characters")
+    if not isinstance(payload.get("dims"), dict):
+        raise ValueError("dims must be an object")
+    out["dims"] = payload["dims"]
+    return out
+
+
+def _door_status(refused) -> int:
+    return 403 if refused.reason == ROLE_NOT_NAMED_FOR_DIMENSION else 400
+
+
+def _door_cause(refused, policies) -> str:
+    """The refusal's cause: its reason, and its dimension when some held
+    policy declares that name. A key out of the body that no policy declares
+    is never echoed."""
+    name = refused.dimension
+    if name is None or not any(p.declaration.get(name) is not None for p in policies.values()):
+        return refused.reason
+    return f"{refused.reason}: {name}"
+
+
+def _door_note(accepted) -> str:
+    return (f"; declared_under={accepted.declared_under} dims={','.join(sorted(accepted.dims))} "
+            f"widened={','.join(sorted(accepted.widened)) or '-'}")
+
+
+def _norm_dims(dims) -> dict:
+    return {k: (sorted(v) if isinstance(v, list) else v)
+            for k, v in (dims or {}).items() if k != "nation"}
+
+
+def _stored_declaration(row: dict) -> dict | None:
+    """The members of a stored asset_declaration row that an amend carries over,
+    decoded from the strings Electric sends (a text[] as a Postgres literal, a
+    jsonb as JSON text), or None when any is not what the intake would accept."""
+    out = {}
+    for key in ("originator_nation", "unit", "owning_tier"):
+        v = row.get(key)
+        if not isinstance(v, str) or not v:
+            return None
+        out[key] = v
+    for key in ("serial", "baseline_id", "region_id"):
+        v = row.get(key)
+        if v is not None and not isinstance(v, str):
+            return None
+        out[key] = v or None if key == "region_id" else v
+    rel = row.get("releasable_to")
+    if rel is None:
+        rel = []
+    elif isinstance(rel, str):
+        if not (rel.startswith("{") and rel.endswith("}")):
+            return None
+        rel = _pg_array(rel)
+    elif not (isinstance(rel, list) and all(isinstance(n, str) for n in rel)):
+        return None
+    out["releasable_to"] = list(rel)
+    raw = row.get("dims")
+    if raw is None:
+        out["dims"] = None
+    else:
+        out["dims"] = _json_field(raw, dict)
+        if out["dims"] is None:
+            return None
+    out["declared_at"] = _parse_dt(row.get("declared_at"))
+    if out["declared_at"] is None:
+        return None
+    return out
+
+
+# --- the site declaration door (ADR-0055 section 1a) ---------------------------
+_SITE_KINDS = ("site", "rule", "exemption")
+_SITE_SCOPE_KINDS = ("edge", "tier", "logistics-site")
+_SITE_RECORDS = ("entity", "logistics", "spares")
+_SITE_CREATE_KEYS = frozenset({"kind", "scope", "match", "asset_id", "labels", "reason",
+                               "supersedes"})
+_SITE_WITHDRAW_KEYS = frozenset({"declaration_id", "status", "reason"})
+_SITE_SCOPE_KEYS = frozenset({"kind", "id", "records"})
+_SITE_LABEL_KEYS = frozenset({"originator_nation", "releasable_to"})
+_SITE_NOT_ACTIVE = "declaration is not active at this tier"
+_SITE_UNREADABLE = "stored declaration could not be read"
+_SITE_DIMS_NOT_JUDGED = "the stored declaration has dims and this gateway does not judge them"
+
+
+def _has_nonfinite(obj) -> bool:
+    """Whether a parsed JSON value holds NaN or an infinity (json.loads accepts
+    both). Iterative: a body of nested lists must not reach the recursion limit."""
+    todo = [obj]
+    while todo:
+        v = todo.pop()
+        if isinstance(v, float) and not math.isfinite(v):
+            return True
+        if isinstance(v, dict):
+            todo.extend(v.values())
+        elif isinstance(v, list):
+            todo.extend(v)
+    return False
+
+
+def _site_reason(body: dict) -> str:
+    v = body.get("reason")
+    if not isinstance(v, str) or not v.strip():
+        raise ValueError("reason must be a non-empty string")
+    try:
+        size = len(v.encode("utf-8"))
+    except UnicodeEncodeError:
+        raise ValueError("reason must be valid text") from None
+    if size > MAX_SITE_REASON_BYTES:
+        raise ValueError(f"reason must be at most {MAX_SITE_REASON_BYTES} bytes")
+    return v
+
+
+def _site_text(v) -> bool:
+    return isinstance(v, str) and bool(v)
+
+
+def _parse_site_body(payload) -> tuple[str, dict]:
+    """Strict shape of a body for POST /declarations/site: ("create", fields) or
+    ("withdraw", fields), or raise ValueError(reason). The text of a refusal names
+    a member, never a value; inside scope and labels it names none."""
+    if not isinstance(payload, dict):
+        raise ValueError("body must be a JSON object")
+    if "declaration_id" in payload and "status" in payload:
+        extra = set(payload) - _SITE_WITHDRAW_KEYS
+        if extra:
+            raise ValueError("unknown field: " + ", ".join(sorted(extra)))
+        decl_id = payload["declaration_id"]
+        if not _site_text(decl_id) or len(decl_id) > MAX_SITE_ID_CHARS:
+            raise ValueError("declaration_id must be a non-empty string of at most "
+                             f"{MAX_SITE_ID_CHARS} characters")
+        if payload["status"] != "withdrawn":
+            raise ValueError("status must be withdrawn")
+        return "withdraw", {"declaration_id": decl_id, "reason": _site_reason(payload)}
+
+    extra = set(payload) - _SITE_CREATE_KEYS
+    if extra:
+        raise ValueError("unknown field: " + ", ".join(sorted(extra)))
+    kind = payload.get("kind")
+    if kind not in _SITE_KINDS:
+        raise ValueError("kind must be site, rule or exemption")
+    out: dict = {"kind": kind, "reason": _site_reason(payload)}
+    sup = payload.get("supersedes")
+    if sup is not None:
+        if not _site_text(sup) or len(sup) > MAX_SITE_ID_CHARS:
+            raise ValueError("supersedes must be a non-empty string of at most "
+                             f"{MAX_SITE_ID_CHARS} characters")
+        out["supersedes"] = sup
+
+    if kind == "exemption":
+        for name in ("scope", "labels", "match"):
+            if name in payload:
+                raise ValueError(f"{name} is not for an exemption")
+        if not _site_text(payload.get("asset_id")):
+            raise ValueError("asset_id must be a non-empty string")
+        out["asset_id"] = payload["asset_id"]
+        return "create", out
+
+    if "asset_id" in payload:
+        raise ValueError("asset_id is only for an exemption")
+    if kind == "site" and "match" in payload:
+        raise ValueError("match is not for a site declaration")
+    if kind == "rule" and not isinstance(payload.get("match"), dict):
+        raise ValueError("match must be an object")
+    if kind == "rule":
+        out["match"] = payload["match"]
+
+    scope = payload.get("scope")
+    if not isinstance(scope, dict):
+        raise ValueError("scope must be an object")
+    if set(scope) - _SITE_SCOPE_KEYS:
+        raise ValueError("unknown field in scope")
+    if scope.get("kind") not in (_SITE_SCOPE_KINDS if kind == "site" else ("edge", "tier")):
+        raise ValueError("scope.kind is not one this declaration may use")
+    if not _site_text(scope.get("id")):
+        raise ValueError("scope.id must be a non-empty string")
+    recs = scope.get("records")
+    if (not isinstance(recs, list) or not recs
+            or not all(isinstance(r, str) and r in _SITE_RECORDS for r in recs)
+            or len(set(recs)) != len(recs)):
+        raise ValueError("scope.records must be a non-empty list of distinct known records")
+    if kind == "rule" and recs != ["entity"]:
+        raise ValueError("scope.records of a rule must be [entity]")
+    out["scope"] = {"kind": scope["kind"], "id": scope["id"], "records": list(recs)}
+
+    labels = payload.get("labels")
+    if not isinstance(labels, dict):
+        raise ValueError("labels must be an object")
+    if set(labels) - (_SITE_LABEL_KEYS | {"dims"} if ARRIVALS_DIMS else _SITE_LABEL_KEYS):
+        raise ValueError("unknown field in labels")
+    nation = labels.get("originator_nation")
+    if not _site_text(nation):
+        raise ValueError("labels.originator_nation must be a non-empty string")
+    rel = labels.get("releasable_to")
+    if (not isinstance(rel, list) or not all(_site_text(n) for n in rel)
+            or len(set(rel)) != len(rel)):
+        raise ValueError("labels.releasable_to must be a list of distinct strings")
+    if nation in rel:
+        raise ValueError("labels.releasable_to must not include the originator nation")
+    out["labels"] = {"originator_nation": nation, "releasable_to": list(rel)}
+    if "dims" in labels:
+        out["labels"]["dims"] = labels["dims"]
+    return "create", out
+
+
+def _pg_text_array(v) -> list[str] | None:
+    """A text[] as Electric delivers it (a list or a Postgres literal), or None
+    when it is neither, or NULL."""
+    if isinstance(v, list):
+        return list(v) if all(isinstance(x, str) for x in v) else None
+    if isinstance(v, str) and v.startswith("{") and v.endswith("}"):
+        return _pg_array(v)
+    return None
+
+
+def _site_decode(row) -> tuple[dict, datetime.datetime] | None:
+    """A stored site_declaration row in the wire shape (keys a kind does not use
+    absent, labels.dims only when stored, declared_at as the store gave it) and
+    its declared_at as a datetime, or None when the row is not what the intake
+    would accept."""
+    if not isinstance(row, dict):
+        return None
+    out: dict = {}
+    for k in ("declaration_id", "declared_by", "declared_at", "declared_role", "reason",
+              "edge_id", "owning_tier"):
+        if not _site_text(row.get(k)):
+            return None
+        out[k] = row[k]
+    at = _parse_dt(out["declared_at"])
+    kind, status = row.get("kind"), row.get("status")
+    if at is None or kind not in _SITE_KINDS or status not in ("active", "withdrawn"):
+        return None
+    out["kind"], out["status"] = kind, status
+    for k in ("supersedes", "region_id"):
+        v = row.get(k)
+        if v is not None and not isinstance(v, str):
+            return None
+        out[k] = v or None
+    unused = ("scope_kind", "scope_id", "records", "match", "originator_nation",
+              "releasable_to", "dims", "declared_under")
+    if kind == "exemption":
+        if not _site_text(row.get("asset_id")) or any(row.get(k) is not None for k in unused):
+            return None
+        out["asset_id"] = row["asset_id"]
+        return out, at
+    if row.get("asset_id") is not None:
+        return None
+    recs = _pg_text_array(row.get("records"))
+    rel = _pg_text_array(row.get("releasable_to"))
+    if (row.get("scope_kind") not in _SITE_SCOPE_KINDS or not _site_text(row.get("scope_id"))
+            or not recs or any(r not in _SITE_RECORDS for r in recs)
+            or rel is None or not _site_text(row.get("originator_nation"))):
+        return None
+    out["scope"] = {"kind": row["scope_kind"], "id": row["scope_id"], "records": recs}
+    out["labels"] = {"originator_nation": row["originator_nation"], "releasable_to": rel}
+    raw_match = row.get("match")
+    if kind == "rule":
+        match = _json_field(raw_match, dict)
+        if not match:
+            return None
+        out["match"] = match
+    elif raw_match is not None:
+        return None
+    if row.get("dims") is not None:
+        dims = _json_field(row["dims"], dict)
+        if dims is None:
+            return None
+        out["labels"]["dims"] = dims
+    under = row.get("declared_under")
+    if under is not None and not _site_text(under):
+        return None
+    if under is not None:
+        out["declared_under"] = under
+    elif "dims" in out["labels"]:
+        return None
+    return out, at
+
+
+def _site_nations(wire: dict) -> list[str]:
+    labels = wire.get("labels")
+    return [] if labels is None else [labels["originator_nation"], *labels["releasable_to"]]
+
+
+def _site_visibility(decision: dict) -> str:
+    """The rows this subject may see: an exemption (it carries no label), or one
+    the nation predicate admits. The table has no label_key column, so the
+    viewer's label-key row filter is not used. With the key filter on this only
+    narrows the read, and _site_admitted decides each row."""
+    return "kind IN ('exemption') OR (" + policy_predicate(decision["allowed_nations"]) + ")"
+
+
+def _site_entry(labels: dict, under: str | None) -> tuple | None:
+    """The (key, body) a record labelled as this declaration would be stored
+    with, or None when it would get no key. With no dims that is the store's
+    rule for a row with no body: the nation-only policy's lk1 body. With dims it
+    is the stamp under `declared_under`; a policy this gateway does not hold, or
+    values that policy does not accept, give None."""
+    held = _held_policies()
+    nation, rel = labels["originator_nation"], labels["releasable_to"]
+    if "dims" not in labels:
+        if LABEL_POLICIES is not None:
+            pid = LABEL_POLICIES.no_body
+        else:
+            # With no policy loaded the nation test reads no policy id.
+            pid = LABEL_POLICY.policy_id if LABEL_POLICY is not None else "nation-only"
+        return compile_lk1(pid, nation, rel)
+    policy = (held or {}).get(under)
+    if policy is None:
+        return None
+    got = stamp(declared_from_row(nation, rel, labels["dims"]), policy, life=None)
+    return (got.label_key, got.body) if isinstance(got, Stamped) else None
+
+
+def _site_admitted(decision: dict, wires: list[dict]) -> list[dict]:
+    """Of these decoded declarations, the ones this subject may see. With the
+    key filter off: all of them, since _site_visibility has decided. With it on:
+    each on its own labels, by the same judgment as a stored row's label key. An
+    exemption carries no label and is shown."""
+    if not LABEL_KEY_FILTER:
+        return wires
+    viewer = _viewer(decision)
+    out = []
+    for wire in wires:
+        if wire["kind"] != "exemption":
+            entry = _site_entry(wire["labels"], wire.get("declared_under"))
+            if entry is None or not _judged_keys(viewer, [entry]):
+                continue
+        out.append(wire)
+    return out
+
+
+def _site_stamp(wire: dict, *, subject: str, role, at: datetime.datetime, reason: str) -> dict:
+    """The withdrawn record of a stored declaration: all of it again, with this
+    request's own declared_by, declared_at, declared_role, reason and the status."""
+    return {**wire, "declared_by": subject,
+            "declared_at": at.strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+            "declared_role": role, "status": "withdrawn", "reason": reason}
+
+
+def _site_coverage(wire: dict) -> tuple:
+    scope = wire.get("scope") or {}
+    return (wire["kind"], scope.get("kind"), scope.get("id"), sorted(scope.get("records", [])),
+            wire.get("match"), wire.get("asset_id"))
+
+
+# The last declaration or amend this process sent per asset: asset_id ->
+# (declared_at sent, time.monotonic() when it was accepted). Guarded by
+# _amend_lock, which is held across the check, the intake post and the set, so
+# two concurrent writes cannot both pass. This holds for ONE gateway replica;
+# with several, each replica sees only its own.
+_amend_pending: dict = {}
+_amend_lock = threading.Lock()
+
+
+def _sent_lately(asset_id: str):
+    """The declared_at this process last sent for the asset, or None when it
+    sent none in the last AMEND_PENDING_MAX_S. Call with _amend_lock held."""
+    mono = time.monotonic()
+    for k in [k for k, (_at, since) in _amend_pending.items()
+              if mono - since >= AMEND_PENDING_MAX_S]:
+        del _amend_pending[k]
+    entry = _amend_pending.get(asset_id)
+    return None if entry is None else entry[0]
+
+
+_ANSWERED = object()
+
+
+def _post_json(url, obj) -> None:
+    req = urllib.request.Request(url, data=json.dumps(obj).encode(),
+                                 headers={"Content-Type": "application/json"},
+                                 method="POST")
+    with urllib.request.urlopen(req, timeout=15):
+        pass
 
 
 # 1024 bytes, fixed rather than configurable -- the body is one key (a bool,
@@ -3995,10 +4425,9 @@ class Pep(BaseHTTPRequestHandler):
     def _arrivals_enabled(self) -> bool:
         return bool(ARRIVALS_INTAKE_URL) and bool(ARRIVALS_EDGES)
 
-    def _arrivals_gate(self, path: str, edge_id: str, record) -> tuple | None:
-        """Session -> Topaz -> known subject -> role -> owned edge, in that
-        order. Returns (subject, decision) or None after answering.
-        `record(status, reason, subject)` answers a post-subject refusal."""
+    def _known_subject(self, path: str) -> tuple | None:
+        """Session -> Topaz -> known subject. Returns (subject, decision), or
+        None after answering."""
         try:
             subject, _principal, _session = self._resolve_principal()
         except oidc.AuthError:
@@ -4014,6 +4443,16 @@ class Pep(BaseHTTPRequestHandler):
             self._deny("subject unknown to the PDP", subject=subject, resource=path,
                        status=403)
             return None
+        return subject, decision
+
+    def _arrivals_gate(self, path: str, edge_id: str, record) -> tuple | None:
+        """Session -> Topaz -> known subject -> role -> owned edge, in that
+        order. Returns (subject, decision) or None after answering.
+        `record(status, reason, subject)` answers a post-subject refusal."""
+        known = self._known_subject(path)
+        if known is None:
+            return None
+        subject, decision = known
         if decision.get("role") not in ARRIVALS_DECLARE_ROLES:
             log.warning("ARRIVALS REFUSED subject=%s role=%s", subject, decision.get("role"))
             record(403, "role may not work the arrivals panel", subject)
@@ -4174,35 +4613,46 @@ class Pep(BaseHTTPRequestHandler):
         body = {"edges": [counts[k] for k in sorted(counts)]}
         self._send(200, json.dumps(body).encode(), [("Content-Type", "application/json")])
 
-    def _handle_arrivals_declare(self, parsed) -> None:
-        path = parsed.path
-        if not self._arrivals_enabled():
+    def _arrivals_read_json(self, path: str, enabled: bool | None = None):
+        """The pre-checks the two arrivals writes share, before any subject is
+        known: route configured, JSON content type, same-site origin, the size
+        bound, and a body that parses. Returns the parsed body, or the _ANSWERED
+        sentinel after answering (a body of JSON null is a body, not an answer).
+        `enabled` is the answer to "is the route configured" when the caller is
+        not an arrivals route (the site declaration door)."""
+        if not (self._arrivals_enabled() if enabled is None else enabled):
             self._drain_body()
             self._deny("arrivals route not configured at this tier", subject="",
                        resource=path, status=404, marker="GATEWAY REFUSED (PRE-PDP)")
-            return
+            return _ANSWERED
         if not self._content_type_is_json():
             self._drain_body()
             self._deny("Content-Type must be application/json", subject="",
                        resource=path, status=415, marker="GATEWAY REFUSED (PRE-PDP)")
-            return
+            return _ANSWERED
         if self._origin_is_cross_site():
             self._drain_body()
             self._deny("cross-site origin", subject="", resource=path, status=403,
                        marker="GATEWAY REFUSED (PRE-PDP)")
-            return
+            return _ANSWERED
         length = self._content_length()
         if length > MAX_ARRIVALS_BODY_BYTES:
             self._deny("body too large", subject="", resource=path, status=413,
                        headers=[("Connection", "close")],
                        marker="GATEWAY REFUSED (PRE-PDP)")
-            return
+            return _ANSWERED
         raw = self.rfile.read(length) if length else b""
         try:
-            payload = json.loads(raw or b"{}")
-        except ValueError:
+            return json.loads(raw or b"{}")
+        except (ValueError, RecursionError):
             self._send(400, json.dumps({"error": "malformed JSON body"}).encode(),
                        [("Content-Type", "application/json")])
+            return _ANSWERED
+
+    def _handle_arrivals_declare(self, parsed) -> None:
+        path = parsed.path
+        payload = self._arrivals_read_json(path)
+        if payload is _ANSWERED:
             return
         body = payload if isinstance(payload, dict) else {}
         asset_hint = body.get("asset_id") if isinstance(body.get("asset_id"), str) else None
@@ -4318,6 +4768,20 @@ class Pep(BaseHTTPRequestHandler):
                 record(409, "serial is already correlated to an asset", subject)
                 return
 
+        # With the switch on every declare is judged: a new declaration states
+        # every dimension the active policy declares, so one with no dims is
+        # refused there and still accepted under a nation-only active policy.
+        door = None
+        if ARRIVALS_DIMS:
+            if DOOR_POLICIES is None:
+                record(503, "dimension policies are not loaded", subject)
+                return
+            door = check_dims(f.get("dims"), DOOR_POLICIES.policies, DOOR_POLICIES.active,
+                              stored=None, role=decision.get("role"))
+            if isinstance(door, DoorRefused):
+                record(_door_status(door), _door_cause(door, DOOR_POLICIES.policies), subject)
+                return
+
         declared_rec = {
             "asset_id": asset_id, "serial": serial, "unit": f["unit"],
             "originator_nation": nation, "releasable_to": releasable,
@@ -4327,13 +4791,18 @@ class Pep(BaseHTTPRequestHandler):
             "region_id": row.get("region_id") or None,
             "owning_tier": ARRIVALS_OWNING_TIER,
         }
+        door_note = ""
+        if isinstance(door, DoorAccepted) and "dims" in f:
+            declared_rec["dims"] = door.dims
+            declared_rec["declared_under"] = door.declared_under
+            door_note = _door_note(door)
 
         def allow_line(note):
             ref = new_decision_id()
             record_decision(decision_id=ref, allowed=True, subject=subject,
                             asset_id=asset_id, resource="arrival:declare",
                             reason=f"{note}; nation={nation} source={f['source']} "
-                                   f"serial={serial}")
+                                   f"serial={serial}{door_note}")
             return ref
 
         def post(url, obj):
@@ -4343,13 +4812,26 @@ class Pep(BaseHTTPRequestHandler):
             with urllib.request.urlopen(req, timeout=15):
                 pass
 
-        try:
-            post(ARRIVALS_INTAKE_URL, declared_rec)
-        except urllib.error.HTTPError as exc:
-            record(502, f"declaration intake returned HTTP {exc.code}", subject)
-            return
-        except Exception as exc:  # noqa: BLE001 -- a transport fault, not a deny
-            record(502, f"declaration intake unreachable: {exc}", subject)
+        # A second declare before the store shows the first would replace it, and
+        # with dims that could drop a holder without the role that needs. So with
+        # the switch on an asset this process has just sent is not awaiting one.
+        refusal = None
+        with (_amend_lock if ARRIVALS_DIMS else contextlib.nullcontext()):
+            if ARRIVALS_DIMS and _sent_lately(asset_id) is not None:
+                refusal = (404, "asset is not awaiting declaration at this edge")
+            else:
+                try:
+                    post(ARRIVALS_INTAKE_URL, declared_rec)
+                except urllib.error.HTTPError as exc:
+                    refusal = (502, f"declaration intake returned HTTP {exc.code}")
+                except Exception as exc:  # noqa: BLE001 -- a transport fault, not a deny
+                    refusal = (502, f"declaration intake unreachable: {exc}")
+                else:
+                    if ARRIVALS_DIMS:
+                        _amend_pending[asset_id] = (_parse_dt(declared_rec["declared_at"]),
+                                                    time.monotonic())
+        if refusal is not None:
+            record(refusal[0], refusal[1], subject)
             return
 
         baseline_assigned = False
@@ -4378,6 +4860,430 @@ class Pep(BaseHTTPRequestHandler):
         self._send(201, json.dumps({"declared": declared_rec,
                                     "baseline_assigned": baseline_assigned}).encode(),
                    [("Content-Type", "application/json")])
+
+    def _handle_arrivals_amend_dims(self, parsed) -> None:
+        """POST /arrivals/amend-dims: change the dims of an asset's stored
+        declaration at this edge (ADR-0055). The body is exactly asset_id,
+        edge_id, dims and reason. The stored declaration is read through the
+        viewer's own row filter, so a declaration the subject cannot see is
+        the same 404 as one that is not there. The whole record is sent again
+        to the declaration intake with source "amend-dims"; the store, not this
+        process, holds the result.
+
+        Projection lag: an accepted amend is kept in _amend_pending for
+        AMEND_PENDING_MAX_S, and an amend that read a stored row older than it
+        is refused 409, so two amends cannot both be judged against the same
+        stale row. That memory is per process: it holds for one
+        gateway replica. No dims value, reason or nation is logged or echoed."""
+        path = parsed.path
+        payload = self._arrivals_read_json(path)
+        if payload is _ANSWERED:
+            return
+        body = payload if isinstance(payload, dict) else {}
+        asset_hint = body.get("asset_id") if isinstance(body.get("asset_id"), str) else None
+        edge_hint = body.get("edge_id") if isinstance(body.get("edge_id"), str) else ""
+
+        def record(status, reason, subject):
+            ref = new_decision_id()
+            record_decision(decision_id=ref, allowed=False, subject=subject or None,
+                            asset_id=asset_hint, resource="arrival:amend-dims", reason=reason)
+            log.warning("ARRIVAL AMEND-DIMS REFUSED ref=%s reason=%s subject=%s asset_id=%s",
+                        ref, reason, subject or "<none>", asset_hint or "-")
+            out = {"error": "arrival amendment refused", "cause": reason, "reference": ref}
+            self._send(status, json.dumps(out).encode(),
+                       [("Content-Type", "application/json")])
+
+        gate = self._arrivals_gate(path, edge_hint, record)
+        if gate is None:
+            return
+        subject, decision = gate
+        try:
+            f = _parse_amend_body(payload)
+        except ValueError as exc:
+            record(400, str(exc), subject)
+            return
+        if DOOR_POLICIES is None:
+            record(503, "dimension policies are not loaded", subject)
+            return
+        asset_id, edge_id = f["asset_id"], f["edge_id"]
+        e, a = _sql_str(edge_id), _sql_str(asset_id)
+        try:
+            rows = _follow_shape(
+                "asset_declaration",
+                compose(f"asset_id = {a} AND edge_id = {e}", row_filter(_viewer(decision))),
+                None, asset_id)
+        except ElectricUnavailable as exc:
+            record(502, f"electric unavailable: {exc}", subject)
+            return
+        if not rows:
+            record(404, "asset has no declaration at this edge", subject)
+            return
+        stored = _stored_declaration(rows[0])
+        if stored is None:
+            record(409, "stored declaration could not be read", subject)
+            return
+        if stored["originator_nation"] not in decision["allowed_nations"]:
+            record(403, "originator_nation is not one this subject may declare", subject)
+            return
+        door = check_dims(f["dims"], DOOR_POLICIES.policies, DOOR_POLICIES.active,
+                          stored=stored["dims"], role=decision.get("role"))
+        if isinstance(door, DoorRefused):
+            record(_door_status(door), _door_cause(door, DOOR_POLICIES.policies), subject)
+            return
+        now = datetime.datetime.now(datetime.timezone.utc)
+        if now <= stored["declared_at"]:
+            record(409, "declaration is newer than this gateway's clock", subject)
+            return
+        declared_rec = {
+            "asset_id": asset_id, "serial": stored["serial"], "unit": stored["unit"],
+            "originator_nation": stored["originator_nation"],
+            "releasable_to": stored["releasable_to"], "baseline_id": stored["baseline_id"],
+            "declared_by": subject, "declared_at": now.strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+            "source": "amend-dims", "edge_id": edge_id,
+            "region_id": stored["region_id"] or None,
+            "owning_tier": stored["owning_tier"],
+            "dims": door.dims, "declared_under": door.declared_under, "reason": f["reason"],
+        }
+        refusal = None
+        with _amend_lock:
+            # Judged against the row THIS request read. The entry is kept once the
+            # store has caught up, so a slower request that read the older row is
+            # still refused; only its age removes it.
+            sent = _sent_lately(asset_id)
+            if sent is not None and stored["declared_at"] < sent:
+                refusal = (409, "an earlier amend is not yet stored; try again")
+            elif _norm_dims(door.dims) == _norm_dims(stored["dims"]):
+                refusal = (409, "dims are unchanged")
+            else:
+                try:
+                    _post_json(ARRIVALS_INTAKE_URL, declared_rec)
+                except urllib.error.HTTPError as exc:
+                    refusal = (502, f"declaration intake returned HTTP {exc.code}")
+                except Exception as exc:  # noqa: BLE001 -- a transport fault, not a deny
+                    refusal = (502, f"declaration intake unreachable: {type(exc).__name__}")
+                else:
+                    _amend_pending[asset_id] = (now, time.monotonic())
+        if refusal is not None:
+            record(refusal[0], refusal[1], subject)
+            return
+        ref = new_decision_id()
+        record_decision(decision_id=ref, allowed=True, subject=subject, asset_id=asset_id,
+                        resource="arrival:amend-dims", reason="amended" + _door_note(door))
+        self._send(201, json.dumps({"amended": {
+            "asset_id": asset_id, "declared_at": declared_rec["declared_at"],
+            "declared_under": door.declared_under, "dimensions": sorted(door.dims)},
+            "reference": ref}).encode(), [("Content-Type", "application/json")])
+
+    # --- site declarations (ADR-0055 section 1a) -----------------------------
+    def _site_enabled(self) -> bool:
+        return bool(SITE_DECLARATION_INTAKE_URL) and bool(ARRIVALS_EDGES)
+
+    def _site_load_active(self, decision: dict, decl_id: str, record, subject: str):
+        """The stored declaration this subject may see at this tier, as
+        (wire, declared_at), or None after answering: not there, not visible,
+        not active, or one of whose nations the subject may not declare for is
+        all the same 404."""
+        where = compose(
+            f"declaration_id = {_sql_str(decl_id)} AND "
+            f"owning_tier = {_sql_str(ARRIVALS_OWNING_TIER)}", _site_visibility(decision))
+        try:
+            rows = _follow_shape("site_declaration", where, None, "")
+        except ElectricUnavailable:
+            record(502, "electric unavailable", subject)
+            return None
+        if not rows:
+            record(404, _SITE_NOT_ACTIVE, subject)
+            return None
+        got = _site_decode(rows[0])
+        if got is None:
+            record(409, _SITE_UNREADABLE, subject)
+            return None
+        wire, _at = got
+        if not _site_admitted(decision, [wire]) or wire["status"] != "active" or any(
+                n not in decision["allowed_nations"] for n in _site_nations(wire)):
+            record(404, _SITE_NOT_ACTIVE, subject)
+            return None
+        return got
+
+    def _site_post_record(self, rec: dict):
+        """Send one record to the site intake: None, or (status, reason).
+
+        Every intake fault is a 502, a 4xx from the intake too. The site
+        migration script reads a 4xx from this door as "nothing was posted" and
+        a 5xx as "not known", so a 4xx must never come from a record already
+        sent."""
+        try:
+            _post_json(SITE_DECLARATION_INTAKE_URL, rec)
+        except urllib.error.HTTPError as exc:
+            return 502, f"declaration intake returned HTTP {exc.code}"
+        except Exception as exc:  # noqa: BLE001 -- a transport fault, not a deny
+            return 502, f"declaration intake unreachable: {type(exc).__name__}"
+        return None
+
+    def _handle_site_post(self, parsed) -> None:
+        """POST /declarations/site: declare (kind site, rule or exemption, with
+        an optional supersedes) or withdraw one declaration at this tier. The
+        store, not this process, holds the result: the record goes to the
+        site-declarations intake. No nation, dims value, holder, match value or
+        reason text is logged, recorded or echoed."""
+        path = parsed.path
+        payload = self._arrivals_read_json(path, enabled=self._site_enabled())
+        if payload is _ANSWERED:
+            return
+
+        def record(status, reason, subject):
+            ref = new_decision_id()
+            record_decision(decision_id=ref, allowed=False, subject=subject or None,
+                            resource="declaration:site", reason=reason)
+            log.warning("SITE DECLARATION REFUSED ref=%s reason=%s subject=%s",
+                        ref, reason, subject or "<none>")
+            out = {"error": "site declaration refused", "cause": reason, "reference": ref}
+            self._send(status, json.dumps(out).encode(),
+                       [("Content-Type", "application/json")])
+
+        known = self._known_subject(path)
+        if known is None:
+            return
+        subject, decision = known
+        if decision.get("role") not in SITE_DECLARE_ROLES:
+            log.warning("SITE DECLARATION REFUSED subject=%s role=%s", subject,
+                        decision.get("role"))
+            record(403, "role may not declare for a site", subject)
+            return
+        try:
+            mode, f = _parse_site_body(payload)
+        except ValueError as exc:
+            record(400, str(exc), subject)
+            return
+        if mode == "withdraw":
+            self._site_withdraw(subject, decision, f, record)
+        else:
+            self._site_create(subject, decision, f, record)
+
+    def _site_create(self, subject: str, decision: dict, f: dict, record) -> None:
+        role, allowed = decision.get("role"), decision["allowed_nations"]
+        kind, scope, labels = f["kind"], f.get("scope"), f.get("labels")
+        if scope is not None:
+            sid = scope["id"]
+            owned = (sid in ARRIVALS_EDGES if scope["kind"] == "edge"
+                     else sid == ARRIVALS_OWNING_TIER if scope["kind"] == "tier"
+                     else ARRIVALS_OWNING_TIER == "root")
+            if not owned:
+                record(404, "scope not owned by this gateway", subject)
+                return
+        if labels is not None:
+            nations = [labels["originator_nation"], *labels["releasable_to"]]
+            deployment = _deployment_nations()
+            if any(n not in deployment for n in nations):
+                record(422, "nation is not a deployment nation", subject)
+                return
+            if any(n not in allowed for n in nations):
+                record(403, "a nation is not one this subject may declare", subject)
+                return
+        if kind == "rule":
+            try:
+                if _has_nonfinite(f["match"]):
+                    raise ValueError("not finite")
+                _sidecar_parse_match(f["match"], "match", False, set())
+            except Exception:  # noqa: BLE001 -- the parser's text is never echoed
+                record(400, "match is not one the sidecar accepts", subject)
+                return
+
+        old = None
+        if f.get("supersedes"):
+            old = self._site_load_active(decision, f["supersedes"], record, subject)
+            if old is None:
+                return
+        old_wire = old[0] if old else None
+        old_dims = old_wire.get("labels", {}).get("dims") if old_wire else None
+        if not ARRIVALS_DIMS and old_dims is not None:
+            record(409, _SITE_DIMS_NOT_JUDGED, subject)
+            return
+
+        door = None
+        if ARRIVALS_DIMS:
+            if DOOR_POLICIES is None:
+                record(503, "dimension policies are not loaded", subject)
+                return
+            replaced = None
+            if old_wire is not None:
+                replaced = (old_dims, old_wire.get("declared_under"),
+                            _site_coverage(old_wire) == _site_coverage(f))
+            door = check_site_dims(
+                labels.get("dims") if labels else None, DOOR_POLICIES.policies,
+                DOOR_POLICIES.active, kind=kind,
+                records=scope["records"] if scope else [], replaced=replaced, role=role)
+            if isinstance(door, DoorRefused):
+                if door.reason == ROLE_NOT_NAMED_FOR_DIMENSION:
+                    status = 403
+                elif door.reason == VALUE_OUT_OF_VOCABULARY:
+                    status = 422
+                else:
+                    status = 400
+                record(status, _door_cause(door, DOOR_POLICIES.policies), subject)
+                return
+
+        if kind == "exemption":
+            # An exemption takes the asset out of every rule at this tier, so each
+            # rule that holds dims counts, whether or not this subject may see it.
+            try:
+                rows = _follow_shape(
+                    "site_declaration",
+                    f"owning_tier = {_sql_str(ARRIVALS_OWNING_TIER)} AND kind = 'rule' "
+                    "AND status = 'active'", None, "")
+            except ElectricUnavailable:
+                record(502, "electric unavailable", subject)
+                return
+            held = []
+            for row in rows:
+                got = _site_decode(row)
+                if got is None:
+                    record(409, _SITE_UNREADABLE, subject)
+                    return
+                if got[0]["labels"].get("dims") is not None:
+                    held.append(got[0])
+            if held and not ARRIVALS_DIMS:
+                record(409, _SITE_DIMS_NOT_JUDGED, subject)
+                return
+            for rule in held:
+                if check_site_withdrawal(
+                        rule["labels"]["dims"], DOOR_POLICIES.policies, DOOR_POLICIES.active,
+                        declared_under=rule.get("declared_under"), role=role) is not None:
+                    record(403, ROLE_NOT_NAMED_FOR_DIMENSION, subject)
+                    return
+
+        now = datetime.datetime.now(datetime.timezone.utc)
+        if old is not None and now <= old[1]:
+            record(409, "declaration is newer than this gateway's clock", subject)
+            return
+        edges = sorted(ARRIVALS_EDGES)
+        rec: dict = {"declaration_id": f"sd:{ARRIVALS_OWNING_TIER}:{uuid.uuid4()}",
+                     "kind": kind}
+        if scope is not None:
+            rec["scope"] = scope
+        if kind == "rule":
+            rec["match"] = f["match"]
+        if kind == "exemption":
+            rec["asset_id"] = f["asset_id"]
+        has_dims = labels is not None and "dims" in labels
+        if labels is not None:
+            rec["labels"] = {"originator_nation": labels["originator_nation"],
+                             "releasable_to": labels["releasable_to"]}
+            if has_dims:
+                rec["labels"]["dims"] = door.dims
+                rec["declared_under"] = door.declared_under
+        rec.update({
+            "declared_by": subject,
+            "declared_at": now.strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+            "declared_role": role, "reason": f["reason"], "status": "active",
+            "supersedes": f.get("supersedes"),
+            "edge_id": (scope["id"] if scope is not None and scope["kind"] == "edge"
+                        else edges[0] if len(edges) == 1 else ARRIVALS_OWNING_TIER),
+            "region_id": None, "owning_tier": ARRIVALS_OWNING_TIER})
+
+        # The new record first: sent the other way round, a failure between the
+        # two could leave neither in force and let a wider declaration apply.
+        # Two that disagree give no stamp.
+        refusal = self._site_post_record(rec)
+        if refusal is not None:
+            record(refusal[0], refusal[1], subject)
+            return
+        note = f"id={rec['declaration_id']} kind={kind} supersedes={f.get('supersedes') or '-'}"
+        door_note = _door_note(door) if has_dims else ""
+        if old is not None:
+            withdrawn = _site_stamp(
+                old_wire, subject=subject, role=role, reason=f"superseded by {rec['declaration_id']}",
+                at=datetime.datetime.now(datetime.timezone.utc))
+            if self._site_post_record(withdrawn) is not None:
+                ref = new_decision_id()
+                record_decision(decision_id=ref, allowed=True, subject=subject,
+                                resource="declaration:site",
+                                reason=f"declared; {note}; the superseded one is still active"
+                                       + door_note)
+                self._send(502, json.dumps({
+                    "declared": True, "withdrawn": False,
+                    "cause": "declaration recorded; the superseded one is still active",
+                    "declaration_id": rec["declaration_id"], "reference": ref}).encode(),
+                    [("Content-Type", "application/json")])
+                return
+        ref = new_decision_id()
+        record_decision(decision_id=ref, allowed=True, subject=subject,
+                        resource="declaration:site", reason=f"declared; {note}" + door_note)
+        self._send(201, json.dumps({"declared": rec, "superseded": f.get("supersedes"),
+                                    "reference": ref}).encode(),
+                   [("Content-Type", "application/json")])
+
+    def _site_withdraw(self, subject: str, decision: dict, f: dict, record) -> None:
+        role = decision.get("role")
+        old = self._site_load_active(decision, f["declaration_id"], record, subject)
+        if old is None:
+            return
+        wire, stored_at = old
+        dims = wire.get("labels", {}).get("dims")
+        if dims is not None:
+            if not ARRIVALS_DIMS:
+                record(409, _SITE_DIMS_NOT_JUDGED, subject)
+                return
+            if DOOR_POLICIES is None:
+                record(503, "dimension policies are not loaded", subject)
+                return
+            refused = check_site_withdrawal(
+                dims, DOOR_POLICIES.policies, DOOR_POLICIES.active,
+                declared_under=wire.get("declared_under"), role=role)
+            if refused is not None:
+                record(_door_status(refused), refused.reason, subject)
+                return
+        now = datetime.datetime.now(datetime.timezone.utc)
+        if now <= stored_at:
+            record(409, "declaration is newer than this gateway's clock", subject)
+            return
+        refusal = self._site_post_record(
+            _site_stamp(wire, subject=subject, role=role, reason=f["reason"], at=now))
+        if refusal is not None:
+            record(refusal[0], refusal[1], subject)
+            return
+        ref = new_decision_id()
+        record_decision(decision_id=ref, allowed=True, subject=subject,
+                        resource="declaration:site",
+                        reason=f"withdrawn; id={wire['declaration_id']} kind={wire['kind']}")
+        self._send(200, json.dumps({"withdrawn": wire["declaration_id"],
+                                    "reference": ref}).encode(),
+                   [("Content-Type", "application/json")])
+
+    def _handle_site_get(self, parsed) -> None:
+        """GET /declarations/site: this tier's declarations, active and withdrawn,
+        that the subject may see, with what the tier is (for the migration
+        script's routing). A row that does not decode is a 502, never skipped."""
+        path = parsed.path
+        if not self._site_enabled():
+            self._deny("site declaration route not configured at this tier", subject="",
+                       resource=path, status=404, marker="GATEWAY REFUSED (PRE-PDP)")
+            return
+        known = self._known_subject(path)
+        if known is None:
+            return
+        subject, decision = known
+        if decision.get("role") not in SITE_DECLARE_ROLES:
+            self._deny("role may not declare for a site", subject=subject, resource=path,
+                       status=403, marker="SITE DECLARATION REFUSED")
+            return
+        try:
+            rows = _follow_shape(
+                "site_declaration",
+                compose(f"owning_tier = {_sql_str(ARRIVALS_OWNING_TIER)}",
+                        _site_visibility(decision)), None, "")
+        except ElectricUnavailable:
+            self._deny("electric unavailable", subject=subject, resource=path, status=502)
+            return
+        decoded = [_site_decode(r) for r in rows]
+        if any(d is None for d in decoded):
+            self._deny(_SITE_UNREADABLE, subject=subject, resource=path, status=502)
+            return
+        body = {"owning_tier": ARRIVALS_OWNING_TIER, "root": ARRIVALS_OWNING_TIER == "root",
+                "edges": sorted(ARRIVALS_EDGES),
+                "declarations": sorted(_site_admitted(decision, [d[0] for d in decoded]),
+                                       key=lambda w: w["declaration_id"])}
+        self._send(200, json.dumps(body).encode(), [("Content-Type", "application/json")])
 
     def _handle_manual_ask(self, parsed) -> None:
         """Serve POST /manual/ask: a maintainer's question, scoped to the
@@ -4935,6 +5841,12 @@ class Pep(BaseHTTPRequestHandler):
             return
         if parsed.path == "/arrivals/declare":
             self._handle_arrivals_declare(parsed)
+            return
+        if parsed.path == "/arrivals/amend-dims" and ARRIVALS_DIMS:
+            self._handle_arrivals_amend_dims(parsed)
+            return
+        if parsed.path == "/declarations/site":
+            self._handle_site_post(parsed)
             return
         if parsed.path.startswith("/proxies/"):
             self._handle_wan_control(parsed, "POST")
@@ -5704,6 +6616,9 @@ class Pep(BaseHTTPRequestHandler):
         if parsed.path == "/arrivals/summary":
             self._handle_arrivals_summary(parsed)
             return
+        if parsed.path == "/declarations/site":
+            self._handle_site_get(parsed)
+            return
         if parsed.path.startswith("/proxies/"):
             self._handle_wan_control(parsed, "GET")
             return
@@ -6046,25 +6961,36 @@ class Pep(BaseHTTPRequestHandler):
 
 def _load_label_policy_at_start() -> None:
     """Set LABEL_POLICIES from OPENDDIL_LABEL_POLICY_SET, or LABEL_POLICY from
-    OPENDDIL_LABEL_POLICY_FILE, only when the key filter is on. Both set, or a
-    load failure, logs the reason codes and exits non-zero: the gateway does
-    not start."""
-    global LABEL_POLICY, LABEL_POLICIES
+    OPENDDIL_LABEL_POLICY_FILE, only when the key filter is on. With ARRIVALS_DIMS
+    on, also set DOOR_POLICIES from the policy set (the single file is not
+    enough for the door). Both variables set with the key filter on, a missing
+    set for the door, or a load failure, logs the reason codes and exits
+    non-zero: the gateway does not start."""
+    global LABEL_POLICY, LABEL_POLICIES, DOOR_POLICIES
     given = [n for n, v in (("OPENDDIL_LABEL_POLICY_SET", LABEL_POLICY_SET),
                             ("OPENDDIL_LABEL_POLICY_FILE", LABEL_POLICY_FILE)) if v]
-    if not given:
+    if not given and not ARRIVALS_DIMS:
         return
     if not LABEL_KEY_FILTER:
         for name in given:
+            if name == "OPENDDIL_LABEL_POLICY_SET" and ARRIVALS_DIMS:
+                continue
             log.info("%s is set and ignored: the label key filter is off", name)
-        return
+        if not ARRIVALS_DIMS:
+            return
     try:
-        if len(given) > 1:
-            raise LabelPolicyError("both_policy_variables_set")
-        if LABEL_POLICY_SET:
-            LABEL_POLICIES = _load_label_policy_set(LABEL_POLICY_SET)
-        else:
-            LABEL_POLICY = _load_label_policy(LABEL_POLICY_FILE)
+        if ARRIVALS_DIMS and not LABEL_POLICY_SET:
+            raise LabelPolicyError("arrivals_dims_needs_policy_set")
+        if LABEL_KEY_FILTER:
+            if len(given) > 1:
+                raise LabelPolicyError("both_policy_variables_set")
+            if LABEL_POLICY_SET:
+                LABEL_POLICIES = _load_label_policy_set(LABEL_POLICY_SET)
+            else:
+                LABEL_POLICY = _load_label_policy(LABEL_POLICY_FILE)
+        if ARRIVALS_DIMS:
+            DOOR_POLICIES = (LABEL_POLICIES if LABEL_POLICIES is not None
+                             else _load_label_policy_set(LABEL_POLICY_SET))
     except LabelPolicyError as exc:
         log.error("label policy file refused (%s); not starting", exc)
         raise SystemExit(2) from None
@@ -6088,6 +7014,9 @@ def main() -> None:
     else:
         log.info("  label policy: loaded id=%s dimensions=%s", LABEL_POLICY.policy_id,
                  ",".join(d.name for d in LABEL_POLICY.declaration.dimensions))
+    if DOOR_POLICIES is not None:
+        log.info("  declaration door: dims on, active=%s held=%s", DOOR_POLICIES.active,
+                 ",".join(sorted(DOOR_POLICIES.policies)))
     # THE AUTH MODE IS ANNOUNCED AT BOOT, ONCE, LOUDLY. An operator asking
     # "is this thing actually authenticating?" should not have to infer the
     # answer from a request that happened to fail.
