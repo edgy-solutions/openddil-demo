@@ -620,10 +620,15 @@ def note_handle_born(table: str, handle: str,
     """Record a handle the upstream just answered with. Born never moves, and
     the first source to see a handle keeps it.
 
-    Returns (new, rotate, age). rotate is True only for a bounded read of a
-    bounded handle past SHAPE_ROTATE_S that was not rotated before; the handle
-    is then already in _rotated and the caller deletes it once its rows are
-    complete. Proxy callers ignore the result."""
+    Returns (new, rotate, age). rotate is True for a bounded read of any
+    tracked handle past SHAPE_ROTATE_S that was not rotated before, whichever
+    source saw it first; the handle is then already in _rotated and the caller
+    deletes it once its rows are complete. A shape a client bound first and a
+    bounded read shares (same table and filter, so the same handle) would
+    otherwise never be rotated, because the bounded reads keep it fresh for the
+    idle sweep while the client may no longer present it; the proxy path
+    already rotates by age whatever the source. Proxy callers ignore the
+    result."""
     if not handle:
         return False, False, 0.0
     now = _now()
@@ -637,7 +642,7 @@ def note_handle_born(table: str, handle: str,
         else:
             ent[2] = now
             age = now - ent[1]
-            if (source == "bounded" and ent[3] == "bounded" and SHAPE_ROTATE_S > 0
+            if (source == "bounded" and SHAPE_ROTATE_S > 0
                     and age > SHAPE_ROTATE_S and handle not in _rotated):
                 rotate = True
                 _rotated.add(handle)
@@ -709,9 +714,14 @@ def _rotate_handle(table: str, handle: str, age: float, source: str = "proxy") -
     with _born_lock:
         _rotations[outcome] += 1
         if source == "bounded":
-            # A bounded read always starts at offset=-1 and never presents a
-            # handle again, so nothing is left to track.
-            _forget_handle_locked(handle)
+            ent = _handle_born.get(handle)
+            if ent is not None and ent[3] == "bounded":
+                # A bounded read always starts at offset=-1 and never presents a
+                # handle again, so nothing is left to track.
+                _forget_handle_locked(handle)
+            # A handle a client bound first stays tracked, in _rotated: the
+            # client may present it again, which must not send a second DELETE,
+            # and the idle sweep forgets it once nobody reads it.
     # Never the URL: _shape_delete_url may carry a secret later.
     (log.info if outcome in ("deleted", "not_found") else log.warning)(
         "SHAPE ROTATED table=%s handle=%s age_s=%d outcome=%s" + _src_suffix(source),

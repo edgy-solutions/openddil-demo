@@ -237,7 +237,9 @@ def test_first_source_wins(pep_module, clock):
     assert (new, rotate) == (False, False)
     assert pep._handle_born["h"][3] == "proxy"
     clock.t += PERIOD + 1
-    assert pep.note_handle_born(TABLE, "h", source="bounded")[1] is False
+    # Past the period the bounded read rotates it too (the shared-shape fix); the source stays the first one.
+    assert pep.note_handle_born(TABLE, "h", source="bounded")[1] is True
+    assert pep._handle_born["h"][3] == "proxy"
 
 
 def test_shared_handle_rotates_on_the_bounded_read(pep_module, clock, caplog):
