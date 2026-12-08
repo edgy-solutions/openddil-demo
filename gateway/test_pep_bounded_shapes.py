@@ -240,6 +240,36 @@ def test_first_source_wins(pep_module, clock):
     assert pep.note_handle_born(TABLE, "h", source="bounded")[1] is False
 
 
+def test_shared_handle_rotates_on_the_bounded_read(pep_module, clock, caplog):
+    """A shape a browser bound first and the PEP's own read shares (same table
+    and filter, so Electric answers with the same handle) is rotated by the
+    PEP's read once past the period, and only once."""
+    pep, _m = pep_module
+    caplog.set_level(logging.INFO, logger="pep")
+    _read(pep)                                   # learn the handle Electric gives
+    h = next(iter(pep._handle_born))
+    with pep._born_lock:                         # ...and make a browser its first holder
+        pep._handle_born.clear()
+    DELETES.clear()
+    pep.note_handle_born(TABLE, h)               # proxy: the browser bound it first
+    assert pep._handle_born[h][3] == "proxy"
+    clock.t += PERIOD + 1
+    assert _read(pep) == [{"asset_id": "a1"}]    # the PEP's read, past the period
+    assert DELETES == [h]
+    rot = _msgs(caplog, "SHAPE ROTATED")
+    assert len(rot) == 1 and rot[0].endswith("outcome=deleted source=bounded")
+    # The browser may still present it: tracked, first source kept, not rotated twice.
+    assert pep._handle_born[h][3] == "proxy" and h in pep._rotated
+    pep.shape_age_check(TABLE, h)
+    _read(pep)
+    assert DELETES == [h]
+    # Once nobody reads it, the sweep forgets it without a second DELETE.
+    clock.t += IDLE + 1
+    pep.shape_idle_sweep()
+    assert h not in pep._handle_born
+    assert DELETES.count(h) == 1
+
+
 def test_409_tracks_the_new_handle(pep_module, clock):
     pep, _m = pep_module
     SCRIPT[:] = [(200, "h1", [ROW]),
