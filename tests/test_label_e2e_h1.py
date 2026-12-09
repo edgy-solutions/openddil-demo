@@ -107,14 +107,37 @@ def _db_error(what: str, exc: BaseException) -> str:
     return f"{what}: {type(exc).__name__} sqlstate={state}"
 
 
-def _rows(sql: str) -> list[tuple]:
+def _rows(sql: str, params: tuple = ()) -> list[tuple]:
     conn = psycopg2.connect(DSN)
     try:
         with conn, conn.cursor() as cur:
-            cur.execute(sql)
+            cur.execute(sql, params)
             return list(cur.fetchall())
     finally:
         conn.close()
+
+
+def _why_not_stamped(asset: str, rec: dict) -> str:
+    """Why a stored key differs from the stamped one, in fixed codes only: the store's refusal
+    reason, whether the row has a body, whether the key is the nation columns' own key, what the
+    store's label_verify and label_nation_matches say of the stamped pair, and label_refusal's
+    reason and dimension names. No key, body or nation value is returned."""
+    key = rec["provenance"]["label"]["key"]
+    body = base64.b64decode(rec["provenance"]["label"]["body"]).decode("utf-8")
+    (stored, has_body, is_columns_key, verify_reason, nation_ok), = _rows(
+        f"SELECT CASE WHEN t.label_key LIKE 'refused:%%' THEN t.label_key ELSE 'not_refused' END, "
+        f"t.label IS NOT NULL, "
+        f"t.label_key IS NOT DISTINCT FROM label_key_of(t.originator_nation, t.releasable_to), "
+        f"coalesce(label_verify(%s, %s::jsonb) ->> 'no_key', 'verified'), "
+        f"coalesce(label_nation_matches(label_verify(%s, %s::jsonb) -> 'label', "
+        f"t.originator_nation, t.releasable_to)::text, 'null') "
+        f"FROM {TABLE} t WHERE t.asset_id = %s",
+        (key, body, key, body, asset))
+    refusals = sorted(f"{r}/{d or '-'}" for r, d in _rows(
+        "SELECT reason, dimension FROM label_refusal WHERE table_name = %s", (TABLE,)))
+    return (f"stored={stored} row_has_body={has_body} is_nation_columns_key={is_columns_key} "
+            f"store_verify_of_stamped_pair={verify_reason} nation_matches={nation_ok} "
+            f"label_refusal={refusals}")
 
 
 def _delete_rows() -> None:
@@ -232,8 +255,9 @@ def test_3_store_holds_both_rows_and_both_keys(stamped, stored):
                       f"('{H1}', '{NATION_ONLY}')"))
     _check(set(rows) == set(ASSET.values()), "stage 3: not both rows exist")
     for name, asset in ASSET.items():
-        _check(rows[asset] == stamped[name]["provenance"]["label"]["key"],
-               f"stage 3, record {name}: stored label_key is not the stamped key")
+        if rows[asset] != stamped[name]["provenance"]["label"]["key"]:
+            _check(False, f"stage 3, record {name}: stored label_key is not the stamped key; "
+                          f"{_why_not_stamped(asset, stamped[name])}")
     registry = {k for (k,) in _rows("SELECT label_key FROM label_registry")}
     for name in RECORDS:
         _check(stamped[name]["provenance"]["label"]["key"] in registry,
