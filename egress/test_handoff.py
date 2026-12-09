@@ -16,6 +16,7 @@ import json
 import logging
 import socket
 import sys
+import types
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
@@ -98,12 +99,18 @@ class _Consumer:
     def __init__(self, events, messages=()):
         self.events, self.messages, self.committed = events, list(messages), []
 
-    def assignment(self): return []
-    def pause(self, parts): pass
-    def resume(self, parts): pass
+    paused = False
+
+    def assignment(self):
+        return [types.SimpleNamespace(topic="sink-1", partition=0)]
+
+    def pause(self, parts): self.paused = True
+    def resume(self, parts): self.paused = False
     def seek(self, tp): pass
 
     def poll(self, timeout):
+        if self.paused:
+            return None  # a paused partition yields nothing
         return self.messages.pop(0) if self.messages else None
 
     def commit(self, msg, asynchronous=False):
