@@ -156,7 +156,7 @@ def test_verify_does_not_flag_an_unlisted_record_before_any_later_manifest_close
 def test_verify_catches_a_record_whose_sha256_does_not_match():
     manifests, records = _stream([_record(1), _record(2)])
     key, _ = records[1]
-    tampered = (key, json.dumps(_record(2, n=99)).encode())
+    tampered = (key, json.dumps(_record(2, tampered=True)).encode())
     findings = manifest.verify(manifests, [records[0], tampered])
     assert _kinds(findings) == ["record_sha_mismatch"]
 
