@@ -158,7 +158,9 @@ async def _fetch_records_by_kind(kind: str) -> list[dict[str, Any]]:
     try:
         rows = await conn.fetch(
             "SELECT kind, key, originator_nation, releasable_to, owning_tier, "
-            "body, decision, decided_at FROM intake_records WHERE kind = $1 "
+            "body, decision, decided_at, "
+            "to_jsonb(intake_records) ->> 'label_key' AS label_key "
+            "FROM intake_records WHERE kind = $1 "
             "ORDER BY key",
             kind,
         )
@@ -340,6 +342,7 @@ def _intake_row(row: Any) -> dict[str, Any]:
         "labels": {
             "originator_nation": row["originator_nation"],
             "releasable_to": list(row["releasable_to"] or []),
+            "label_key": row.get("label_key"),
         },
     }
 
@@ -358,14 +361,16 @@ async def _fetch_rows_by_pointer(
         if extra_pointer is None:
             rows = await conn.fetch(
                 "SELECT kind, key, body, decision, decided_at, originator_nation, "
-                "releasable_to FROM intake_records "
+                "releasable_to, to_jsonb(intake_records) ->> 'label_key' AS label_key "
+                "FROM intake_records "
                 "WHERE kind = $1 AND (body #>> $2::text[]) = ANY($3::text[])",
                 kind, _pointer_path(pointer), values,
             )
         else:
             rows = await conn.fetch(
                 "SELECT kind, key, body, decision, decided_at, originator_nation, "
-                "releasable_to FROM intake_records "
+                "releasable_to, to_jsonb(intake_records) ->> 'label_key' AS label_key "
+                "FROM intake_records "
                 "WHERE kind = $1 AND ((body #>> $2::text[]) = ANY($3::text[]) "
                 "OR (body #>> $4::text[]) = ANY($5::text[]))",
                 kind, _pointer_path(pointer), values,
@@ -477,7 +482,8 @@ def _labels_of(row: dict[str, Any]) -> dict[str, Any]:
     """The intake row's labels; a null releasable_to reads []."""
     labels = row.get("labels") or {}
     return {"originator_nation": labels.get("originator_nation"),
-            "releasable_to": list(labels.get("releasable_to") or [])}
+            "releasable_to": list(labels.get("releasable_to") or []),
+            "label_key": labels.get("label_key")}
 
 
 def _completion_record(row: dict[str, Any]) -> dict[str, Any]:
