@@ -110,6 +110,8 @@ FROM builder AS tester
 RUN uv pip install --no-cache "pytest>=8.0"
 ENV PYTHONPATH=/proto:/app
 COPY openddil-contracts/gen/python /proto
+COPY openddil-contracts/lib/python/openddil_kinds /proto/openddil_kinds
+COPY openddil-contracts/lib/python/openddil_labels /proto/openddil_labels
 COPY openddil-demo/egress /app
 WORKDIR /app
 RUN python -m pytest -q && touch /tests-passed
@@ -128,6 +130,8 @@ ENV PYTHONPATH=/proto:/app
 
 # Baked, not mounted. See the header.
 COPY openddil-contracts/gen/python /proto
+COPY openddil-contracts/lib/python/openddil_kinds /proto/openddil_kinds
+COPY openddil-contracts/lib/python/openddil_labels /proto/openddil_labels
 COPY openddil-demo/egress /app
 
 WORKDIR /app
