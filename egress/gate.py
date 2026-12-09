@@ -22,7 +22,7 @@ implementation of the release rule, and a second implementation is a second
 thing to keep true.
 
 What keeps that honest is not this docstring. It is
-`tests/hero_scenario_v3/test_44_egress_read_agreement.py`, which runs the
+`tests/hero_scenario_v3/test_51_egress_read_agreement.py`, which runs the
 read path's SQL predicate against Postgres and this module's compiled
 predicate against the same rows, and fails if they ever disagree.
 
@@ -120,6 +120,12 @@ REASON_KIND_NOT_ACCEPTED = "kind_not_accepted"
 #: validator's own error message (truncated), so the remedy is legible
 #: without re-running the validator by hand.
 REASON_SCHEMA_INVALID = "schema_invalid"
+
+#: The gate is for a one-way route and its kind is not eligible to cross one
+#: (ADR-0061 Decision 5). The load check refuses such a route, so this cannot
+#: fire while that holds; it is there so a load check bypassed later fails
+#: closed. Decided straight after `kind_not_accepted`.
+REASON_KIND_NOT_ELIGIBLE = "kind_not_eligible"
 
 ADMIT = "admit"
 
@@ -552,6 +558,8 @@ class EgressGate:
         kind: str | None = None,
         kind_validator: Callable[[Mapping], str | None] | None = None,
         label_pointer: str | None = None,
+        one_way: bool = False,
+        eligible: Callable[[str], bool] | None = None,
     ) -> None:
         self.destination = destination
         self.nations = tuple(sorted(
@@ -575,6 +583,10 @@ class EgressGate:
         # existed: the label comes from `extract_label` at the top level /
         # `provenance`, exactly as always.
         self.label_pointer = label_pointer
+        # One-way route (ADR-0061 Decision 5). `eligible` is consulted at
+        # every decision, not once at start; a one-way gate with none refuses.
+        self.one_way = one_way
+        self.eligible = eligible
         self._predicate = compile_predicate(self.nations)
         self.counts: dict[str, int] = {}
 
@@ -586,6 +598,8 @@ class EgressGate:
         kind: str | None = None,
         kind_validator: Callable[[Mapping], str | None] | None = None,
         label_pointer: str | None = None,
+        one_way: bool = False,
+        eligible: Callable[[str], bool] | None = None,
     ) -> "EgressGate":
         """Ask the PDP once, then compile. Raises `AuthzUnavailable` — which
         the caller must NOT treat as a refusal of any particular record; it is
@@ -603,6 +617,8 @@ class EgressGate:
             kind=kind,
             kind_validator=kind_validator,
             label_pointer=label_pointer,
+            one_way=one_way,
+            eligible=eligible,
         )
 
     def _tally(self, key: str) -> None:
@@ -662,6 +678,13 @@ class EgressGate:
                 REASON_KIND_NOT_ACCEPTED,
                 f"destination {self.destination!r} does not accept kind "
                 f"{self.kind!r} (accepts={list(self.accepts)})",
+            )
+        elif self.one_way and (
+                self.eligible is None or self.kind is None or not self.eligible(self.kind)):
+            decision = refuse(
+                REASON_KIND_NOT_ELIGIBLE,
+                f"kind {self.kind!r} is not eligible for one-way destination "
+                f"{self.destination!r}",
             )
         elif (self.kind_validator is not None
                 and (schema_error := self.kind_validator(record)) is not None):
