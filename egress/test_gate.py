@@ -473,3 +473,74 @@ def test_load_registry_versions_raises_when_retry_budget_exhausted(monkeypatch):
         gate_module.load_registry_versions(
             "system:probe", retry_delays=(0, 0), sleep=lambda _: None,
         )
+
+
+# --- one-way routes: kind_not_eligible (ADR-0061 Decision 5) -------------------
+
+ELIGIBLE_SCHEMA = {
+    "x-closure": "enforce", "x-cross-domain": "eligible", "type": "object",
+    "additionalProperties": False,
+    "properties": {"asset_id": {"type": "string", "pattern": "^[a-z0-9:]{1,40}$"}},
+}
+
+
+def _eligibility_for(schemas):
+    import eligibility  # lazy: only the one-way tests need it
+    return eligibility.eligibility_for(schemas)
+
+
+def _one_way_gate(eligible, **over):
+    return EgressGate(
+        "system:dest-a", ["ATL"], accepts=["KindA"], kind="KindA",
+        one_way=True, eligible=eligible, **over)
+
+
+def test_one_way_a_record_of_an_undeclared_kind_is_refused():
+    """The destination accepts the kind, but no schema declares it."""
+    gate = _one_way_gate(_eligibility_for({}))
+    d = gate.decide(rec("ATL", []))
+    assert not d.allowed and d.reason == gate_module.REASON_KIND_NOT_ELIGIBLE
+    assert gate_module.REASON_KIND_NOT_ELIGIBLE == "kind_not_eligible"
+
+
+def test_one_way_a_report_closure_kind_is_refused():
+    schema = dict(ELIGIBLE_SCHEMA, **{"x-closure": "report"})
+    gate = _one_way_gate(_eligibility_for({"KindA": schema}))
+    d = gate.decide(rec("ATL", []))
+    assert not d.allowed and d.reason == gate_module.REASON_KIND_NOT_ELIGIBLE
+
+
+def test_one_way_an_eligible_kind_falls_through_to_the_overlap_check():
+    gate = _one_way_gate(_eligibility_for({"KindA": ELIGIBLE_SCHEMA}))
+    assert gate.decide(rec("ATL", [])).allowed
+    assert gate.decide(rec("BDR", [])).reason == REASON_NO_OVERLAP
+
+
+def test_one_way_without_an_eligibility_callable_fails_closed():
+    d = _one_way_gate(None).decide(rec("ATL", []))
+    assert not d.allowed and d.reason == gate_module.REASON_KIND_NOT_ELIGIBLE
+
+
+def test_eligibility_lost_after_load_is_refused_on_the_next_decision():
+    schemas = {"KindA": dict(ELIGIBLE_SCHEMA)}
+    gate = _one_way_gate(_eligibility_for(schemas))
+    assert gate.decide(rec("ATL", [])).allowed
+    schemas["KindA"]["x-cross-domain"] = "withdrawn"
+    d = gate.decide(rec("ATL", []))
+    assert not d.allowed and d.reason == gate_module.REASON_KIND_NOT_ELIGIBLE
+
+
+def test_kind_not_accepted_is_still_decided_before_eligibility():
+    gate = EgressGate("system:dest-a", ["ATL"], accepts=["KindB"], kind="KindA",
+                      one_way=True, eligible=lambda kind: False)
+    assert gate.decide(rec("ATL", [])).reason == REASON_KIND_NOT_ACCEPTED
+
+
+def test_the_same_records_on_a_gate_that_is_not_one_way_are_decided_as_before():
+    never = lambda kind: False  # noqa: E731
+    gate = EgressGate("system:dest-a", ["ATL"], accepts=["KindA"], kind="KindA", eligible=never)
+    ok, refused = gate.decide(rec("ATL", [])), gate.decide(rec("BDR", []))
+    assert ok.allowed and ok.reason == ADMIT
+    assert not refused.allowed and refused.reason == REASON_NO_OVERLAP
+    plain = EgressGate("system:dest-a", ["ATL"], accepts=["KindA"], kind="KindA")
+    assert plain.decide(rec("ATL", [])).allowed
