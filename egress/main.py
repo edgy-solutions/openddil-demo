@@ -51,6 +51,7 @@ from gate import (  # noqa: E402
     REGISTRY_VERSIONS_RETRY_DELAYS, AuthzUnavailable, EgressGate,
     load_registry_versions,
 )
+from eligibility import eligibility_for, load_raw_schemas  # noqa: E402
 from kinds import load_declarations, load_kinds  # noqa: E402
 from routes import GROUP, Route, load_routes, run_once  # noqa: E402
 from startup import require_topics  # noqa: E402
@@ -125,25 +126,29 @@ def _load_known_kinds() -> tuple[dict, dict]:
     return load_kinds(KINDS_DIR), load_declarations(KINDS_DIR)
 
 
-def _build_gate(route: Route, kinds_map: dict, declarations_map: dict) -> EgressGate:
+def _build_gate(
+    route: Route, kinds_map: dict, declarations_map: dict,
+    eligible: Callable[[str], bool] | None = None,
+) -> EgressGate:
     """One route's gate: `for_destination` once. May raise `AuthzUnavailable`."""
     validator = kinds_map.get(route.kind) if route.kind else None
     declarations = declarations_map.get(route.kind) if route.kind else None
     label_pointer = declarations.label if declarations is not None else None
     return EgressGate.for_destination(
         route.destination, kind=route.kind, kind_validator=validator,
-        label_pointer=label_pointer)
+        label_pointer=label_pointer, one_way=route.one_way, eligible=eligible)
 
 
 def _build_gates(
     routes: list[Route], kinds_map: dict, declarations_map: dict,
+    eligible: Callable[[str], bool] | None = None,
 ) -> dict[Route, EgressGate]:
     """One gate per route — `for_destination` once each. Any
     `AuthzUnavailable` exits the process rather than starting with a route
     that has no entitlement; see the module docstring."""
     gates: dict[Route, EgressGate] = {}
     for route in routes:
-        gate = _build_gate(route, kinds_map, declarations_map)
+        gate = _build_gate(route, kinds_map, declarations_map, eligible)
         gates[route] = gate
         log.info(
             "gate open: route=%s destination=%s nations=%s known=%s kind=%s "
@@ -177,6 +182,7 @@ def refresh_gates(
     kinds_map: dict, declarations_map: dict, *,
     sleep: Callable[[float], None] = time.sleep,
     retry_delays: Iterable[float] = REGISTRY_VERSIONS_RETRY_DELAYS,
+    eligible: Callable[[str], bool] | None = None,
 ) -> dict[Route, EgressGate]:
     """Ask the PDP again for every route and return the gates to use next.
 
@@ -188,7 +194,7 @@ def refresh_gates(
     attempt = 0
     while True:
         try:
-            fresh = {r: _build_gate(r, kinds_map, declarations_map) for r in routes}
+            fresh = {r: _build_gate(r, kinds_map, declarations_map, eligible) for r in routes}
             break
         except AuthzUnavailable as exc:
             if attempt >= len(delays):
@@ -239,7 +245,9 @@ def main() -> int:
     kinds_map, declarations_map = _load_known_kinds()
 
     try:
-        routes = load_routes(ROUTES_PATH, kinds_map.keys())
+        raw_schemas = load_raw_schemas(KINDS_DIR)
+        eligible = eligibility_for(raw_schemas)
+        routes = load_routes(ROUTES_PATH, kinds_map.keys(), raw_schemas)
     except Exception as exc:  # noqa: BLE001 — a bad route table must not start the gate
         log.error("FATAL: route table failed to load: %s", exc)
         return 2
@@ -267,7 +275,7 @@ def main() -> int:
             return 2
 
     try:
-        gates = _build_gates(routes, kinds_map, declarations_map)
+        gates = _build_gates(routes, kinds_map, declarations_map, eligible)
     except AuthzUnavailable as exc:
         # Exit rather than start. See the module docstring: a gate that runs
         # with no entitlement is indistinguishable from a gate refusing
@@ -297,7 +305,8 @@ def main() -> int:
         while _running:
             if REGISTRY_REFRESH_S > 0 and time.monotonic() - last_ask >= REGISTRY_REFRESH_S:
                 try:
-                    gates = refresh_gates(routes, gates, kinds_map, declarations_map)
+                    gates = refresh_gates(
+                        routes, gates, kinds_map, declarations_map, eligible=eligible)
                 except AuthzUnavailable as exc:
                     log.error("FATAL: PDP unreachable at refresh: %s", exc)
                     return 2
