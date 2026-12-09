@@ -38,5 +38,26 @@ jobs:
       # jsonschema); not the confluent/asyncpg/protobuf stack, which the loaders never touch.
       - name: Install
         run: pip install pytest "pyyaml>=6.0" "jsonschema>=4.18,<5"
+      # routes.py and eligibility.py import openddil_labels and openddil_kinds, which the image copies from
+      # openddil-contracts at the commit egress/contracts.lock names. The test loads them from the same commit.
+      - name: Read the pinned openddil-contracts commit
+        id: contracts_lock
+        run: |
+          lock=egress/contracts.lock
+          lines=$(grep -v -e '^[[:space:]]*#' -e '^[[:space:]]*$' "$lock" || true)
+          if [ "$(printf '%s\n' "$lines" | grep -c .)" -ne 1 ] \
+             || ! printf '%s\n' "$lines" | grep -Eq '^contracts [0-9a-f]{40}$'; then
+            echo "::error::$lock must hold exactly one line of the form 'contracts <40 lowercase hex commit>'"
+            exit 1
+          fi
+          echo "commit=${lines#contracts }" >> "$GITHUB_OUTPUT"
+      - name: Checkout openddil-contracts
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/openddil-contracts
+          path: openddil-contracts
+          ref: ${{ steps.contracts_lock.outputs.commit }}
       - name: produces manifest equals the code
+        env:
+          PYTHONPATH: ${{ github.workspace }}/openddil-contracts/lib/python
         run: python -m pytest -q tests/test_produces_manifest.py
