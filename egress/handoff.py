@@ -496,6 +496,7 @@ class Handoff:
                     route.name, key, route.kind, self.kind_digests[route.kind], label_key, shaped, sha,
                     topic, partition, offset, self._now())
             if not state["produced"]:
+                # produces: @config:OPENDDIL_EGRESS_ROUTES_PATH.handoff_topic
                 delivery.send_one(self.producer, route.handoff_topic, msg.value(), msg.key())
                 state["produced"] = True
             self.store.record_handed_off(
@@ -535,6 +536,7 @@ class Handoff:
             log.error("manifest_digest_mismatch route=%s seq=%s reason=stored_body_changed", route.name, seq)
             return False
         try:
+            # produces: @config:OPENDDIL_EGRESS_ROUTES_PATH.handoff_topic
             delivery.send_one(self.producer, route.handoff_topic, raw, f"{route.name}:{seq}".encode())
             self.store.mark_sent(route.name, seq, self._now())
         except Exception as exc:  # noqa: BLE001 -- stays pending, retried before anything new

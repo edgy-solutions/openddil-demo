@@ -37,7 +37,7 @@ MANIFEST = pm.load(ROOT / "produces.yaml")
 
 # ---- egress -------------------------------------------------------------------------------------------
 ROLES = {"egress-gate-c2": "main.py", "egress-assembler": "assembler.py", "egress-intake": "intake.py",
-         "egress-pane-api": "pane_api.py"}
+         "egress-handoff": "handoff.py", "egress-pane-api": "pane_api.py"}
 NO_PRODUCER_ROLES = {"egress-pane-api"}  # reads the store, writes no topic: its manifest key is `topics: []`
 EGRESS_ATTRS = {"send", "send_and_wait", "produce", "send_one"}
 EGRESS_NAMES = {"produce", "send_one", "send"}
@@ -45,10 +45,15 @@ EGRESS_NAMES = {"produce", "send_one", "send"}
 # the caller feeds. Skipped by name; each caller carries the topic.
 TRANSPORTS = {("delivery.py", "send"), ("delivery.py", "send_one"),
               ("assembler.py", "produce"), ("intake.py", "produce")}
+# (file, function) a role imports but never runs: the hand-off imports Route and load_routes from routes.py,
+# never the gate's run_once, so the gate's send site there is not the hand-off's.
+NOT_RUN = {"egress-handoff": {("routes.py", "run_once")}}
 ANNOTATION = re.compile(r"#\s*produces:\s*(.+?)\s*$")
 ENV = {}  # fixture env: every code default applies
 CONFIG = {  # fixture config lists, as the chart passes them (KEY = the env var holding the file path)
-    "OPENDDIL_EGRESS_ROUTES_PATH": [{"sink_topic": "fixture-route-sink-a"}, {"sink_topic": "fixture-route-sink-b"}],
+    # handoff_topic is set only on one-way routes; a two-way route's loader ignores it.
+    "OPENDDIL_EGRESS_ROUTES_PATH": [{"sink_topic": "fixture-route-sink-a"}, {"sink_topic": "fixture-route-sink-b"},
+                                    {"sink_topic": "fixture-route-sink-c", "handoff_topic": "fixture-handoff-c"}],
     "OPENDDIL_ASSEMBLER_CONFIG": [{"output_topic": "fixture-assembled-a"}, {"output_topic": "fixture-assembled-b"}],
     "OPENDDIL_EGRESS_INTAKE_CONFIG": [{"onward_topic": "fixture-onward-a"}, {"onward_topic": "fixture-onward-b"}],
 }
@@ -97,7 +102,7 @@ def _closure(entry: str) -> list[str]:
     return sorted(seen)
 
 
-def _scan(files, attrs=EGRESS_ATTRS, names=EGRESS_NAMES):
+def _scan(files, attrs=EGRESS_ATTRS, names=EGRESS_NAMES, not_run=frozenset()):
     """-> (templates, bad 'file:line', {file: site count}, [(file, line, annotated?, arg source)])."""
     templates, bad, sites, detail = set(), [], {}, []
     for name in files:
@@ -120,7 +125,7 @@ def _scan(files, attrs=EGRESS_ATTRS, names=EGRESS_NAMES):
             if not ((isinstance(f, ast.Attribute) and f.attr in attrs)
                     or (isinstance(f, ast.Name) and f.id in names)):
                 continue
-            if any((name, fn) in TRANSPORTS for fn in _fn_names(node)):
+            if any((name, fn) in TRANSPORTS or (name, fn) in not_run for fn in _fn_names(node)):
                 continue
             sites[name] = sites.get(name, 0) + 1
             kw = {k.arg: k.value for k in node.keywords}
@@ -164,7 +169,7 @@ def _diff(got, declared, what):
 @pytest.mark.parametrize("key,entry", sorted(ROLES.items()))
 def test_egress_role_produces_exactly_its_manifest_key(key, entry):
     files = _closure(entry)
-    templates, bad, sites, _ = _scan(files)
+    templates, bad, sites, _ = _scan(files, not_run=NOT_RUN.get(key, frozenset()))
     assert files and (sites or key in NO_PRODUCER_ROLES), (
         f"{key}: no producer call sites found in {files}: the scan is not looking at the code")
     assert not bad, ("unresolvable producer call sites (annotate with '# produces: <entry>'): " + ", ".join(bad))
@@ -180,6 +185,13 @@ def test_no_producer_outside_the_three_roles():
     _, bad, sites, _ = _scan(others, attrs=EGRESS_ATTRS - {"send"}, names=EGRESS_NAMES - {"send"})
     assert not sites, f"producer call sites in egress modules no manifest key covers: {sites}"
     assert not list((EGRESS / "tak").glob("*.py")), "egress/tak now ships Python: scan it"
+
+
+def test_config_field_optional_per_entry_but_not_absent_from_all():
+    cfg = {"K": [{"t": "a"}, {"u": "x"}, {"t": "b"}]}
+    assert pm.expand_all("@config:K.t", {}, cfg) == ["a", "b"]
+    with pytest.raises(KeyError):
+        pm.expand_all("@config:K.v", {}, cfg)
 
 
 def test_manifest_has_exactly_the_shipped_keys():
@@ -220,7 +232,7 @@ def test_annotations_equal_the_real_loaders(tmp_path, monkeypatch):
     }
     field = {"egress-gate-c2": "sink_topic", "egress-assembler": "output_topic", "egress-intake": "onward_topic"}
     for key, entry in ROLES.items():
-        templates, _, _, detail = _scan(_closure(entry))
+        templates, _, _, detail = _scan(_closure(entry), not_run=NOT_RUN.get(key, frozenset()))
         if key not in field:
             continue
         annotated = [d for d in detail if d[2]]
