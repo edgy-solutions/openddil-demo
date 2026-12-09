@@ -125,7 +125,7 @@ def _one_way_fields(
         compiled = lk1.compile_lk1(body["policy"], nation["author"], nation["release"])
         if compiled is not None and lk1.verify(compiled[0], dict(body)):
             label_key = compiled[0]
-    except Exception:  # noqa: BLE001 — any shape that does not compile is refused below
+    except Exception:  # noqa: BLE001 -- any shape that does not compile is refused below
         label_key = None
     if label_key is None:
         raise RouteError(f"{label}: declared_label does not compile as an lk1 label body")
