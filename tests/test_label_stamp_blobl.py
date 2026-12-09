@@ -241,7 +241,7 @@ def test_fixture_hashes_match_source_md():
         pytest.skip("set OPENDDIL_BLOBL to the redpanda-connect binary to execute the mapping")
     listed = {}
     for ln in (FIX / "SOURCE.md").read_text(encoding="utf-8").splitlines():
-        m = re.match(r"- (\S+): .*contracts commit fbab484, sha256 ([0-9a-f]{64})$", ln)
+        m = re.match(r"- (\S+): .*contracts commit 9855f2a, sha256 ([0-9a-f]{64})$", ln)
         if m:
             listed[m.group(1)] = m.group(2)
     on_disk = sorted(p.name for p in FIX.iterdir() if p.name not in ("SOURCE.md", TEST_ONLY))
