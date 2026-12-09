@@ -1,8 +1,10 @@
 """Integration tests for egress/handoff.py's store against a real Postgres,
 started here in a container and removed afterwards.
 
-Run: `python -m pytest egress/test_handoff_kafka.py -q`. Skipped cleanly when
-docker, the client libraries or the migrations are absent. Migrations come from
+Run: `python -m pytest egress/test_handoff_kafka.py -q -rs`. Skipped cleanly when
+docker, the client libraries or the migrations are absent; with
+OPENDDIL_REQUIRE_INTEGRATION=1 each of those skips is a failure (CI sets it).
+Migrations come from
 OPENDDIL_STACK_MIGRATIONS, else openddil-stack's schema/migrations.
 
   K1  the outcome CHECK accepts `handed_off` and refuses an unknown outcome.
@@ -28,8 +30,23 @@ from pathlib import Path
 
 import pytest
 
-pytest.importorskip("confluent_kafka")
-asyncpg = pytest.importorskip("asyncpg")
+
+
+def _unavailable(msg: str, *, module: bool = False) -> None:
+    """Skip, or fail when OPENDDIL_REQUIRE_INTEGRATION=1 (CI)."""
+    if os.environ.get("OPENDDIL_REQUIRE_INTEGRATION") == "1":
+        pytest.fail(msg, pytrace=False)
+    pytest.skip(msg, allow_module_level=module)
+
+
+try:
+    import confluent_kafka  # noqa: F401
+except ImportError as exc:
+    _unavailable(f"confluent_kafka is not installed ({exc.name})", module=True)
+try:
+    import asyncpg
+except ImportError as exc:
+    _unavailable(f"asyncpg is not installed ({exc.name})", module=True)
 
 sys.path.insert(0, str(Path(__file__).parent))
 
@@ -74,17 +91,17 @@ def _now() -> datetime:
 @pytest.fixture(scope="module")
 def dsn():
     if not _docker_ok():
-        pytest.skip("docker is not available")
+        _unavailable("docker is not available")
     migrations = _migrations()
     if not migrations:
-        pytest.skip(f"hand-off migrations not found under {MIGRATIONS_DIR}")
+        _unavailable(f"hand-off migrations not found under {MIGRATIONS_DIR}")
     name, port = f"hotest-{uuid.uuid4().hex[:8]}-pg", _free_port()
     out = subprocess.run(
         ["docker", "run", "-d", "--name", name, "-p", f"127.0.0.1:{port}:5432",
          "-e", "POSTGRES_PASSWORD=pw", "-e", "POSTGRES_DB=openddil", "postgres:15"],
         capture_output=True, text=True, timeout=900)
     if out.returncode != 0:
-        pytest.skip(f"docker run failed: {out.stderr.strip()[-300:]}")
+        _unavailable(f"docker run failed: {out.stderr.strip()[-300:]}")
     url = f"postgres://postgres:pw@127.0.0.1:{port}/openddil"
     try:
         async def _prep():
