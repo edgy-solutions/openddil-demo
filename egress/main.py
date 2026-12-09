@@ -134,9 +134,11 @@ def _build_gate(
     validator = kinds_map.get(route.kind) if route.kind else None
     declarations = declarations_map.get(route.kind) if route.kind else None
     label_pointer = declarations.label if declarations is not None else None
+    key_pointer = declarations.key if declarations is not None else None
     return EgressGate.for_destination(
         route.destination, kind=route.kind, kind_validator=validator,
-        label_pointer=label_pointer, one_way=route.one_way, eligible=eligible)
+        label_pointer=label_pointer, one_way=route.one_way, eligible=eligible,
+        key_pointer=key_pointer)
 
 
 def _build_gates(
