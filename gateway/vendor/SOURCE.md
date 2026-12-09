@@ -2,7 +2,8 @@
 
 - Repo: openddil-contracts
 - Path: lib/python/openddil_labels/
-- Commit: fb8777a on branch `lib/openddil-labels-policy` (PR #70, not yet merged)
+- Commit: 9855f2a on branch `lib/openddil-labels-policy` (PR #70, not yet merged).
+  Only `stamp.py` changed since fb8777a: an absent release stamps as [] (ruled 9 December).
 
 Byte copies. Do not edit here; change the library and re-copy.
 
@@ -21,13 +22,13 @@ sha256 of each file in `vendor/openddil_labels/`:
 - policy.py e0fada6fb2e68734e36573ec4130d40f9635f96238f5e5d2ea04379fa5b59037
 - rollup.py 62f3f07e951b4fb94eb85606470d9beeae5852b524b1e09738bf4cf846504fa5
 - rollup_vectors.py 4fa8a974b4bba2ab15939dab65cdd7466fd995f4f5e57b5f70b49f7ab9ded862
-- stamp.py add025c5eb14546f9bc78a85877ba119e586721dbaf92f9c4b7962b10868ecb3
+- stamp.py 86cb0aa8120ff56f69011c0e677582a5474d9da9233b250d5f0200d2e119fd8d
 
 ## Test fixtures
 
 - `testdata/first_dimension_chain.json`: a byte copy of
   `vectors/first_dimension_chain.json`, sha256
-  34bad2bcbc2b79b86f757fc7b2308b2b946eb7febbd583856ba12bc813ee69ba.
+  23d8bb60760c3cf1da132c1a603f7bb6c2152a0b1c424099be67f66dc3f2f853.
 - `testdata/policy-first-dimension.json`: the document of
   `vectors/policy-first-dimension.yaml` (sha256
   1859ece787443657a29bf219e1024dfb04d8aca99ffafa8bc8dbd1b58aab206c), converted
