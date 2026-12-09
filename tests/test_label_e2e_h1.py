@@ -120,23 +120,28 @@ def _rows(sql: str, params: tuple = ()) -> list[tuple]:
 def _why_not_stamped(asset: str, rec: dict) -> str:
     """Why a stored key differs from the stamped one, in fixed codes only: the store's refusal
     reason, whether the row has a body, whether the key is the nation columns' own key, what the
-    store's label_verify and label_nation_matches say of the stamped pair, and label_refusal's
-    reason and dimension names. No key, body or nation value is returned."""
+    store's label_verify and label_nation_matches say of the stamped pair, the JSON type of the
+    stamped body's release member and the row's releasable_to as null, empty or set, and
+    label_refusal's reason and dimension names. No key, body or nation value is returned."""
     key = rec["provenance"]["label"]["key"]
     body = base64.b64decode(rec["provenance"]["label"]["body"]).decode("utf-8")
-    (stored, has_body, is_columns_key, verify_reason, nation_ok), = _rows(
+    (stored, has_body, is_columns_key, verify_reason, nation_ok, body_release, row_release), = _rows(
         f"SELECT CASE WHEN t.label_key LIKE 'refused:%%' THEN t.label_key ELSE 'not_refused' END, "
         f"t.label IS NOT NULL, "
         f"t.label_key IS NOT DISTINCT FROM label_key_of(t.originator_nation, t.releasable_to), "
         f"coalesce(label_verify(%s, %s::jsonb) ->> 'no_key', 'verified'), "
         f"coalesce(label_nation_matches(label_verify(%s, %s::jsonb) -> 'label', "
-        f"t.originator_nation, t.releasable_to)::text, 'null') "
+        f"t.originator_nation, t.releasable_to)::text, 'null'), "
+        f"coalesce(jsonb_typeof(%s::jsonb #> '{{dims,nation,release}}'), 'absent'), "
+        f"CASE WHEN t.releasable_to IS NULL THEN 'null' "
+        f"WHEN cardinality(t.releasable_to) = 0 THEN 'empty' ELSE 'set' END "
         f"FROM {TABLE} t WHERE t.asset_id = %s",
-        (key, body, key, body, asset))
+        (key, body, key, body, body, asset))
     refusals = sorted(f"{r}/{d or '-'}" for r, d in _rows(
         "SELECT reason, dimension FROM label_refusal WHERE table_name = %s", (TABLE,)))
     return (f"stored={stored} row_has_body={has_body} is_nation_columns_key={is_columns_key} "
             f"store_verify_of_stamped_pair={verify_reason} nation_matches={nation_ok} "
+            f"stamped_body_release={body_release} row_releasable_to={row_release} "
             f"label_refusal={refusals}")
 
 
