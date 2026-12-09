@@ -211,22 +211,40 @@ def test_nation_only_policy_keeps_the_lk1_key(blobl, tmp_path):
     for the urn:oid copy of an id is the sha256 of the vector's own canonical string
     with that id swapped in, and the body is the vector's body with the id swapped in.
     Under the vector's own (legacy) id the stamp must equal the vector byte for byte.
+
+    One exception, ruled 9 December: the stamp compiles an absent release (None) as
+    [], the one form the wire can carry. For the two vectors with an absent release
+    the expected stamp is the vector's canonical with its "~" release field emptied,
+    and its body with release []. That is the key of the vector's [] counterpart.
     """
     vectors = [v for v in _load("lk1.json") if v["label_key"]]
     assert len(vectors) >= 9
+    absent = [v["name"] for v in vectors if v["releasable_to"] is None]
+    assert absent == ["atl_absent", "atl_absent_policy_2"], absent
     docs, expect = [], []
     for v in vectors:
+        canonical, label = v["canonical"], v["label"]
+        if v["releasable_to"] is None:
+            assert canonical.endswith("|~") and label["dims"]["nation"]["release"] is None
+            canonical = canonical[:-1]
+            label = dict(label, dims=dict(label["dims"], nation=dict(label["dims"]["nation"], release=[])))
         for pid in (v["policy_id"], _urn_copy(v["policy_id"])):
             docs.append({"policy": _nation_only_policy(pid), "originator_nation": v["originator_nation"],
                          "releasable_to": v["releasable_to"], "dims": None, "life": None})
+            canon = canonical.replace("|" + v["policy_id"] + "|", "|" + pid + "|", 1)
+            key = "lk1:" + hashlib.sha256(canon.encode("utf-8")).hexdigest()
             if pid == v["policy_id"]:
-                expect.append((v["name"], v["label_key"], v["label"]))
+                if v["releasable_to"] is not None:
+                    assert canon == v["canonical"] and key == v["label_key"]
+                expect.append((v["name"], key, label))
             else:
-                canon = v["canonical"].replace("|" + v["policy_id"] + "|", "|" + pid + "|", 1)
-                assert canon != v["canonical"]
-                key = "lk1:" + hashlib.sha256(canon.encode("utf-8")).hexdigest()
-                expect.append((v["name"] + " (urn:oid copy)", key, dict(v["label"], policy=pid)))
-    for (name, key, body), got in zip(expect, _stamp(blobl, docs, tmp_path)):
+                assert canon != canonical
+                expect.append((v["name"] + " (urn:oid copy)", key, dict(label, policy=pid)))
+    empty = next(v for v in vectors if v["name"] == "atl_empty")
+    assert expect[[e[0] for e in expect].index("atl_absent")][1] == empty["label_key"]
+    got_all = _stamp(blobl, docs, tmp_path)
+    assert len(got_all) == len(expect)
+    for (name, key, body), got in zip(expect, got_all):
         assert got.get("key") == key and got.get("body") == body, f"{name}: {json.dumps(got)[:300]}"
         assert key.startswith("lk1:") and body["v"] == 1
 
