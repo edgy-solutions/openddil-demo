@@ -340,6 +340,14 @@ def test_an_undecodable_message_is_not_handed_off_and_is_committed():
     assert [m.offset() for m in rig.consumer.committed] == [3]
 
 
+def test_the_manifest_gate_reads_the_manifest_kinds_declared_key():
+    """A one-way gate with no key pointer refuses everything (key_missing), so the
+    manifest gate must carry EgressManifest's declared key pointer."""
+    args = handoff.manifest_gate_args(_system())
+    assert args["key_pointer"] == _system().declarations["EgressManifest"].key == "/key"
+    assert args["one_way"] is True
+
+
 def test_a_record_with_no_lk1_key_is_never_handed_off_and_is_recorded_held():
     unkeyable = {"originator_nation": None, "releasable_to": ["BDR"]}
     rig = _rig([_msg(1, label=unkeyable)])

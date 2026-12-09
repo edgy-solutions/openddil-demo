@@ -141,7 +141,7 @@ def manifest_gate_args(system: SystemKinds) -> dict[str, Any]:
     return dict(
         kind=MANIFEST_KIND, kind_validator=system.validator,
         label_pointer=system.declarations[MANIFEST_KIND].label, one_way=True,
-        eligible=system.eligible)
+        eligible=system.eligible, key_pointer=system.declarations[MANIFEST_KIND].key)
 
 
 # --- start checks ----------------------------------------------------------------
@@ -467,7 +467,10 @@ class Handoff:
         decl = self.declarations[route.kind]
         key = pointer.get(record, decl.key, default=None)
         if not isinstance(key, str) or not key:
-            log.warning("no_key route=%s reason=no_key", route.name)
+            # The gate refuses a keyless record on a one-way route (key_missing), so
+            # only a writer other than the gate can put one on the sink topic. It was
+            # never admitted: it is not handed off, and the error says so.
+            log.error("no_key route=%s reason=no_key_not_admitted_by_gate", route.name)
             self._bump("no_key")
             return "skipped"
         stamps = episode_stamps(decl, record)
