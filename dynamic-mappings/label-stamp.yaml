@@ -29,7 +29,7 @@
 # viewer its nations admit.
 #
 # The two maps are pure ports of the contracts library (openddil_labels, as of
-# contracts commit fbab484): label_compile is lk2.compile_label (with lk1's
+# contracts commit 9855f2a): label_compile is lk2.compile_label (with lk1's
 # canonical form for a one-author, nation-only label), label_stamp is
 # stamp.declared_from_row plus admission.validate plus label_compile. The
 # vectors in tests/fixtures/labels are the contracts golden vectors, and
@@ -297,10 +297,12 @@ processor_resources:
         root.out = if $ref != null { null } else if $hier { $v } else if $authored { {"author": $author, "release": if $release == null { null } else { $release.unique().sort() }} } else { $v.unique().sort() }
       }
 
-      # dims object with "nation" set last (declared_from_row; "nation" in dims is refused before this)
+      # dims object with "nation" set last (declared_from_row; "nation" in dims is refused before this).
+      # An absent release compiles as [] (ruled 9 December): the store writes an absent release as an
+      # empty array and cannot tell absent from empty. Any other value passes through to admission.
       map build_label {
         root = this.dims
-        root.nation = {"author": this.originator_nation, "release": this.releasable_to}
+        root.nation = {"author": this.originator_nation, "release": if this.releasable_to == null { [] } else { this.releasable_to }}
       }
 
       map label_stamp {

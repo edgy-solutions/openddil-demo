@@ -241,7 +241,7 @@ def test_fixture_hashes_match_source_md():
         pytest.skip("set OPENDDIL_BLOBL to the redpanda-connect binary to execute the mapping")
     listed = {}
     for ln in (FIX / "SOURCE.md").read_text(encoding="utf-8").splitlines():
-        m = re.match(r"- (\S+): .*contracts commit (?:fbab484|60e33ed), sha256 ([0-9a-f]{64})$", ln)
+        m = re.match(r"- (\S+): .*contracts commit (?:9855f2a|a62be92), sha256 ([0-9a-f]{64})$", ln)
         if m:
             listed[m.group(1)] = m.group(2)
     on_disk = sorted(p.name for p in FIX.iterdir() if p.name not in ("SOURCE.md", TEST_ONLY))
@@ -520,7 +520,7 @@ def test_label_stamp_follows_sim_dis_mapping_in_every_pipeline():
 
 
 # ----------------------------------------------------------------------------- 6g
-# The two-declaration path (label_site_dims present): contracts commit 60e33ed,
+# The two-declaration path (label_site_dims present): contracts commit a62be92,
 # stamp.declared_from_two_rows + admission.high_water, 22 golden vectors.
 
 SITE = dict(label_site_declaration_id="dis:site:9", label_site_declared_under="urn:oid:1.3.6.1.4.1.32473.3")
