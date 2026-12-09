@@ -16,13 +16,13 @@
               "author": [
                 "ATL"
               ],
-              "release": null
+              "release": []
             }
           },
           "policy": "urn:oid:1.3.6.1.4.1.32473.2",
           "v": 2
         },
-        "label_key": "lk2:a20203386963ccb7f16ef33e4c8676b974b2608548142a8535328d575df89dbb"
+        "label_key": "lk2:5b53bcb3d00cc2b33b857455a437b4c84161d7e4fb78fb63fc9a66a852ee4e2c"
       },
       "name": "h1_only",
       "originator_nation": "ATL",
