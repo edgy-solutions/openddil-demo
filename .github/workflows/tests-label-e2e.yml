@@ -47,17 +47,17 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
         with:
-          repository: edgy-solutions/openddil-stack
+          repository: ${{ github.repository_owner }}/openddil-stack
           ref: ${{ env.STACK_SHA }}
           path: e2e/openddil-stack
       - uses: actions/checkout@v4
         with:
-          repository: edgy-solutions/openddil-projector
+          repository: ${{ github.repository_owner }}/openddil-projector
           ref: ${{ env.PROJECTOR_SHA }}
           path: e2e/openddil-projector
       - uses: actions/checkout@v4
         with:
-          repository: edgy-solutions/openddil-contracts
+          repository: ${{ github.repository_owner }}/openddil-contracts
           ref: ${{ env.CONTRACTS_SHA }}
           path: e2e/openddil-contracts
       - uses: actions/setup-python@v5
