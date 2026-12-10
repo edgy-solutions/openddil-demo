@@ -900,8 +900,10 @@ def test_10_pane_rows_listed_by_kind_carry_their_label_key(stamped, pane_rows):
 def test_10_egress_decisions_route_follows_the_key_rule(front, pane_rows):
     pep = front["pep"]
     records = [{"asset_id": a, "originator_nation": row["originator_nation"],
-                "releasable_to": row["releasable_to"], "allowed": True, "reason": None,
+                "releasable_to": row["releasable_to"], "label_key": row["label_key"],
+                "allowed": True, "reason": None,
                 "decision_id": f"d-{a}"} for a, row in sorted(pane_rows["kind"].items())]
+    # The real pane puts label_key on every decision record (egress/pane_api.py); the stand-in does too.
     _check(len(records) == len(ASSET), f"stage 10: the pane lists {len(records)} rows for {len(ASSET)} records")
 
     class Pane(BaseHTTPRequestHandler):
