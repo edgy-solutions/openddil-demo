@@ -15,6 +15,7 @@ Run:  python -m pytest -q   (from gateway/)
 """
 from __future__ import annotations
 
+import ast
 import json
 import os
 import subprocess
@@ -558,14 +559,33 @@ def test_check4_truth_table_against_the_vectors(on):
 
 
 # ---- check 5 ---------------------------------------------------------------
-def test_check5_policy_predicate_has_one_caller_row_filter():
-    src = (HERE / "pep.py").read_text()
+def test_check5_policy_predicate_has_two_named_callers():
+    """row_filter is the caller for every labelled read. _site_visibility is the
+    one exception: site_declaration has no label_key column, so the key filter
+    cannot serve it. A third caller is a read that skips the key filter. The
+    exception itself is held to its one table, and each of its callers passes
+    what it read through _site_admitted, which judges each row with the key
+    filter on."""
+    src = (HERE / "pep.py").read_text(encoding="utf-8")
     lines = [ln for ln in src.splitlines() if "policy_predicate(" in ln]
-    assert len(lines) == 2, lines
+    assert len(lines) == 3, lines
     assert lines[0].startswith("def policy_predicate(")
-    body = src[src.index("def row_filter("):]
-    body = body[:body.index("\n\n\n")]
-    assert lines[1] in body
+    for line, caller in zip(lines[1:], ("row_filter", "_site_visibility")):
+        body = src[src.index(f"def {caller}("):]
+        assert line in body[:body.index("\n\n\n")], caller
+    tables, calls = set(), 0
+    for fn in ast.walk(ast.parse(src)):
+        if not isinstance(fn, ast.FunctionDef):
+            continue
+        used = [n for n in ast.walk(fn) if isinstance(n, ast.Call)
+                and isinstance(n.func, ast.Name) and n.func.id == "_site_visibility"]
+        if used:
+            calls += len(used)
+            assert [n for n in ast.walk(fn) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+                    and n.func.id == "_site_admitted"], fn.name
+            tables |= {n.args[0].value for n in ast.walk(fn) if isinstance(n, ast.Call)
+                       and isinstance(n.func, ast.Name) and n.func.id == "_follow_shape"}
+    assert (tables, calls) == ({"site_declaration"}, 2)
 
 
 # ---- the decision line -----------------------------------------------------

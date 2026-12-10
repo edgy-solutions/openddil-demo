@@ -129,7 +129,8 @@ async def _fetch_all_records() -> list[dict[str, Any]]:
     conn = await asyncpg.connect(store_dsn_from_env())
     try:
         rows = await conn.fetch(
-            "SELECT asset_id, originator_nation, releasable_to "
+            "SELECT asset_id, originator_nation, releasable_to, "
+            "to_jsonb(asset_logistics_status) ->> 'label_key' AS label_key "
             "FROM asset_logistics_status ORDER BY asset_id"
         )
     finally:
@@ -139,6 +140,7 @@ async def _fetch_all_records() -> list[dict[str, Any]]:
             "asset_id": row["asset_id"],
             "originator_nation": row["originator_nation"],
             "releasable_to": list(row["releasable_to"] or []),
+            "label_key": row["label_key"],
         }
         for row in rows
     ]
@@ -187,6 +189,7 @@ async def _fetch_records_by_kind(kind: str) -> list[dict[str, Any]]:
             "body": json.loads(row["body"]),
             "decided_at": row["decided_at"].isoformat(),
             "intake_decision": _intake_decision(row["decision"]),
+            "label_key": row["label_key"],
         }
         for row in rows
     ]
@@ -610,6 +613,7 @@ def build_decisions(destination: str, kind: str | None = None) -> dict[str, Any]
                 # out.
                 "reason": None if decision.allowed else decision.reason,
                 "decision_id": decision.decision_id,
+                "label_key": label.get("label_key"),
             })
         return {
             "destination": destination,
@@ -662,6 +666,7 @@ def build_decisions(destination: str, kind: str | None = None) -> dict[str, Any]
             "owning_tier": row["owning_tier"],
             "decided_at": row["decided_at"],
             "body": body,
+            "label_key": row.get("label_key"),
         })
     return {
         "destination": destination,
