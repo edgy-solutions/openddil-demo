@@ -28,7 +28,7 @@ function Row({ k, v }: { k: string; v: unknown }) {
   return (
     <div className="flex flex-col @xs:flex-row @xs:gap-2 min-w-0" data-testid="row">
       <span className="text-slate-500 break-words @xs:shrink-0 @xs:max-w-[45%]" data-testid="row-key">{k}</span>
-      <span className="text-slate-200 min-w-0 break-words wrap-anywhere" data-testid="row-value">{show(v)}</span>
+      <span className="text-slate-200 min-w-0 @xs:flex-1 break-words wrap-anywhere" data-testid="row-value">{show(v)}</span>
     </div>
   );
 }
