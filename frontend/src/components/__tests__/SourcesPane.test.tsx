@@ -100,4 +100,26 @@ describe('SourcesPane', () => {
       expect(src).not.toMatch(forbidden);
     }
   });
+
+  it('long key and long enum value render; wrap classes are in place', () => {
+    const b = body('ready', 'not-ready', 'ready');
+    if (b.sources.declared.record) {
+      Object.assign(b.sources.declared.record, {
+        maintenance_constraint_reason_code: 'CONFIG_STATUS_NOT_MISSION_CAPABLE_PENDING_PARTS',
+      });
+    }
+    const { container } = render(<SourcesPaneView data={b} />);
+    const text = screen.getByTestId('col-declared').textContent ?? '';
+    expect(text).toContain('maintenance_constraint_reason_code');
+    expect(text).toContain('CONFIG_STATUS_NOT_MISSION_CAPABLE_PENDING_PARTS');
+    expect(container.querySelector('.break-all')).toBeNull();
+    const vals = container.querySelectorAll('[data-testid="row-value"]');
+    expect(vals.length).toBeGreaterThan(0);
+    vals.forEach((v) => expect(v.classList.contains('min-w-0')).toBe(true));
+    const root = screen.getByTestId('sources-pane');
+    expect(root.classList.contains('@container')).toBe(true);
+    const grid = screen.getByTestId('col-observed').parentElement!;
+    expect(grid.classList.contains('grid-cols-1')).toBe(true);
+    expect(grid.classList.contains('@3xl:grid-cols-3')).toBe(true);
+  });
 });
