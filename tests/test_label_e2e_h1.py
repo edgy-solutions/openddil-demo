@@ -408,10 +408,16 @@ def _exec(what: str, sql: str, params: tuple = ()) -> None:
         conn.close()
 
 
-def _delete_in(table: str, column: str, ids: list[str]) -> None:
+def _delete_in(table: str, column: str, ids: list[str], missing_ok: bool = False) -> None:
+    """missing_ok: the table may not exist at the pinned stack (asset_declaration_history arrives with
+    stack #12; the workflow pins #11). Then there is nothing to clean."""
     conn = psycopg2.connect(DSN)
     try:
         with conn, conn.cursor() as cur:
+            if missing_ok:
+                cur.execute("SELECT to_regclass(%s) IS NOT NULL", (f'public."{table}"',))
+                if not cur.fetchone()[0]:
+                    return
             cur.execute(f'DELETE FROM "{table}" WHERE "{column}" = ANY(%s)', (list(ids),))
     finally:
         conn.close()
@@ -599,7 +605,7 @@ def declared_stamped(tmp_path_factory):
         yield {name: out[a] for name, (a, _c) in STAGE6.items()}
     finally:
         _delete_in("asset_declaration", "asset_id", ids)
-        _delete_in("asset_declaration_history", "asset_id", ids)
+        _delete_in("asset_declaration_history", "asset_id", ids, missing_ok=True)
 
 
 def test_6_a_declaration_supplies_the_dimension(declared_stamped):
