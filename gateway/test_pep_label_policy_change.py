@@ -71,12 +71,26 @@ def test_the_moved_rows_key_as_the_store_would_key_them(env):
     from openddil_labels.stamp import Stamped, declared_from_row, stamp  # noqa: PLC0415
 
     assert {v["policy_id"] for v in LK1} == set(MOVED)
+    by_name = {v["name"]: r for v, r in zip(LK1, ROWS)}
+    absent = []
     for v, row in zip(LK1, ROWS):
         pol = env._load_label_policy(str(MOVED[v["policy_id"]][1]))
         n = v["label"]["dims"]["nation"]
         st = stamp(declared_from_row(n["author"], n["release"], None), pol, life=None)
         assert isinstance(st, Stamped)
+        if n["release"] is None:
+            # Ruled 9 December: the stamp compiles an absent release as [], as
+            # the store reads it. A null-release row is still a valid label the
+            # PEP admits, but it is no longer one the stamp writes.
+            empty = stamp(declared_from_row(n["author"], [], None), pol, life=None)
+            assert (st.label_key, st.body) == (empty.label_key, empty.body), v["name"]
+            assert st.label_key != row["label_key"], v["name"]
+            absent.append(v["name"])
+            continue
         assert (st.label_key, st.body) == (row["label_key"], json.loads(row["label"])), v["name"]
+    assert absent == ["atl_absent", "atl_absent_policy_2"]
+    assert stamp(declared_from_row("ATL", None, None), env._load_label_policy(str(MOVED["example:policy-1"][1])),
+                 life=None).label_key == by_name["atl_empty"]["label_key"]
 
 
 def test_no_keyed_vector_has_a_null_author():

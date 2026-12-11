@@ -28,7 +28,7 @@ CHAIN = HERE / "testdata" / "first_dimension_chain.json"
 POLICY_JSON = HERE / "testdata" / "policy-first-dimension.json"
 VENDOR = HERE / "vendor" / "openddil_labels"
 
-CHAIN_SHA256 = "34bad2bcbc2b79b86f757fc7b2308b2b946eb7febbd583856ba12bc813ee69ba"
+CHAIN_SHA256 = "23d8bb60760c3cf1da132c1a603f7bb6c2152a0b1c424099be67f66dc3f2f853"
 
 state: dict = {}
 
