@@ -2,8 +2,9 @@
 
 - Repo: openddil-contracts
 - Path: lib/python/openddil_labels/
-- Commit: a21d3d1 on branch `lib/site-declaration-door` (not yet merged). It holds both 9855f2a
-  (`lib/openddil-labels-policy`, PR #70: an absent release stamps as [], ruled 9 December) and 35c73bd.
+- Commit: a21d3d1 on branch `lib/site-declaration-door` (not yet merged). It holds
+  35c73bd (the site declaration door) and 9855f2a (PR #70: an absent release stamps as [],
+  ruled 9 December). Every file below is byte-equal to it.
 
 Byte copies. Do not edit here; change the library and re-copy.
 
