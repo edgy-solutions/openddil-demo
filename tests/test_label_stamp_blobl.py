@@ -40,11 +40,34 @@ def blobl():
     return BLOBL
 
 
-def _mapping():
+def _resource():
+    """The loader text and the stamp text, with the structure of the file asserted exactly."""
     doc = yaml.safe_load(STAMP.read_text(encoding="utf-8"))
+    assert doc["cache_resources"] == [
+        {"label": "label_policy_cache", "memory": {"default_ttl": "${OPENDDIL_LABEL_POLICY_TTL:10s}"}}]
     res = doc["processor_resources"]
     assert [r["label"] for r in res] == ["label_stamp"]
-    return res[0]["mapping"]
+    assert set(res[0]) == {"label", "for_each"}
+    branch, stamp = res[0]["for_each"]
+    assert set(branch) == {"branch"} and set(stamp) == {"mapping"}
+    b = branch["branch"]
+    assert b["request_map"] == 'root = ""'
+    assert b["result_map"] == "meta label_policy_loaded = this"
+    (cached,) = b["processors"]
+    assert set(cached) == {"cached"}
+    assert cached["cached"]["cache"] == "label_policy_cache" and cached["cached"]["key"] == "label-policy"
+    (loader,) = cached["cached"]["processors"]
+    assert set(loader) == {"mapping"}
+    return loader["mapping"], stamp["mapping"]
+
+
+def _loader():
+    return _resource()[0]
+
+
+def _mapping():
+    """The stamp mapping."""
+    return _resource()[1]
 
 
 def _maps():
@@ -259,12 +282,12 @@ def test_fixture_hashes_match_source_md():
         pytest.skip("set OPENDDIL_BLOBL to the redpanda-connect binary to execute the mapping")
     listed = {}
     for ln in (FIX / "SOURCE.md").read_text(encoding="utf-8").splitlines():
-        m = re.match(r"- (\S+): .*contracts commit 9855f2a, sha256 ([0-9a-f]{64})$", ln)
+        m = re.match(r"- (\S+): .*contracts commit (?:9855f2a|a62be92), sha256 ([0-9a-f]{64})$", ln)
         if m:
             listed[m.group(1)] = m.group(2)
     on_disk = sorted(p.name for p in FIX.iterdir() if p.name not in ("SOURCE.md", TEST_ONLY))
-    assert sorted(listed) == on_disk == ["first_dimension_chain.json", "lk1.json", "lk2.json",
-                                         "policy-first-dimension.yaml"]
+    assert sorted(listed) == on_disk == ["combine.json", "first_dimension_chain.json", "lk1.json", "lk2.json",
+                                         "policy-combine-test.yaml", "policy-first-dimension.yaml"]
     for name, digest in listed.items():
         assert hashlib.sha256((FIX / name).read_bytes()).hexdigest() == digest, name
 
@@ -272,22 +295,27 @@ def test_fixture_hashes_match_source_md():
 # ----------------------------------------------------------------------------- 6f
 
 
-def _processor(policy_path="", policy_set=""):
+def _processor(policy_path="", policy_set="", loaded=None):
     """The whole mapping as one blobl program: meta reads become fields of the input's
     `meta` object, meta writes land in `out_meta`, the two policy variables are the
     test's, and the one now() is a fixed time."""
-    text = _mapping()
+    loader, text = _resource()
+    assert text.count("@label_policy_loaded") == 1
+    # loaded: a Bloblang literal standing in for the loader's metadata, to test a missing or odd result.
+    text = text.replace("@label_policy_loaded", 'null.apply("label_policy_load")' if loaded is None else loaded)
+    text = "map label_policy_load {\n" + loader + "\n}\n\n" + text
     assert text.count(TIME_FMT_NOW) == 1, "the clock is read in exactly one place"
     text = text.replace(TIME_FMT_NOW, FIXED_NOW)
     for var, value in (("FILE", policy_path), ("SET", policy_set)):
         ref = '"${OPENDDIL_LABEL_POLICY_' + var + ':}"'
-        assert text.count(ref) == 1
+        assert text.count(ref) == 2, "once in the loader, once in the stamp"
         text = text.replace(ref, json.dumps(str(value).replace("\\", "/")))
-    for name in ("label_dims", "label_source", "label_declaration_id", "label_declared_under"):
+    for name in ("label_dims", "label_source", "label_declaration_id", "label_declared_under",
+                 "label_site_dims", "label_site_declaration_id", "label_site_declared_under"):
         assert f'meta("{name}")' in text
         text = text.replace(f'meta("{name}")', f"this.meta.{name}")
     text, n = re.subn(r"^( *)meta (label_[a-z_]+) = deleted\(\)\n", "", text, flags=re.M)
-    assert n == 4
+    assert n == 8   # the four asset inputs, the three site inputs and the policy loader's result
     text, n = re.subn(r"^( *)meta (label_no_key[a-z_]*) = ", r"\1root.out_meta.\2 = ", text, flags=re.M)
     assert n == 2
     assert "meta " not in re.sub(r"#.*", "", text).replace("this.meta.", "").replace("out_meta", ""), \
@@ -383,6 +411,25 @@ def test_processor_without_a_policy_file_changes_nothing(blobl, tmp_path):
     assert "out_meta" not in got
 
 
+def test_processor_with_no_policy_variable_and_no_policy_file_changes_nothing(blobl, tmp_path):
+    """Neither policy variable set and nothing at the default path: how a deployment with no
+    policy runs today. Every record leaves as it came, unlabelled, whatever it carries."""
+    assert not Path("/labels/policy.yaml").exists(), "this test needs the default policy path to be absent"
+    recs = [
+        _record("ATL", ["BDR"], **DECLARED),
+        _record("ATL"),
+        _record(nation=None),
+        _record("BDR", ["ATL"], label_dims=json.dumps({"data_rights_holder": ["H1"]}), **DECLARED),
+        _record("ATL", label_dims="not json"),
+    ]
+    got = _run(blobl, _processor(), recs, tmp_path)
+    for g, r in zip(got, recs):
+        assert g["provenance"] == r["provenance"]
+        assert "label" not in g["provenance"]
+        assert "out_meta" not in g
+        assert {k: v for k, v in g.items() if k != "meta"} == {k: v for k, v in r.items() if k != "meta"}
+
+
 def test_processor_life_rides_in_the_body_not_the_key(blobl, tmp_path):
     doc = _chain_policy()
     doc["policy"].update(exports_4774=True, review_period="P30D")
@@ -421,6 +468,22 @@ def test_processor_policy_file_that_is_not_a_policy_is_refused(blobl, tmp_path, 
     rec = _record("ATL", ["BDR"], **DECLARED)
     (got,) = _run(blobl, _processor(tmp_path / "policy.yaml"), [rec], tmp_path)
     _refused(got, rec, "no_policy")
+
+
+@pytest.mark.parametrize("loaded", ["null", '"x"', '{"pol": null}', '{"raw": "yes", "pol": null}'])
+def test_processor_without_a_loader_result_refuses_every_record(blobl, tmp_path, loaded):
+    """No loader metadata (a failed branch) is never read as "no policy", so no record passes unlabelled."""
+    p = _policy_file(tmp_path, _chain_policy())
+    rec = _record("ATL", ["BDR"], **DECLARED)
+    (got,) = _run(blobl, _processor(p, loaded=loaded), [rec], tmp_path)
+    _refused(got, rec, "no_policy")
+
+
+def test_policy_set_without_a_loader_result_refuses_every_record(blobl, tmp_path):
+    index = _policy_set(tmp_path, "nation-only.json")
+    rec = _record("ATL", ["BDR"], **DECLARED)
+    (got,) = _run(blobl, _processor(policy_set=index, loaded="null"), [rec], tmp_path)
+    _refused(got, rec, "policy_set_unreadable")
 
 
 # ---------------------------------------------------------------------------- 6f2
@@ -534,3 +597,104 @@ def test_label_stamp_follows_sim_dis_mapping_in_every_pipeline():
             nxt = next(ln for ln in lines[i + 1:] if ln and not ln.startswith("#"))
             assert re.fullmatch(r'- resource: "?label_stamp"?', nxt), f"{p.name}: {nxt!r} follows sim_dis_mapping"
     assert seen >= 1, "no pipeline lists sim_dis_mapping"
+
+
+# ----------------------------------------------------------------------------- 6g
+# The two-declaration path (label_site_dims present): contracts commit a62be92,
+# stamp.declared_from_two_rows + admission.high_water, 22 golden vectors.
+
+SITE = dict(label_site_declaration_id="dis:site:9", label_site_declared_under="urn:oid:1.3.6.1.4.1.32473.3")
+
+
+def _combine_vectors():
+    return json.loads((FIX / "combine.json").read_text(encoding="utf-8"))
+
+
+def _combine_policy(name):
+    return yaml.safe_load((FIX / name).read_text(encoding="utf-8"))
+
+
+def test_every_combine_vector(blobl, tmp_path):
+    vectors = _combine_vectors()
+    assert len(vectors) == 22
+    docs = [{"policy": _combine_policy(v["policy"]), "originator_nation": v["originator_nation"],
+             "releasable_to": v["releasable_to"], "dims": v["asset_dims"], "site_dims": v["site_dims"],
+             "life": None} for v in vectors]
+    for v, got in zip(vectors, _stamp(blobl, docs, tmp_path)):
+        e = v["expect"]
+        _same(got, e.get("key"), e.get("body"), e.get("no_key"), e.get("dimension"), v["name"])
+
+
+def test_an_asset_naming_fewer_holders_than_its_site_cannot_drop_the_sites_holder(blobl, tmp_path):
+    by_name = {v["name"]: v for v in _combine_vectors()}
+    docs = []
+    for name in ("ruled_asset_subset", "ruled_asset_empty"):
+        v = by_name[name]
+        assert len(v["asset_dims"]["data_rights_holder"]) < len(v["site_dims"]["data_rights_holder"])
+        docs.append({"policy": _combine_policy(v["policy"]), "originator_nation": v["originator_nation"],
+                     "releasable_to": v["releasable_to"], "dims": v["asset_dims"],
+                     "site_dims": v["site_dims"], "life": None})
+    for name, got in zip(("ruled_asset_subset", "ruled_asset_empty"), _stamp(blobl, docs, tmp_path)):
+        v = by_name[name]
+        assert got["key"] == v["expect"]["key"] and got["body"] == v["expect"]["body"], name
+        for holder in v["site_dims"]["data_rights_holder"]:
+            assert holder in got["body"]["dims"]["data_rights_holder"], name
+
+
+def _two(blobl, tmp_path, asset, site, meta=None):
+    pol = _policy_file(tmp_path, _chain_policy())
+    m = dict(DECLARED, **SITE)
+    if asset is not None:
+        m["label_dims"] = json.dumps(asset)
+    else:
+        m.pop("label_source"), m.pop("label_declaration_id"), m.pop("label_declared_under")
+    if site is not None:
+        m["label_site_dims"] = json.dumps(site)
+    m.update(meta or {})
+    rec = _record(**m)
+    (got,) = _run(blobl, _processor(pol), [rec], tmp_path)
+    return rec, got
+
+
+def test_processor_cites_both_declarations_asset_first(blobl, tmp_path):
+    _, got = _two(blobl, tmp_path, {"data_rights_holder": ["H2"]}, {"data_rights_holder": ["H1", "H2"]})
+    prov = got["provenance"]
+    assert _decode(prov["label"])["dims"]["data_rights_holder"] == ["H1", "H2"]
+    assert prov["label_source"] == "asset_declaration,site_declaration"
+    assert prov["label_declaration_id"] == "dis:1:1:7,dis:site:9"
+    assert prov["label_declared_under"] == "urn:oid:1.3.6.1.4.1.32473.2,urn:oid:1.3.6.1.4.1.32473.3"
+    assert "out_meta" not in got
+
+
+def test_processor_cites_the_site_alone_when_only_the_site_supplied_dims(blobl, tmp_path):
+    _, got = _two(blobl, tmp_path, None, {"data_rights_holder": ["H1"]})
+    prov = got["provenance"]
+    assert prov["label"]["key"] == _chain("h1_only")["expect"]["label_key"]
+    assert prov["label_source"] == "site_declaration"
+    assert prov["label_declaration_id"] == "dis:site:9"
+    assert prov["label_declared_under"] == "urn:oid:1.3.6.1.4.1.32473.3"
+
+
+def test_processor_without_site_dims_cites_as_today_and_drops_the_site_keys(blobl, tmp_path):
+    _, got = _two(blobl, tmp_path, {"data_rights_holder": ["H1"]}, None)
+    prov = got["provenance"]
+    assert prov["label_source"] == "asset_declaration" and prov["label_declaration_id"] == "dis:1:1:7"
+    assert prov["label_declared_under"] == "urn:oid:1.3.6.1.4.1.32473.2"
+    assert prov["label"]["key"] == _chain("h1_only")["expect"]["label_key"]
+    assert "out_meta" not in got
+
+
+def test_processor_a_refusal_cites_both_declarations_too(blobl, tmp_path):
+    rec, got = _two(blobl, tmp_path, {"data_rights_holder": ["H1"]}, {"data_rights_holder": ["H9"]})
+    prov = got["provenance"]
+    assert prov["label"] == {"key": "refused:value_out_of_vocabulary", "body": ""}
+    assert got["out_meta"] == {"label_no_key": "value_out_of_vocabulary",
+                               "label_no_key_dimension": "data_rights_holder"}
+    assert prov["label_source"] == "asset_declaration,site_declaration"
+    assert prov["label_declaration_id"] == "dis:1:1:7,dis:site:9"
+
+
+def test_processor_site_dims_that_are_not_json_are_refused(blobl, tmp_path):
+    rec, got = _two(blobl, tmp_path, {"data_rights_holder": ["H1"]}, None, {"label_site_dims": "{not json"})
+    assert got["provenance"]["label"] == {"key": "refused:dims_malformed", "body": ""}
+    assert got["out_meta"] == {"label_no_key": "dims_malformed", "label_no_key_dimension": ""}

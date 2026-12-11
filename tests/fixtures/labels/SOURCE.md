@@ -21,3 +21,10 @@ in this repository (nation plus one hierarchical dimension with an invented
 vocabulary). Its expected keys in `tests/test_label_stamp_blobl.py` were computed
 with the contracts library's `stamp` at fbab484; none has an absent release, so
 they are unchanged at 9855f2a.
+
+Two more byte-exact copies, from contracts commit `a62be92` (PR #76, branch
+`lib/label-site-combine`): the golden vectors for combining an asset declaration
+and its site declaration, and the policy one of them names.
+
+- combine.json: source lib/python/openddil_labels/vectors/combine.json, contracts commit a62be92, sha256 c0e4b2fba9d8332b88c96fbf82bb15e7eb7b6e1f483da4b6a6eb59bce5c652d6
+- policy-combine-test.yaml: source lib/python/openddil_labels/vectors/policy-combine-test.yaml, contracts commit a62be92, sha256 84270fec0a916caca40b3f8c27e7f2491e90a8fc3994edf98d5cd84bc6e1c91e
