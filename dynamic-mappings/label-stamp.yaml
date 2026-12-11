@@ -380,8 +380,11 @@ processor_resources:
           let in_set = $set_path != ""
 
           let loaded = @label_policy_loaded
-          let raw = if $loaded.raw == true { "present" } else { null }
-          let pol = $loaded.pol
+          # No loader result (the branch failed) is a policy nobody can read, never "no policy":
+          # it refuses every record, so a fault here cannot let records through unlabelled.
+          let loaded_ok = $loaded.type() == "object" && $loaded.raw.type() == "bool"
+          let raw = if !$loaded_ok || $loaded.raw == true { "present" } else { null }
+          let pol = if $loaded_ok { $loaded.pol } else { "unreadable" }
 
           # The one place the clock is read. life is built only for an exporting
           # policy; it rides in the body, never in the key (ruled 2026-11-17).

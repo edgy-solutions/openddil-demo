@@ -295,13 +295,14 @@ def test_fixture_hashes_match_source_md():
 # ----------------------------------------------------------------------------- 6f
 
 
-def _processor(policy_path="", policy_set=""):
+def _processor(policy_path="", policy_set="", loaded=None):
     """The whole mapping as one blobl program: meta reads become fields of the input's
     `meta` object, meta writes land in `out_meta`, the two policy variables are the
     test's, and the one now() is a fixed time."""
     loader, text = _resource()
     assert text.count("@label_policy_loaded") == 1
-    text = text.replace("@label_policy_loaded", 'null.apply("label_policy_load")')
+    # loaded: a Bloblang literal standing in for the loader's metadata, to test a missing or odd result.
+    text = text.replace("@label_policy_loaded", 'null.apply("label_policy_load")' if loaded is None else loaded)
     text = "map label_policy_load {\n" + loader + "\n}\n\n" + text
     assert text.count(TIME_FMT_NOW) == 1, "the clock is read in exactly one place"
     text = text.replace(TIME_FMT_NOW, FIXED_NOW)
@@ -447,6 +448,22 @@ def test_processor_policy_file_that_is_not_a_policy_is_refused(blobl, tmp_path, 
     rec = _record("ATL", ["BDR"], **DECLARED)
     (got,) = _run(blobl, _processor(tmp_path / "policy.yaml"), [rec], tmp_path)
     _refused(got, rec, "no_policy")
+
+
+@pytest.mark.parametrize("loaded", ["null", '"x"', '{"pol": null}', '{"raw": "yes", "pol": null}'])
+def test_processor_without_a_loader_result_refuses_every_record(blobl, tmp_path, loaded):
+    """No loader metadata (a failed branch) is never read as "no policy", so no record passes unlabelled."""
+    p = _policy_file(tmp_path, _chain_policy())
+    rec = _record("ATL", ["BDR"], **DECLARED)
+    (got,) = _run(blobl, _processor(p, loaded=loaded), [rec], tmp_path)
+    _refused(got, rec, "no_policy")
+
+
+def test_policy_set_without_a_loader_result_refuses_every_record(blobl, tmp_path):
+    index = _policy_set(tmp_path, "nation-only.json")
+    rec = _record("ATL", ["BDR"], **DECLARED)
+    (got,) = _run(blobl, _processor(policy_set=index, loaded="null"), [rec], tmp_path)
+    _refused(got, rec, "policy_set_unreadable")
 
 
 # ---------------------------------------------------------------------------- 6f2
