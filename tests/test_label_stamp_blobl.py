@@ -40,11 +40,34 @@ def blobl():
     return BLOBL
 
 
-def _mapping():
+def _resource():
+    """The loader text and the stamp text, with the structure of the file asserted exactly."""
     doc = yaml.safe_load(STAMP.read_text(encoding="utf-8"))
+    assert doc["cache_resources"] == [
+        {"label": "label_policy_cache", "memory": {"default_ttl": "${OPENDDIL_LABEL_POLICY_TTL:10s}"}}]
     res = doc["processor_resources"]
     assert [r["label"] for r in res] == ["label_stamp"]
-    return res[0]["mapping"]
+    assert set(res[0]) == {"label", "for_each"}
+    branch, stamp = res[0]["for_each"]
+    assert set(branch) == {"branch"} and set(stamp) == {"mapping"}
+    b = branch["branch"]
+    assert b["request_map"] == 'root = ""'
+    assert b["result_map"] == "meta label_policy_loaded = this"
+    (cached,) = b["processors"]
+    assert set(cached) == {"cached"}
+    assert cached["cached"]["cache"] == "label_policy_cache" and cached["cached"]["key"] == "label-policy"
+    (loader,) = cached["cached"]["processors"]
+    assert set(loader) == {"mapping"}
+    return loader["mapping"], stamp["mapping"]
+
+
+def _loader():
+    return _resource()[0]
+
+
+def _mapping():
+    """The stamp mapping."""
+    return _resource()[1]
 
 
 def _maps():
@@ -272,23 +295,27 @@ def test_fixture_hashes_match_source_md():
 # ----------------------------------------------------------------------------- 6f
 
 
-def _processor(policy_path="", policy_set=""):
+def _processor(policy_path="", policy_set="", loaded=None):
     """The whole mapping as one blobl program: meta reads become fields of the input's
     `meta` object, meta writes land in `out_meta`, the two policy variables are the
     test's, and the one now() is a fixed time."""
-    text = _mapping()
+    loader, text = _resource()
+    assert text.count("@label_policy_loaded") == 1
+    # loaded: a Bloblang literal standing in for the loader's metadata, to test a missing or odd result.
+    text = text.replace("@label_policy_loaded", 'null.apply("label_policy_load")' if loaded is None else loaded)
+    text = "map label_policy_load {\n" + loader + "\n}\n\n" + text
     assert text.count(TIME_FMT_NOW) == 1, "the clock is read in exactly one place"
     text = text.replace(TIME_FMT_NOW, FIXED_NOW)
     for var, value in (("FILE", policy_path), ("SET", policy_set)):
         ref = '"${OPENDDIL_LABEL_POLICY_' + var + ':}"'
-        assert text.count(ref) == 1
+        assert text.count(ref) == 2, "once in the loader, once in the stamp"
         text = text.replace(ref, json.dumps(str(value).replace("\\", "/")))
     for name in ("label_dims", "label_source", "label_declaration_id", "label_declared_under",
                  "label_site_dims", "label_site_declaration_id", "label_site_declared_under"):
         assert f'meta("{name}")' in text
         text = text.replace(f'meta("{name}")', f"this.meta.{name}")
     text, n = re.subn(r"^( *)meta (label_[a-z_]+) = deleted\(\)\n", "", text, flags=re.M)
-    assert n == 7
+    assert n == 8   # the four asset inputs, the three site inputs and the policy loader's result
     text, n = re.subn(r"^( *)meta (label_no_key[a-z_]*) = ", r"\1root.out_meta.\2 = ", text, flags=re.M)
     assert n == 2
     assert "meta " not in re.sub(r"#.*", "", text).replace("this.meta.", "").replace("out_meta", ""), \
@@ -384,6 +411,25 @@ def test_processor_without_a_policy_file_changes_nothing(blobl, tmp_path):
     assert "out_meta" not in got
 
 
+def test_processor_with_no_policy_variable_and_no_policy_file_changes_nothing(blobl, tmp_path):
+    """Neither policy variable set and nothing at the default path: how a deployment with no
+    policy runs today. Every record leaves as it came, unlabelled, whatever it carries."""
+    assert not Path("/labels/policy.yaml").exists(), "this test needs the default policy path to be absent"
+    recs = [
+        _record("ATL", ["BDR"], **DECLARED),
+        _record("ATL"),
+        _record(nation=None),
+        _record("BDR", ["ATL"], label_dims=json.dumps({"data_rights_holder": ["H1"]}), **DECLARED),
+        _record("ATL", label_dims="not json"),
+    ]
+    got = _run(blobl, _processor(), recs, tmp_path)
+    for g, r in zip(got, recs):
+        assert g["provenance"] == r["provenance"]
+        assert "label" not in g["provenance"]
+        assert "out_meta" not in g
+        assert {k: v for k, v in g.items() if k != "meta"} == {k: v for k, v in r.items() if k != "meta"}
+
+
 def test_processor_life_rides_in_the_body_not_the_key(blobl, tmp_path):
     doc = _chain_policy()
     doc["policy"].update(exports_4774=True, review_period="P30D")
@@ -422,6 +468,22 @@ def test_processor_policy_file_that_is_not_a_policy_is_refused(blobl, tmp_path, 
     rec = _record("ATL", ["BDR"], **DECLARED)
     (got,) = _run(blobl, _processor(tmp_path / "policy.yaml"), [rec], tmp_path)
     _refused(got, rec, "no_policy")
+
+
+@pytest.mark.parametrize("loaded", ["null", '"x"', '{"pol": null}', '{"raw": "yes", "pol": null}'])
+def test_processor_without_a_loader_result_refuses_every_record(blobl, tmp_path, loaded):
+    """No loader metadata (a failed branch) is never read as "no policy", so no record passes unlabelled."""
+    p = _policy_file(tmp_path, _chain_policy())
+    rec = _record("ATL", ["BDR"], **DECLARED)
+    (got,) = _run(blobl, _processor(p, loaded=loaded), [rec], tmp_path)
+    _refused(got, rec, "no_policy")
+
+
+def test_policy_set_without_a_loader_result_refuses_every_record(blobl, tmp_path):
+    index = _policy_set(tmp_path, "nation-only.json")
+    rec = _record("ATL", ["BDR"], **DECLARED)
+    (got,) = _run(blobl, _processor(policy_set=index, loaded="null"), [rec], tmp_path)
+    _refused(got, rec, "policy_set_unreadable")
 
 
 # ---------------------------------------------------------------------------- 6f2
