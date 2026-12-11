@@ -11,10 +11,16 @@
 # originator is unlabelled (s2).
 #
 # WHICH POLICY. OPENDDIL_LABEL_POLICY_SET names one JSON index, with the policy
-# files beside it: {"policy_set": {"active", "no_body", "files"}}. The stamp
-# reads the index, then the active file only, so only the active policy's id is
+# files beside it: {"policy_set": {"active", "no_body", "files"}}. The policy
+# loader reads the index, then the active file only, so only the active policy's id is
 # ever stamped. Unset, it reads the one file at OPENDDIL_LABEL_POLICY_FILE
 # (default /labels/policy.yaml).
+#
+# READ ONCE PER TTL. The policy (the index and the active file) is read and parsed
+# at most once per OPENDDIL_LABEL_POLICY_TTL (default 10 s) per process, in a cached
+# branch ahead of the stamp. A changed, added or removed file is picked up within
+# the TTL. A missing file is cached as "no policy" for the TTL too. The label it
+# stamps is otherwise identical.
 #
 # NO POLICY = NO LABEL WRITTEN. With no index named and no file at that path,
 # the record leaves unchanged and the store derives its lk1 label from the
@@ -46,345 +52,369 @@
 # and label_no_key_dimension (the dimension name, or empty) for the next
 # processors; no nation value and no dimension value is ever logged.
 # =============================================================================
+cache_resources:
+  - label: label_policy_cache
+    memory:
+      default_ttl: "${OPENDDIL_LABEL_POLICY_TTL:10s}"
+
 processor_resources:
   - label: label_stamp
-    mapping: |
-      # ---- label_compile: lk2.compile_label ---------------------------------
-      # this: {"declaration": null | {"policy_id", "dimensions": [{"name", "type",
-      #        "has_author", "vocabulary"}]}, "dims": <label mapping>, "life": null | {...}}
-      # out:  {"key", "body"} or {"no_key", "dimension"}
+    for_each:
+      - branch:
+          request_map: 'root = ""'
+          processors:
+            - cached:
+                cache: label_policy_cache
+                key: label-policy
+                processors:
+                  - mapping: |
+                      let set_path = "${OPENDDIL_LABEL_POLICY_SET:}"
+                      let file_path = "${OPENDDIL_LABEL_POLICY_FILE:}"
+                      let in_set = $set_path != ""
 
-      # this: {"o": object, "k": key}. The value at exactly that key (no path rules).
-      map dget {
-        root = this.o.key_values().filter(kv -> kv.key == this.k).map_each(kv -> kv.value).index(0).catch(null)
-      }
+                      # The index. "active" names a file beside the index: a plain name, also listed in "files".
+                      let index = if $in_set { file(path: $set_path, no_cache: true).parse_json().catch(null) } else { null }
+                      let pset = if $index.type() == "object" { $index.policy_set } else { null }
+                      let active = if $pset.type() == "object" { $pset.active } else { null }
+                      let listed = if $pset.type() == "object" && $pset.files.type() == "array" { $pset.files } else { [] }
+                      let active_ok = $active.type() == "string" && !$active.contains("/") && $listed.contains($active)
+                      let raw = if $in_set {
+                        if $file_path == "" && $active_ok { file(path: $set_path.re_replace_all("[^/]*$", "") + $active, no_cache: true).catch(null) } else { null }
+                      } else {
+                        file(path: if $file_path != "" { $file_path } else { "/labels/policy.yaml" }, no_cache: true).catch(null)
+                      }
+                      # A file that is there but is not YAML is a policy nobody can read, not "no policy".
+                      let pol = if $raw != null { $raw.parse_yaml().catch("unreadable") } else { null }
+                      root = {"raw": $raw != null, "pol": $pol}
+          result_map: 'meta label_policy_loaded = this'
+      - mapping: |
+          # ---- label_compile: lk2.compile_label ---------------------------------
+          # this: {"declaration": null | {"policy_id", "dimensions": [{"name", "type",
+          #        "has_author", "vocabulary"}]}, "dims": <label mapping>, "life": null | {...}}
+          # out:  {"key", "body"} or {"no_key", "dimension"}
 
-      # A sorted distinct list of NATION_RE strings, or null.
-      map nation_list {
-        root = if this.type() == "array" && this.filter(x -> x.type() != "string" || !x.re_match("^(?:[A-Z]{3})$")).length() == 0 {
-          this.unique().sort()
-        } else { null }
-      }
-
-      # lk2._time_ok
-      map time_ok {
-        root = this.type() == "string" && this.re_match("^(?:[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z)$") && this.slice(0, 4) != "0000" && (this.slice(0, 19) + "Z").ts_parse("2006-01-02T15:04:05Z").catch(null) != null
-      }
-
-      # lk2._life_ok
-      map life_ok {
-        root = this.type() == "object" && this.keys().sort() == ["CreationDateTime", "ReviewDateTime"] && this.CreationDateTime.apply("time_ok") && (this.ReviewDateTime == null || this.ReviewDateTime.apply("time_ok"))
-      }
-
-      # lk2._parse_nation: {"form", "authors", "release"} or {"no_key", "dimension"}
-      map parse_nation {
-        let v = this
-        let bad = {"no_key": "value_malformed", "dimension": "nation"}
-        let is_obj = $v.type() == "object"
-        let keys = if $is_obj { $v.keys() } else { [] }
-        let has_rollup = $keys.contains("rollup")
-        let has_author = $keys.contains("author")
-        let has_release = $keys.contains("release")
-        let unknown = $keys.filter(k -> !["author", "rollup", "release"].contains(k)).length() > 0
-        let rel_raw = if $is_obj { $v.release } else { null }
-        let rel_list = $rel_raw.apply("nation_list")
-        let a = if $is_obj { $v.author } else { null }
-        let a_empty = $a == null || $a == "" || ($a.type() == "array" && $a.length() == 0)
-        let authors = if $a.type() == "string" { [$a] } else { $a }.apply("nation_list")
-        let rollup_res = if $has_author {
-          {"no_key": "rollup_with_author", "dimension": "nation"}
-        } else if $v.rollup != true {
-          $bad
-        } else if $rel_raw == null {
-          {"no_key": "release_absent", "dimension": "nation"}
-        } else if $rel_list == null {
-          $bad
-        } else {
-          {"form": "rollup", "authors": null, "release": $rel_list}
-        }
-        let author_res = if !($has_author && $has_release) {
-          $bad
-        } else if $a_empty {
-          {"no_key": "author_empty", "dimension": "nation"}
-        } else if $authors == null {
-          $bad
-        } else if $rel_raw != null && $rel_list == null {
-          $bad
-        } else if $authors.length() >= 2 && $rel_raw == null {
-          {"no_key": "release_absent", "dimension": "nation"}
-        } else {
-          {"form": "author", "authors": $authors, "release": $rel_list}
-        }
-        root = if !$is_obj || $unknown { $bad } else if $has_rollup { $rollup_res } else { $author_res }
-      }
-
-      # one non-nation dimension of lk2._core. this: {"n", "hier", "v"}
-      map core_dim {
-        let v = this.v
-        let ok = if this.hier {
-          $v.type() == "string" && $v.re_match("^(?:[A-Za-z0-9][A-Za-z0-9._:-]{0,62})$")
-        } else {
-          $v.type() == "array" && $v.filter(x -> x.type() != "string" || !x.re_match("^(?:[A-Za-z0-9][A-Za-z0-9._:-]{0,62})$")).length() == 0
-        }
-        let val = if !$ok { null } else if this.hier { $v } else { $v.unique().sort() }
-        root.n = this.n
-        root.ok = $ok
-        root.val = $val
-        root.text = if !$ok { "" } else if this.hier { $v } else { $val.join(",") }
-      }
-
-      map label_compile {
-        let decl = this.declaration
-        let dims = this.dims
-        let life = this.life
-        let ds = if $decl != null { $decl.dimensions } else { [] }
-        let names = $ds.map_each(d -> d.name)
-        let policy_id = $decl.policy_id
-        let policy_ok = $policy_id.type() == "string" && $policy_id.re_match("^(?:[a-z0-9][a-z0-9:._-]{0,62})$")
-        let lk1_cand = $decl != null && $ds.length() == 1 && $ds.index(0).name == "nation" && $ds.index(0).has_author == true
-
-        # lk2._check_keys
-        let is_obj = $dims.type() == "object"
-        let dkeys = if $is_obj { $dims.keys().sort() } else { [] }
-        let undecl = $dkeys.filter(k -> !$names.contains(k))
-        let miss_order = ["nation"].concat($names.filter(n -> n != "nation").sort())
-        let missing = $miss_order.filter(n -> {"o": $dims, "k": n}.apply("dget") == null)
-        let keyerr = if !$is_obj {
-          {"no_key": "value_malformed", "dimension": null}
-        } else if $undecl.length() > 0 {
-          {"no_key": "dimension_undeclared", "dimension": $undecl.index(0)}
-        } else if $missing.length() > 0 {
-          {"no_key": "dimension_missing", "dimension": $missing.index(0)}
-        } else { null }
-
-        let nation = if $is_obj { {"o": $dims, "k": "nation"}.apply("dget") } else { null }
-        let parsed = $nation.apply("parse_nation")
-        let life_good = $life == null || $life.apply("life_ok")
-        let life_body = if $life != null { {"CreationDateTime": $life.CreationDateTime, "ReviewDateTime": $life.ReviewDateTime} } else { null }
-
-        # compile_label: lk1 for a one-author nation-only label, else fall through to lk2
-        let lk1_canon = "lk1|" + $policy_id.string() + "|nation|" + $parsed.authors.index(0).catch("").string() + "|" + if $parsed.release == null { "~" } else { $parsed.release.join(",") }
-        let lk1_body_base = {"policy": $policy_id, "v": 1, "dims": {"nation": {"author": $parsed.authors.index(0).catch(null), "release": $parsed.release}}}
-        let lk1_body = if $life != null { $lk1_body_base.merge({"life": $life_body}) } else { $lk1_body_base }
-        let lk1_res = if !$lk1_cand {
-          null
-        } else if $keyerr != null {
-          $keyerr
-        } else if $parsed.no_key != null {
-          $parsed
-        } else if $parsed.form == "author" && $parsed.authors.length() == 1 {
-          if !$life_good {
-            {"no_key": "life_malformed", "dimension": null}
-          } else if !$policy_ok {
-            {"no_key": "value_malformed", "dimension": null}
-          } else {
-            {"key": "lk1:" + $lk1_canon.hash("sha256").encode("hex"), "body": $lk1_body}
+          # this: {"o": object, "k": key}. The value at exactly that key (no path rules).
+          map dget {
+            root = this.o.key_values().filter(kv -> kv.key == this.k).map_each(kv -> kv.value).index(0).catch(null)
           }
-        } else { null }
 
-        # lk2._declaration_problem
-        let authors_decl = $ds.filter(d -> d.has_author == true)
-        let vocab_bad = $ds.filter(d -> d.vocabulary.type() != "array" || d.vocabulary.filter(x -> x.type() != "string" || !x.re_match(if d.name == "nation" { "^(?:[A-Z]{3})$" } else { "^(?:[A-Za-z0-9][A-Za-z0-9._:-]{0,62})$" })).length() > 0).length() > 0
-        let urn_ok = $policy_id.type() == "string" && $policy_id.re_match("^(?:urn:oid:[0-2](\\.(0|[1-9][0-9]*))+)$") && $policy_ok
-        let problem = if !$urn_ok {
-          {"no_key": "policy_id_not_urn_oid", "dimension": null}
-        } else if $authors_decl.length() != 1 || $authors_decl.index(0).name != "nation" || $vocab_bad {
-          {"no_key": "declaration_not_lk2", "dimension": null}
-        } else { null }
+          # A sorted distinct list of NATION_RE strings, or null.
+          map nation_list {
+            root = if this.type() == "array" && this.filter(x -> x.type() != "string" || !x.re_match("^(?:[A-Z]{3})$")).length() == 0 {
+              this.unique().sort()
+            } else { null }
+          }
 
-        # lk2._core
-        let others = $names.filter(n -> n != "nation").sort()
-        let hier_names = $ds.filter(d -> d.type == "hierarchical").map_each(d -> d.name)
-        let dres = $others.map_each(n -> {"n": n, "hier": $hier_names.contains(n), "v": {"o": $dims, "k": n}.apply("dget")}.apply("core_dim"))
-        let first_bad = $dres.filter(r -> !r.ok).index(0).catch(null)
-        let author_form = $parsed.form == "author"
-        let nation_body = if $author_form { {"author": $parsed.authors, "release": $parsed.release} } else { {"rollup": true, "release": $parsed.release} }
-        let author_text = if $author_form { $parsed.authors.join(",") } else { "@rollup" }
-        let release_text = if $parsed.release == null { "~" } else { $parsed.release.join(",") }
-        let parts = $dres.map_each(r -> [r.n, r.text]).flatten()
-        let canon2 = ["lk2", $policy_id.string(), "nation", $author_text, $release_text].concat($parts).join("|")
-        let dims_body = $dres.fold({"nation": $nation_body}, t -> t.tally.merge({t.value.n: t.value.val}))
-        let body2_base = {"policy": $policy_id, "v": 2, "dims": $dims_body}
-        let body2 = if $life != null { $body2_base.merge({"life": $life_body}) } else { $body2_base }
-        let lk2_res = if $problem != null {
-          $problem
-        } else if $keyerr != null {
-          $keyerr
-        } else if $parsed.no_key != null {
-          $parsed
-        } else if $first_bad != null {
-          {"no_key": "value_malformed", "dimension": $first_bad.n}
-        } else if !$life_good {
-          {"no_key": "life_malformed", "dimension": null}
-        } else {
-          {"key": "lk2:" + $canon2.hash("sha256").encode("hex"), "body": $body2}
-        }
+          # lk2._time_ok
+          map time_ok {
+            root = this.type() == "string" && this.re_match("^(?:[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z)$") && this.slice(0, 4) != "0000" && (this.slice(0, 19) + "Z").ts_parse("2006-01-02T15:04:05Z").catch(null) != null
+          }
 
-        root = if $decl == null {
-          {"no_key": "no_policy", "dimension": null}
-        } else if $lk1_res != null { $lk1_res } else { $lk2_res }
-      }
+          # lk2._life_ok
+          map life_ok {
+            root = this.type() == "object" && this.keys().sort() == ["CreationDateTime", "ReviewDateTime"] && this.CreationDateTime.apply("time_ok") && (this.ReviewDateTime == null || this.ReviewDateTime.apply("time_ok"))
+          }
 
-      # ---- label_stamp: stamp.declared_from_row + admission._validate + label_compile
-      # this: {"policy": <the parsed policy.yaml>, "originator_nation", "releasable_to",
-      #        "dims": null | object, "life": null | object}
-      # out:  {"key", "body"} or {"no_key", "dimension"}
+          # lk2._parse_nation: {"form", "authors", "release"} or {"no_key", "dimension"}
+          map parse_nation {
+            let v = this
+            let bad = {"no_key": "value_malformed", "dimension": "nation"}
+            let is_obj = $v.type() == "object"
+            let keys = if $is_obj { $v.keys() } else { [] }
+            let has_rollup = $keys.contains("rollup")
+            let has_author = $keys.contains("author")
+            let has_release = $keys.contains("release")
+            let unknown = $keys.filter(k -> !["author", "rollup", "release"].contains(k)).length() > 0
+            let rel_raw = if $is_obj { $v.release } else { null }
+            let rel_list = $rel_raw.apply("nation_list")
+            let a = if $is_obj { $v.author } else { null }
+            let a_empty = $a == null || $a == "" || ($a.type() == "array" && $a.length() == 0)
+            let authors = if $a.type() == "string" { [$a] } else { $a }.apply("nation_list")
+            let rollup_res = if $has_author {
+              {"no_key": "rollup_with_author", "dimension": "nation"}
+            } else if $v.rollup != true {
+              $bad
+            } else if $rel_raw == null {
+              {"no_key": "release_absent", "dimension": "nation"}
+            } else if $rel_list == null {
+              $bad
+            } else {
+              {"form": "rollup", "authors": null, "release": $rel_list}
+            }
+            let author_res = if !($has_author && $has_release) {
+              $bad
+            } else if $a_empty {
+              {"no_key": "author_empty", "dimension": "nation"}
+            } else if $authors == null {
+              $bad
+            } else if $rel_raw != null && $rel_list == null {
+              $bad
+            } else if $authors.length() >= 2 && $rel_raw == null {
+              {"no_key": "release_absent", "dimension": "nation"}
+            } else {
+              {"form": "author", "authors": $authors, "release": $rel_list}
+            }
+            root = if !$is_obj || $unknown { $bad } else if $has_rollup { $rollup_res } else { $author_res }
+          }
 
-      # admission._validate for one declared dimension (exact names, no normalisation).
-      # this: {"d": <declared dimension>, "present": bool, "v": value}
-      # out:  {"ref": null | {"no_key", "dimension"}, "out": normalised value}
-      map validate_dim {
-        let d = this.d
-        let v = this.v
-        let vocab = $d.vocabulary
-        let name = $d.name
-        let is_strs = $v.type() == "array" && $v.filter(x -> x.type() != "string").length() == 0
-        let first_out = if $is_strs { $v.unique().sort().filter(x -> !$vocab.contains(x)).index(0).catch(null) } else { null }
-        let author = if $v.type() == "object" { $v.author } else { null }
-        let release = if $v.type() == "object" { $v.release } else { null }
-        let rel_strs = $release.type() == "array" && $release.filter(x -> x.type() != "string").length() == 0
-        let rel_out = if $rel_strs { $release.unique().sort().filter(x -> !$vocab.contains(x)).index(0).catch(null) } else { null }
-        let hier = $d.type == "hierarchical"
-        let authored = $d.type == "permissive" && $d.has_author == true
-        let missing = {"no_key": "dimension_missing", "dimension": $name}
-        let malformed = {"no_key": "value_malformed", "dimension": $name}
-        let oov = {"no_key": "value_out_of_vocabulary", "dimension": $name}
-        let ref = if !this.present {
-          $missing
-        } else if $hier {
-          if $v == null || $v == "" {
-            {"no_key": "hierarchical_empty", "dimension": $name}
-          } else if $v.type() != "string" {
-            $malformed
-          } else if !$vocab.contains($v) {
-            $oov
+          # one non-nation dimension of lk2._core. this: {"n", "hier", "v"}
+          map core_dim {
+            let v = this.v
+            let ok = if this.hier {
+              $v.type() == "string" && $v.re_match("^(?:[A-Za-z0-9][A-Za-z0-9._:-]{0,62})$")
+            } else {
+              $v.type() == "array" && $v.filter(x -> x.type() != "string" || !x.re_match("^(?:[A-Za-z0-9][A-Za-z0-9._:-]{0,62})$")).length() == 0
+            }
+            let val = if !$ok { null } else if this.hier { $v } else { $v.unique().sort() }
+            root.n = this.n
+            root.ok = $ok
+            root.val = $val
+            root.text = if !$ok { "" } else if this.hier { $v } else { $val.join(",") }
+          }
+
+          map label_compile {
+            let decl = this.declaration
+            let dims = this.dims
+            let life = this.life
+            let ds = if $decl != null { $decl.dimensions } else { [] }
+            let names = $ds.map_each(d -> d.name)
+            let policy_id = $decl.policy_id
+            let policy_ok = $policy_id.type() == "string" && $policy_id.re_match("^(?:[a-z0-9][a-z0-9:._-]{0,62})$")
+            let lk1_cand = $decl != null && $ds.length() == 1 && $ds.index(0).name == "nation" && $ds.index(0).has_author == true
+
+            # lk2._check_keys
+            let is_obj = $dims.type() == "object"
+            let dkeys = if $is_obj { $dims.keys().sort() } else { [] }
+            let undecl = $dkeys.filter(k -> !$names.contains(k))
+            let miss_order = ["nation"].concat($names.filter(n -> n != "nation").sort())
+            let missing = $miss_order.filter(n -> {"o": $dims, "k": n}.apply("dget") == null)
+            let keyerr = if !$is_obj {
+              {"no_key": "value_malformed", "dimension": null}
+            } else if $undecl.length() > 0 {
+              {"no_key": "dimension_undeclared", "dimension": $undecl.index(0)}
+            } else if $missing.length() > 0 {
+              {"no_key": "dimension_missing", "dimension": $missing.index(0)}
+            } else { null }
+
+            let nation = if $is_obj { {"o": $dims, "k": "nation"}.apply("dget") } else { null }
+            let parsed = $nation.apply("parse_nation")
+            let life_good = $life == null || $life.apply("life_ok")
+            let life_body = if $life != null { {"CreationDateTime": $life.CreationDateTime, "ReviewDateTime": $life.ReviewDateTime} } else { null }
+
+            # compile_label: lk1 for a one-author nation-only label, else fall through to lk2
+            let lk1_canon = "lk1|" + $policy_id.string() + "|nation|" + $parsed.authors.index(0).catch("").string() + "|" + if $parsed.release == null { "~" } else { $parsed.release.join(",") }
+            let lk1_body_base = {"policy": $policy_id, "v": 1, "dims": {"nation": {"author": $parsed.authors.index(0).catch(null), "release": $parsed.release}}}
+            let lk1_body = if $life != null { $lk1_body_base.merge({"life": $life_body}) } else { $lk1_body_base }
+            let lk1_res = if !$lk1_cand {
+              null
+            } else if $keyerr != null {
+              $keyerr
+            } else if $parsed.no_key != null {
+              $parsed
+            } else if $parsed.form == "author" && $parsed.authors.length() == 1 {
+              if !$life_good {
+                {"no_key": "life_malformed", "dimension": null}
+              } else if !$policy_ok {
+                {"no_key": "value_malformed", "dimension": null}
+              } else {
+                {"key": "lk1:" + $lk1_canon.hash("sha256").encode("hex"), "body": $lk1_body}
+              }
+            } else { null }
+
+            # lk2._declaration_problem
+            let authors_decl = $ds.filter(d -> d.has_author == true)
+            let vocab_bad = $ds.filter(d -> d.vocabulary.type() != "array" || d.vocabulary.filter(x -> x.type() != "string" || !x.re_match(if d.name == "nation" { "^(?:[A-Z]{3})$" } else { "^(?:[A-Za-z0-9][A-Za-z0-9._:-]{0,62})$" })).length() > 0).length() > 0
+            let urn_ok = $policy_id.type() == "string" && $policy_id.re_match("^(?:urn:oid:[0-2](\\.(0|[1-9][0-9]*))+)$") && $policy_ok
+            let problem = if !$urn_ok {
+              {"no_key": "policy_id_not_urn_oid", "dimension": null}
+            } else if $authors_decl.length() != 1 || $authors_decl.index(0).name != "nation" || $vocab_bad {
+              {"no_key": "declaration_not_lk2", "dimension": null}
+            } else { null }
+
+            # lk2._core
+            let others = $names.filter(n -> n != "nation").sort()
+            let hier_names = $ds.filter(d -> d.type == "hierarchical").map_each(d -> d.name)
+            let dres = $others.map_each(n -> {"n": n, "hier": $hier_names.contains(n), "v": {"o": $dims, "k": n}.apply("dget")}.apply("core_dim"))
+            let first_bad = $dres.filter(r -> !r.ok).index(0).catch(null)
+            let author_form = $parsed.form == "author"
+            let nation_body = if $author_form { {"author": $parsed.authors, "release": $parsed.release} } else { {"rollup": true, "release": $parsed.release} }
+            let author_text = if $author_form { $parsed.authors.join(",") } else { "@rollup" }
+            let release_text = if $parsed.release == null { "~" } else { $parsed.release.join(",") }
+            let parts = $dres.map_each(r -> [r.n, r.text]).flatten()
+            let canon2 = ["lk2", $policy_id.string(), "nation", $author_text, $release_text].concat($parts).join("|")
+            let dims_body = $dres.fold({"nation": $nation_body}, t -> t.tally.merge({t.value.n: t.value.val}))
+            let body2_base = {"policy": $policy_id, "v": 2, "dims": $dims_body}
+            let body2 = if $life != null { $body2_base.merge({"life": $life_body}) } else { $body2_base }
+            let lk2_res = if $problem != null {
+              $problem
+            } else if $keyerr != null {
+              $keyerr
+            } else if $parsed.no_key != null {
+              $parsed
+            } else if $first_bad != null {
+              {"no_key": "value_malformed", "dimension": $first_bad.n}
+            } else if !$life_good {
+              {"no_key": "life_malformed", "dimension": null}
+            } else {
+              {"key": "lk2:" + $canon2.hash("sha256").encode("hex"), "body": $body2}
+            }
+
+            root = if $decl == null {
+              {"no_key": "no_policy", "dimension": null}
+            } else if $lk1_res != null { $lk1_res } else { $lk2_res }
+          }
+
+          # ---- label_stamp: stamp.declared_from_row + admission._validate + label_compile
+          # this: {"policy": <the parsed policy.yaml>, "originator_nation", "releasable_to",
+          #        "dims": null | object, "life": null | object}
+          # out:  {"key", "body"} or {"no_key", "dimension"}
+
+          # admission._validate for one declared dimension (exact names, no normalisation).
+          # this: {"d": <declared dimension>, "present": bool, "v": value}
+          # out:  {"ref": null | {"no_key", "dimension"}, "out": normalised value}
+          map validate_dim {
+            let d = this.d
+            let v = this.v
+            let vocab = $d.vocabulary
+            let name = $d.name
+            let is_strs = $v.type() == "array" && $v.filter(x -> x.type() != "string").length() == 0
+            let first_out = if $is_strs { $v.unique().sort().filter(x -> !$vocab.contains(x)).index(0).catch(null) } else { null }
+            let author = if $v.type() == "object" { $v.author } else { null }
+            let release = if $v.type() == "object" { $v.release } else { null }
+            let rel_strs = $release.type() == "array" && $release.filter(x -> x.type() != "string").length() == 0
+            let rel_out = if $rel_strs { $release.unique().sort().filter(x -> !$vocab.contains(x)).index(0).catch(null) } else { null }
+            let hier = $d.type == "hierarchical"
+            let authored = $d.type == "permissive" && $d.has_author == true
+            let missing = {"no_key": "dimension_missing", "dimension": $name}
+            let malformed = {"no_key": "value_malformed", "dimension": $name}
+            let oov = {"no_key": "value_out_of_vocabulary", "dimension": $name}
+            let ref = if !this.present {
+              $missing
+            } else if $hier {
+              if $v == null || $v == "" {
+                {"no_key": "hierarchical_empty", "dimension": $name}
+              } else if $v.type() != "string" {
+                $malformed
+              } else if !$vocab.contains($v) {
+                $oov
+              } else { null }
+            } else if $authored {
+              if $v.type() != "object" || $v.keys().sort() != ["author", "release"] {
+                $malformed
+              } else if $author == null || $author == "" {
+                $missing
+              } else if $author.type() != "string" {
+                $malformed
+              } else if !$vocab.contains($author) {
+                $oov
+              } else if $release != null && !$rel_strs {
+                $malformed
+              } else if $rel_out != null {
+                $oov
+              } else { null }
+            } else {
+              if $v == null {
+                $missing
+              } else if !$is_strs {
+                $malformed
+              } else if $first_out != null {
+                $oov
+              } else { null }
+            }
+            root.n = $name
+            root.ref = $ref
+            root.out = if $ref != null { null } else if $hier { $v } else if $authored { {"author": $author, "release": if $release == null { null } else { $release.unique().sort() }} } else { $v.unique().sort() }
+          }
+
+          # dims object with "nation" set last (declared_from_row; "nation" in dims is refused before this).
+          # An absent release compiles as [] (ruled 9 December): the store writes an absent release as an
+          # empty array and cannot tell absent from empty. Any other value passes through to admission.
+          map build_label {
+            root = this.dims
+            root.nation = {"author": this.originator_nation, "release": if this.releasable_to == null { [] } else { this.releasable_to }}
+          }
+
+          map label_stamp {
+            let pdoc = if this.policy.type() == "object" { this.policy.policy } else { null }
+            let pdims = if $pdoc.type() == "object" && $pdoc.dimensions.type() == "array" { $pdoc.dimensions } else { [] }
+            # 1. a policy document the stamp can read
+            let readable = $pdoc.type() == "object" && $pdoc.id.type() == "string" && $pdims.length() > 0 && $pdims.filter(d -> d.type() != "object" || d.name.type() != "string" || d.type.type() != "string" || d.vocabulary.type() != "array").length() == 0
+            let decl = if $readable {
+              {"policy_id": $pdoc.id, "dimensions": $pdims.map_each(d -> {"name": d.name, "type": d.type, "has_author": d.author, "vocabulary": d.vocabulary})}
+            } else { null }
+            let dims_in = this.dims
+            # 2. declared_from_row
+            let dims_obj = if $dims_in == null { {} } else { $dims_in }
+            let row_err = if $dims_obj.type() != "object" {
+              {"no_key": "dims_malformed", "dimension": null}
+            } else if $dims_obj.keys().contains("nation") {
+              {"no_key": "dimension_undeclared", "dimension": "nation"}
+            } else { null }
+            let label = if $dims_obj.type() == "object" { {"dims": $dims_obj, "originator_nation": this.originator_nation, "releasable_to": this.releasable_to}.apply("build_label") } else { {} }
+            # 3. admission._validate, in order
+            let names = if $readable { $decl.dimensions.map_each(d -> d.name) } else { [] }
+            let undecl = $label.keys().sort().filter(k -> !$names.contains(k)).index(0).catch(null)
+            let lkeys = $label.keys()
+            let dres = if $readable { $decl.dimensions.map_each(d -> {"d": d, "present": $lkeys.contains(d.name), "v": {"o": $label, "k": d.name}.apply("dget")}.apply("validate_dim")) } else { [] }
+            let dim_ref = $dres.filter(r -> r.ref != null).index(0).catch(null)
+            let refusal = if $undecl != null {
+              {"no_key": "dimension_undeclared", "dimension": $undecl}
+            } else if $dim_ref != null { $dim_ref.ref } else { null }
+            # 4. label_compile on the validated (normalised) label
+            let normal = $dres.fold({}, t -> t.tally.merge({t.value.n: t.value.out}))
+            root = if !$readable {
+              {"no_key": "no_policy", "dimension": null}
+            } else if $row_err != null {
+              $row_err
+            } else if $refusal != null {
+              $refusal
+            } else {
+              {"declaration": $decl, "dims": $normal, "life": this.life}.apply("label_compile")
+            }
+          }
+
+          # ---- the processor ----------------------------------------------------
+          root = this
+          let set_path = "${OPENDDIL_LABEL_POLICY_SET:}"
+          let file_path = "${OPENDDIL_LABEL_POLICY_FILE:}"
+          let in_set = $set_path != ""
+
+          let loaded = @label_policy_loaded
+          let raw = if $loaded.raw == true { "present" } else { null }
+          let pol = $loaded.pol
+
+          # The one place the clock is read. life is built only for an exporting
+          # policy; it rides in the body, never in the key (ruled 2026-11-17).
+          let stamp_time = now().ts_tz("UTC").ts_format("2006-01-02T15:04:05Z")
+          let period = $pol.policy.review_period
+          let days = if $period.type() == "string" && $period.re_match("^P[1-9][0-9]*D$") { $period.re_replace_all("^P([0-9]+)D$", "$1").number() } else { null }
+          # A period the loader would have refused fails closed: the sentinel is not a time, so label_compile says life_malformed.
+          let review = if $days != null { ($stamp_time.ts_parse("2006-01-02T15:04:05Z").ts_unix() + $days * 86400).ts_format("2006-01-02T15:04:05Z", "UTC") } else { "unreadable_review_period" }
+          let life = if $pol.policy.exports_4774 == true { {"CreationDateTime": $stamp_time, "ReviewDateTime": $review} } else { null }
+
+          let dims_raw = meta("label_dims")
+          let dims = if $dims_raw != null { $dims_raw.parse_json().catch("malformed") } else { null }
+          let stamped = if $raw != null {
+            {"policy": $pol, "originator_nation": this.provenance.originator_nation, "releasable_to": this.provenance.releasable_to, "dims": $dims, "life": $life}.apply("label_stamp")
           } else { null }
-        } else if $authored {
-          if $v.type() != "object" || $v.keys().sort() != ["author", "release"] {
-            $malformed
-          } else if $author == null || $author == "" {
-            $missing
-          } else if $author.type() != "string" {
-            $malformed
-          } else if !$vocab.contains($author) {
-            $oov
-          } else if $release != null && !$rel_strs {
-            $malformed
-          } else if $rel_out != null {
-            $oov
-          } else { null }
-        } else {
-          if $v == null {
-            $missing
-          } else if !$is_strs {
-            $malformed
-          } else if $first_out != null {
-            $oov
-          } else { null }
-        }
-        root.n = $name
-        root.ref = $ref
-        root.out = if $ref != null { null } else if $hier { $v } else if $authored { {"author": $author, "release": if $release == null { null } else { $release.unique().sort() }} } else { $v.unique().sort() }
-      }
+          # label_stamp says no_policy only for a document it cannot read. In a set, that is the set's fault.
+          let res = if $in_set && ($raw == null || $stamped.no_key == "no_policy") {
+            {"no_key": "policy_set_unreadable", "dimension": null}
+          } else { $stamped }
 
-      # dims object with "nation" set last (declared_from_row; "nation" in dims is refused before this).
-      # An absent release compiles as [] (ruled 9 December): the store writes an absent release as an
-      # empty array and cannot tell absent from empty. Any other value passes through to admission.
-      map build_label {
-        root = this.dims
-        root.nation = {"author": this.originator_nation, "release": if this.releasable_to == null { [] } else { this.releasable_to }}
-      }
-
-      map label_stamp {
-        let pdoc = if this.policy.type() == "object" { this.policy.policy } else { null }
-        let pdims = if $pdoc.type() == "object" && $pdoc.dimensions.type() == "array" { $pdoc.dimensions } else { [] }
-        # 1. a policy document the stamp can read
-        let readable = $pdoc.type() == "object" && $pdoc.id.type() == "string" && $pdims.length() > 0 && $pdims.filter(d -> d.type() != "object" || d.name.type() != "string" || d.type.type() != "string" || d.vocabulary.type() != "array").length() == 0
-        let decl = if $readable {
-          {"policy_id": $pdoc.id, "dimensions": $pdims.map_each(d -> {"name": d.name, "type": d.type, "has_author": d.author, "vocabulary": d.vocabulary})}
-        } else { null }
-        let dims_in = this.dims
-        # 2. declared_from_row
-        let dims_obj = if $dims_in == null { {} } else { $dims_in }
-        let row_err = if $dims_obj.type() != "object" {
-          {"no_key": "dims_malformed", "dimension": null}
-        } else if $dims_obj.keys().contains("nation") {
-          {"no_key": "dimension_undeclared", "dimension": "nation"}
-        } else { null }
-        let label = if $dims_obj.type() == "object" { {"dims": $dims_obj, "originator_nation": this.originator_nation, "releasable_to": this.releasable_to}.apply("build_label") } else { {} }
-        # 3. admission._validate, in order
-        let names = if $readable { $decl.dimensions.map_each(d -> d.name) } else { [] }
-        let undecl = $label.keys().sort().filter(k -> !$names.contains(k)).index(0).catch(null)
-        let lkeys = $label.keys()
-        let dres = if $readable { $decl.dimensions.map_each(d -> {"d": d, "present": $lkeys.contains(d.name), "v": {"o": $label, "k": d.name}.apply("dget")}.apply("validate_dim")) } else { [] }
-        let dim_ref = $dres.filter(r -> r.ref != null).index(0).catch(null)
-        let refusal = if $undecl != null {
-          {"no_key": "dimension_undeclared", "dimension": $undecl}
-        } else if $dim_ref != null { $dim_ref.ref } else { null }
-        # 4. label_compile on the validated (normalised) label
-        let normal = $dres.fold({}, t -> t.tally.merge({t.value.n: t.value.out}))
-        root = if !$readable {
-          {"no_key": "no_policy", "dimension": null}
-        } else if $row_err != null {
-          $row_err
-        } else if $refusal != null {
-          $refusal
-        } else {
-          {"declaration": $decl, "dims": $normal, "life": this.life}.apply("label_compile")
-        }
-      }
-
-      # ---- the processor ----------------------------------------------------
-      root = this
-      let set_path = "${OPENDDIL_LABEL_POLICY_SET:}"
-      let file_path = "${OPENDDIL_LABEL_POLICY_FILE:}"
-      let in_set = $set_path != ""
-
-      # The index. "active" names a file beside the index: a plain name, also listed in "files".
-      let index = if $in_set { file(path: $set_path, no_cache: true).parse_json().catch(null) } else { null }
-      let pset = if $index.type() == "object" { $index.policy_set } else { null }
-      let active = if $pset.type() == "object" { $pset.active } else { null }
-      let listed = if $pset.type() == "object" && $pset.files.type() == "array" { $pset.files } else { [] }
-      let active_ok = $active.type() == "string" && !$active.contains("/") && $listed.contains($active)
-      let raw = if $in_set {
-        if $file_path == "" && $active_ok { file(path: $set_path.re_replace_all("[^/]*$", "") + $active, no_cache: true).catch(null) } else { null }
-      } else {
-        file(path: if $file_path != "" { $file_path } else { "/labels/policy.yaml" }, no_cache: true).catch(null)
-      }
-      # A file that is there but is not YAML is a policy nobody can read, not "no policy".
-      let pol = if $raw != null { $raw.parse_yaml().catch("unreadable") } else { null }
-
-      # The one place the clock is read. life is built only for an exporting
-      # policy; it rides in the body, never in the key (ruled 2026-11-17).
-      let stamp_time = now().ts_tz("UTC").ts_format("2006-01-02T15:04:05Z")
-      let period = $pol.policy.review_period
-      let days = if $period.type() == "string" && $period.re_match("^P[1-9][0-9]*D$") { $period.re_replace_all("^P([0-9]+)D$", "$1").number() } else { null }
-      # A period the loader would have refused fails closed: the sentinel is not a time, so label_compile says life_malformed.
-      let review = if $days != null { ($stamp_time.ts_parse("2006-01-02T15:04:05Z").ts_unix() + $days * 86400).ts_format("2006-01-02T15:04:05Z", "UTC") } else { "unreadable_review_period" }
-      let life = if $pol.policy.exports_4774 == true { {"CreationDateTime": $stamp_time, "ReviewDateTime": $review} } else { null }
-
-      let dims_raw = meta("label_dims")
-      let dims = if $dims_raw != null { $dims_raw.parse_json().catch("malformed") } else { null }
-      let stamped = if $raw != null {
-        {"policy": $pol, "originator_nation": this.provenance.originator_nation, "releasable_to": this.provenance.releasable_to, "dims": $dims, "life": $life}.apply("label_stamp")
-      } else { null }
-      # label_stamp says no_policy only for a document it cannot read. In a set, that is the set's fault.
-      let res = if $in_set && ($raw == null || $stamped.no_key == "no_policy") {
-        {"no_key": "policy_set_unreadable", "dimension": null}
-      } else { $stamped }
-
-      if $res.key != null {
-        root.provenance.label = {"policy": $res.body.policy, "v": $res.body.v, "key": $res.key, "body": $res.body.format_json(no_indent: true).encode("base64")}
-        root.provenance.label_source = meta("label_source").or("")
-        root.provenance.label_declaration_id = meta("label_declaration_id").or("")
-        root.provenance.label_declared_under = meta("label_declared_under").or("")
-      }
-      if $res.no_key != null {
-        root.provenance.label = {"key": "refused:" + $res.no_key, "body": ""}
-        meta label_no_key = $res.no_key
-        meta label_no_key_dimension = $res.dimension.or("")
-      }
-      meta label_dims = deleted()
-      meta label_source = deleted()
-      meta label_declaration_id = deleted()
-      meta label_declared_under = deleted()
+          if $res.key != null {
+            root.provenance.label = {"policy": $res.body.policy, "v": $res.body.v, "key": $res.key, "body": $res.body.format_json(no_indent: true).encode("base64")}
+            root.provenance.label_source = meta("label_source").or("")
+            root.provenance.label_declaration_id = meta("label_declaration_id").or("")
+            root.provenance.label_declared_under = meta("label_declared_under").or("")
+          }
+          if $res.no_key != null {
+            root.provenance.label = {"key": "refused:" + $res.no_key, "body": ""}
+            meta label_no_key = $res.no_key
+            meta label_no_key_dimension = $res.dimension.or("")
+          }
+          meta label_dims = deleted()
+          meta label_source = deleted()
+          meta label_declaration_id = deleted()
+          meta label_declared_under = deleted()
+          meta label_policy_loaded = deleted()

@@ -40,11 +40,34 @@ def blobl():
     return BLOBL
 
 
-def _mapping():
+def _resource():
+    """The loader text and the stamp text, with the structure of the file asserted exactly."""
     doc = yaml.safe_load(STAMP.read_text(encoding="utf-8"))
+    assert doc["cache_resources"] == [
+        {"label": "label_policy_cache", "memory": {"default_ttl": "${OPENDDIL_LABEL_POLICY_TTL:10s}"}}]
     res = doc["processor_resources"]
     assert [r["label"] for r in res] == ["label_stamp"]
-    return res[0]["mapping"]
+    assert set(res[0]) == {"label", "for_each"}
+    branch, stamp = res[0]["for_each"]
+    assert set(branch) == {"branch"} and set(stamp) == {"mapping"}
+    b = branch["branch"]
+    assert b["request_map"] == 'root = ""'
+    assert b["result_map"] == "meta label_policy_loaded = this"
+    (cached,) = b["processors"]
+    assert set(cached) == {"cached"}
+    assert cached["cached"]["cache"] == "label_policy_cache" and cached["cached"]["key"] == "label-policy"
+    (loader,) = cached["cached"]["processors"]
+    assert set(loader) == {"mapping"}
+    return loader["mapping"], stamp["mapping"]
+
+
+def _loader():
+    return _resource()[0]
+
+
+def _mapping():
+    """The stamp mapping."""
+    return _resource()[1]
 
 
 def _maps():
@@ -276,18 +299,21 @@ def _processor(policy_path="", policy_set=""):
     """The whole mapping as one blobl program: meta reads become fields of the input's
     `meta` object, meta writes land in `out_meta`, the two policy variables are the
     test's, and the one now() is a fixed time."""
-    text = _mapping()
+    loader, text = _resource()
+    assert text.count("@label_policy_loaded") == 1
+    text = text.replace("@label_policy_loaded", 'null.apply("label_policy_load")')
+    text = "map label_policy_load {\n" + loader + "\n}\n\n" + text
     assert text.count(TIME_FMT_NOW) == 1, "the clock is read in exactly one place"
     text = text.replace(TIME_FMT_NOW, FIXED_NOW)
     for var, value in (("FILE", policy_path), ("SET", policy_set)):
         ref = '"${OPENDDIL_LABEL_POLICY_' + var + ':}"'
-        assert text.count(ref) == 1
+        assert text.count(ref) == 2, "once in the loader, once in the stamp"
         text = text.replace(ref, json.dumps(str(value).replace("\\", "/")))
     for name in ("label_dims", "label_source", "label_declaration_id", "label_declared_under"):
         assert f'meta("{name}")' in text
         text = text.replace(f'meta("{name}")', f"this.meta.{name}")
     text, n = re.subn(r"^( *)meta (label_[a-z_]+) = deleted\(\)\n", "", text, flags=re.M)
-    assert n == 4
+    assert n == 5
     text, n = re.subn(r"^( *)meta (label_no_key[a-z_]*) = ", r"\1root.out_meta.\2 = ", text, flags=re.M)
     assert n == 2
     assert "meta " not in re.sub(r"#.*", "", text).replace("this.meta.", "").replace("out_meta", ""), \
