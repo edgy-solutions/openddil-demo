@@ -28,7 +28,7 @@ permissions:
 
 env:
   STACK_SHA: 3fe848d02679104fcc8bde15c05a49ea55813f41      # openddil-stack #14 (the census; includes #8 and #10 to #13)
-  PROJECTOR_SHA: 86e6ba7c5de7ae717b9a75bbf0b9cced49d25f89  # openddil-projector #7
+  PROJECTOR_SHA: d57368b582182d6950dc5b0b0d6219ee778ca8c5  # openddil-projector #10 (on #7; failure_episodes and windows carry the body)
   CONTRACTS_SHA: 6712b72005907d80d916883c322c1dce8f5c5c53  # openddil-contracts #71 (Provenance.label, field 11)
   CM_SHA: 16784bf8ead0c612def2491df5e22879bfcd5a3e         # openddil-cm-service #7 (carries the label body)
   TA_SHA: 1298d2dd3e743ae97d0984431feb087bea7053f1         # openddil-tactical-agents #10 (on #9; carries the label body)
