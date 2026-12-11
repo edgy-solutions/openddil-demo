@@ -410,6 +410,25 @@ def test_processor_without_a_policy_file_changes_nothing(blobl, tmp_path):
     assert "out_meta" not in got
 
 
+def test_processor_with_no_policy_variable_and_no_policy_file_changes_nothing(blobl, tmp_path):
+    """Neither policy variable set and nothing at the default path: how a deployment with no
+    policy runs today. Every record leaves as it came, unlabelled, whatever it carries."""
+    assert not Path("/labels/policy.yaml").exists(), "this test needs the default policy path to be absent"
+    recs = [
+        _record("ATL", ["BDR"], **DECLARED),
+        _record("ATL"),
+        _record(nation=None),
+        _record("BDR", ["ATL"], label_dims=json.dumps({"data_rights_holder": ["H1"]}), **DECLARED),
+        _record("ATL", label_dims="not json"),
+    ]
+    got = _run(blobl, _processor(), recs, tmp_path)
+    for g, r in zip(got, recs):
+        assert g["provenance"] == r["provenance"]
+        assert "label" not in g["provenance"]
+        assert "out_meta" not in g
+        assert {k: v for k, v in g.items() if k != "meta"} == {k: v for k, v in r.items() if k != "meta"}
+
+
 def test_processor_life_rides_in_the_body_not_the_key(blobl, tmp_path):
     doc = _chain_policy()
     doc["policy"].update(exports_4774=True, review_period="P30D")
