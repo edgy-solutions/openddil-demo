@@ -2,8 +2,8 @@
 
 - Repo: openddil-contracts
 - Path: lib/python/openddil_labels/
-- Commit: fe59e6c on branch `lib/label-declaration-door` (not yet merged). It holds
-  a344628 (the declaration door) and 9855f2a (PR #70: an absent release stamps as [],
+- Commit: a21d3d1 on branch `lib/site-declaration-door` (not yet merged). It holds
+  35c73bd (the site declaration door) and 9855f2a (PR #70: an absent release stamps as [],
   ruled 9 December). Every file below is byte-equal to it.
 
 Byte copies. Do not edit here; change the library and re-copy.
@@ -13,9 +13,9 @@ so the library's lazy yaml import is never reached.
 
 sha256 of each file in `vendor/openddil_labels/`:
 
-- __init__.py 16adcca2f9fe374025f6303cb545c95f8ed40b7a7f07531f5e1efdd2729be68d
+- __init__.py 81fcc536eda232160bf3581210e46184a09ac4a331a3a827f6783d49cce1562e
 - admission.py 7da2c36c4544a65602597b4ee6aa0f45d52490ae7d63c172cfd652f1a65ab861
-- door.py 8d5fd8b21450f38a6ff0acc79bf5e2ed6472b38ba2b2bf52d0a4c493918e33ec
+- door.py 588b18e4f3e9b45658139087f4feede5846c599cc2d1ba4b101ddfa83cf6a8d1
 - downgrade.py 928e15b7fc03e504d24d12d6114cb410e290f950504ab12ce0802aa1e0811dfa
 - lk1.py 3326d7bb31d54ba9a38f0401a003a9b69ff619c6085074c69bd0661fa2a747d7
 - lk2.py c5e649e37ea0f503e761857c508dcb1b2cfd4cfebb3321c2af6d92722f118109
@@ -37,3 +37,17 @@ sha256 of each file in `vendor/openddil_labels/`:
   once to JSON with the library's own yaml loader. The JSON's sha256 is
   d598c71ee9681b3753e7005d2867ac7fe804182ffc5041c49c911c597ca2ba05. The
   conversion is not part of the gateway.
+
+# Vendored: dis_assign
+
+- Repo: openddil-sensor-ingest
+- Path: assign.py
+- Commit: ab23fb3fcee3d3e505cb0614e3117709e16a51e7
+
+A byte copy at `vendor/dis_assign/assign.py`, with an empty `__init__.py` beside
+it. The gateway calls its `_parse_match` so that a site rule's `match` is
+judged by the parser the sidecar will run. Do not edit here.
+
+sha256 of `vendor/dis_assign/assign.py` (the digest is not listed in the
+per-file form above, which the label tests read for `openddil_labels` only):
+744aa8d04c8207440f09a8488d361b8897d548556ea9beed429326d11ca1b55e
