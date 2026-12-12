@@ -1339,7 +1339,13 @@ async def main():
         where = name + ": upsert"
         label_key, label = label_carry.label_columns(rec)
         body = {"asset_id": d["key"]}
-        await store.upsert(kind=d["kind"], key=d["key"], originator_nation=None, releasable_to=[],
+        # The store checks a label body against the row's nation columns, so a labelled upsert
+        # passes the record's own pair, as the intake loop passes the gate's. An unlabelled one
+        # passes none: with a pair the store would key the row from the columns.
+        prov = rec.get("provenance") or {}
+        nation = prov.get("originator_nation") if label_key else None
+        release = list(prov.get("releasable_to") or []) if label_key else []
+        await store.upsert(kind=d["kind"], key=d["key"], originator_nation=nation, releasable_to=release,
                            owning_tier="hub", body=body,
                            body_sha256=hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest(),
                            decision={"allowed": True, "reason": None, "decision_id": "d-" + name},
@@ -1351,7 +1357,9 @@ async def main():
                                       "WHERE kind = $1 AND key = $2", d["kind"], d["key"])
         finally:
             await conn.close()
-        out[name] = {"carried_key": label_key, "row_key": row["label_key"],
+        rk = row["label_key"]
+        out[name] = {"carried_key": label_key, "row_key": rk,
+                     "row_refusal": rk[len("refused:"):] if isinstance(rk, str) and rk.startswith("refused:") else None,
                      "row_has_label": row["label"] is not None,
                      "row_label_matches": row["label"] is not None and json.loads(row["label"]) == label}
     print("E2E_JSON " + json.dumps(out))
@@ -1387,7 +1395,8 @@ def test_16_an_intake_row_takes_the_records_label(intake_upserts, effector_launc
     got = intake_upserts["labelled"]
     want = effector_launched["record"]["provenance"]["label"]["key"]
     _check(got["carried_key"] == want, "stage 16: label_columns did not return the stamped key")
-    _check(got["row_key"] == want, "stage 16: intake_records.label_key is not the stamped key")
+    _check(got["row_key"] == want,
+           f"stage 16: intake_records.label_key is not the stamped key (store refusal: {got['row_refusal']})")
     _check(bool(got["row_has_label"]), "stage 16: intake_records.label is NULL")
     _check(bool(got["row_label_matches"]), "stage 16: intake_records.label is not the body label_columns returned")
 
