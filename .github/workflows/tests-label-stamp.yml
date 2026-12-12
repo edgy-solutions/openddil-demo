@@ -12,6 +12,7 @@ on:
       - "redpanda-connect*.yaml"
       - "tests/test_label_*.py"
       - "tests/test_declared_label_branch.py"
+      - "tests/test_effector_label.py"
       - "tests/fixtures/labels/**"
       - ".github/workflows/tests-label-stamp.yml"
   pull_request:
@@ -22,6 +23,7 @@ on:
       - "redpanda-connect*.yaml"
       - "tests/test_label_*.py"
       - "tests/test_declared_label_branch.py"
+      - "tests/test_effector_label.py"
       - "tests/fixtures/labels/**"
       - ".github/workflows/tests-label-stamp.yml"
 
@@ -54,4 +56,4 @@ jobs:
       - name: Label stamp tests
         env:
           OPENDDIL_BLOBL_REQUIRED: "1"
-        run: python -m pytest -q -p no:cacheprovider -rs tests/test_label_stamp_blobl.py tests/test_label_stamp_policy_cache.py tests/test_label_precedence.py tests/test_declared_label_branch.py
+        run: python -m pytest -q -p no:cacheprovider -rs tests/test_label_stamp_blobl.py tests/test_label_stamp_policy_cache.py tests/test_label_precedence.py tests/test_declared_label_branch.py tests/test_effector_label.py tests/test_label_track_arm.py
