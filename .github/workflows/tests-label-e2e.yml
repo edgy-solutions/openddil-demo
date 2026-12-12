@@ -109,6 +109,9 @@ jobs:
           PY
           pip install -r cm-requirements.txt asyncpg
           pip install pytest psycopg2-binary "pyyaml>=6.0" "cryptography>=42" "pyjwt>=2.8,<3"
+          # Stage 16 imports the egress intake store, whose kind loader needs
+          # jsonschema. The version is the one egress/requirements.lock names.
+          pip install "jsonschema==4.26.0"
       # Contracts' own CI target (`make python`), after the install and pinned to the protobuf the projector
       # pinned, so the gencode and the runtime agree. It is imported here, under that runtime, before the test.
       - name: Generate the contracts Python bindings
