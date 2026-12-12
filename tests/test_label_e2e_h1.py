@@ -1319,14 +1319,24 @@ import asyncio, hashlib, json, sys
 from datetime import datetime, timezone
 d = json.loads(sys.stdin.read())
 sys.path.insert(0, d["egress"])
-import asyncpg
-import intake
-import label_carry
+# A failure is reported by the exception's type and the step it happened in, never by its text
+# (a store error can quote a row).
+where = "import"
+try:
+    import asyncpg
+    import intake
+    import label_carry
+except Exception as exc:
+    print("E2E_JSON " + json.dumps({"error": type(exc).__name__, "where": where,
+                                    "module": getattr(exc, "name", None)}))
+    sys.exit(0)
 
 async def main():
+    global where
     store = intake.IntakeStore(d["dsn"])
     out = {}
     for name, rec in d["steps"]:
+        where = name + ": upsert"
         label_key, label = label_carry.label_columns(rec)
         body = {"asset_id": d["key"]}
         await store.upsert(kind=d["kind"], key=d["key"], originator_nation=None, releasable_to=[],
@@ -1334,6 +1344,7 @@ async def main():
                            body_sha256=hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest(),
                            decision={"allowed": True, "reason": None, "decision_id": "d-" + name},
                            decided_at=datetime.now(timezone.utc), label_key=label_key, label=label)
+        where = name + ": read back"
         conn = await asyncpg.connect(d["dsn"])
         try:
             row = await conn.fetchrow("SELECT label_key, label::text AS label FROM intake_records "
@@ -1345,7 +1356,11 @@ async def main():
                      "row_label_matches": row["label"] is not None and json.loads(row["label"]) == label}
     print("E2E_JSON " + json.dumps(out))
 
-asyncio.run(main())
+try:
+    asyncio.run(main())
+except Exception as exc:
+    print("E2E_JSON " + json.dumps({"error": type(exc).__name__, "where": where,
+                                    "sqlstate": getattr(exc, "sqlstate", None)}))
 '''
 
 
@@ -1356,10 +1371,14 @@ def intake_upserts(effector_launched):
     bare["provenance"].pop("label", None)
     _delete_in("intake_records", "key", [INTAKE_KEY_U2])
     try:
-        yield _subprocess_json(
+        got = _subprocess_json(
             INTAKE_SCRIPT, {"egress": _posix(EGRESS_DIR), "dsn": DSN, "kind": INTAKE_KIND_U2,
                             "key": INTAKE_KEY_U2, "steps": [["labelled", rec], ["unlabelled", bare]]},
             "stage 16", env={"POSTGRES_DSN": DSN, "LOG_LEVEL": "WARNING"})
+        _check("error" not in got,
+               f"stage 16: {got.get('error')} at {got.get('where')} "
+               f"(module {got.get('module')}, sqlstate {got.get('sqlstate')})")
+        yield got
     finally:
         _delete_in("intake_records", "key", [INTAKE_KEY_U2])
 
