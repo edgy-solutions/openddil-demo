@@ -15,8 +15,9 @@ on:
       - "tests/test_effector_label.py"
       - "tests/fixtures/labels/**"
       - ".github/workflows/tests-label-stamp.yml"
+  # No branch filter: a stacked pull request (one whose base is another label branch) must run these
+  # too. With "master" only, a mapping change on a stacked branch was tested nowhere until it merged.
   pull_request:
-    branches: [ "master" ]
     paths:
       - "dynamic-mappings/**"
       - "openddil-base-connect.yaml"
