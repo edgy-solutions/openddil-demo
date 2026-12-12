@@ -21,6 +21,10 @@ on:
       - "dynamic-mappings/label-stamp.yaml"
       - "dynamic-mappings/declared-label.yaml"
       - "dynamic-mappings/sim-dis-mapping.yaml"
+      - "dynamic-mappings/dis-effector.yaml"
+      - "dynamic-mappings/dis-munition-track.yaml"
+      - "egress/intake.py"
+      - "egress/label_carry.py"
   workflow_dispatch:
 
 permissions:
@@ -28,7 +32,7 @@ permissions:
 
 env:
   STACK_SHA: 3fe848d02679104fcc8bde15c05a49ea55813f41      # openddil-stack #14 (the census; includes #8 and #10 to #13)
-  PROJECTOR_SHA: d57368b582182d6950dc5b0b0d6219ee778ca8c5  # openddil-projector #10 (on #7; failure_episodes and windows carry the body)
+  PROJECTOR_SHA: e655480fad1f31e33c213518237c9d5385cf7943  # openddil-projector, branch feat/label-writers-elements-tracks (element and track rows carry the label)
   CONTRACTS_SHA: 6712b72005907d80d916883c322c1dce8f5c5c53  # openddil-contracts #71 (Provenance.label, field 11)
   CM_SHA: 16784bf8ead0c612def2491df5e22879bfcd5a3e         # openddil-cm-service #7 (carries the label body)
   TA_SHA: 1298d2dd3e743ae97d0984431feb087bea7053f1         # openddil-tactical-agents #10 (on #9; carries the label body)
@@ -105,6 +109,9 @@ jobs:
           PY
           pip install -r cm-requirements.txt asyncpg
           pip install pytest psycopg2-binary "pyyaml>=6.0" "cryptography>=42" "pyjwt>=2.8,<3"
+          # Stage 16 imports the egress intake store, whose kind loader needs
+          # jsonschema. The version is the one egress/requirements.lock names.
+          pip install "jsonschema==4.26.0"
       # Contracts' own CI target (`make python`), after the install and pinned to the protobuf the projector
       # pinned, so the gencode and the runtime agree. It is imported here, under that runtime, before the test.
       - name: Generate the contracts Python bindings

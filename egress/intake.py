@@ -82,6 +82,7 @@ from gate import (
 )
 from startup import require_tables, require_topics, store_dsn_from_env
 from kinds import Declarations
+from label_carry import label_columns
 
 log = logging.getLogger("egress.intake")
 
@@ -829,6 +830,7 @@ async def _process_artifact(
     if resolving_provisional:
         counters["resolved_provisional"] = counters.get("resolved_provisional", 0) + 1
 
+    label_key, label = label_columns(artifact)
     await store.upsert(
         kind=entry.kind, key=outcome.key,
         originator_nation=outcome.label.originator_nation if outcome.label else None,
@@ -836,6 +838,7 @@ async def _process_artifact(
         owning_tier=outcome.owning_tier or "",
         body=dict(artifact), body_sha256=outcome.body_sha256 or "",
         decision=decision.as_json(), decided_at=now,
+        label_key=label_key, label=label,
     )
 
 
@@ -1138,6 +1141,7 @@ class IntakeStore:
         self, *, kind: str, key: str, originator_nation: str | None,
         releasable_to: list[str], owning_tier: str, body: Mapping[str, Any],
         body_sha256: str, decision: Mapping[str, Any], decided_at: datetime,
+        label_key: str | None = None, label: Mapping[str, Any] | None = None,
     ) -> None:
         import asyncpg  # noqa: PLC0415
         conn = await asyncpg.connect(self._dsn)
@@ -1146,8 +1150,8 @@ class IntakeStore:
                 """
                 INSERT INTO intake_records (
                     kind, key, originator_nation, releasable_to, owning_tier,
-                    body, body_sha256, decision, decided_at)
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+                    body, body_sha256, decision, decided_at, label, label_key)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
                 ON CONFLICT (kind, key) DO UPDATE SET
                     originator_nation = EXCLUDED.originator_nation,
                     releasable_to = EXCLUDED.releasable_to,
@@ -1155,10 +1159,13 @@ class IntakeStore:
                     body = EXCLUDED.body,
                     body_sha256 = EXCLUDED.body_sha256,
                     decision = EXCLUDED.decision,
-                    decided_at = EXCLUDED.decided_at
+                    decided_at = EXCLUDED.decided_at,
+                    label = EXCLUDED.label,
+                    label_key = EXCLUDED.label_key
                 """,
                 kind, key, originator_nation, releasable_to, owning_tier,
                 json.dumps(body), body_sha256, json.dumps(decision), decided_at,
+                None if label is None else json.dumps(label), label_key,
             )
         finally:
             await conn.close()

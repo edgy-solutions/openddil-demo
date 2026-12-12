@@ -21,6 +21,14 @@
 # MALFORMED GOES TO THE SAME DLQ. A record with no `entity_id_urn` or
 # `location_ecef` cannot be keyed or placed; it is refused (throw), and the
 # top-level catch sends it to ingress-dlq like any other mapping failure.
+#
+# NO LABEL IS STAMPED HERE, ON PURPOSE. A track record names the munition,
+# not the asset that launched it, and a munition is never declared. So this
+# arm runs neither declared_label nor label_stamp and writes no nation pair:
+# any label it gave would be a default, and a default is the one thing a
+# track must not get. The projector gives a track row its launch row's label
+# and nation, and withholds the row (`refused:launch_absent`) until that
+# launch row arrives. tests/test_label_track_arm.py holds this arm to it.
 # =============================================================================
 processor_resources:
   - label: dis_munition_track
