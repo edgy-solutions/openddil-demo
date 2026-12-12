@@ -62,8 +62,12 @@ processor_resources:
   - label: declared_label
     branch:
       request_map: |
-        root.entity_id_urn = this.entity_id_urn
-        meta declared_label_key = this.entity_id_urn
+        # The asset the record is about: the launcher for a fire, detonation or
+        # resupply_received record (dis_effector keys by launcher_urn), else
+        # the record's own entity. Every other record takes the second arm.
+        let asset = if ["fire", "detonation", "resupply_received"].contains(this.pdu_type.or("")) { this.launcher_urn } else { this.entity_id_urn }
+        root.entity_id_urn = $asset
+        meta declared_label_key = $asset
       processors:
         - try:
             - cached:

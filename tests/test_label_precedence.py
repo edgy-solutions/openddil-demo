@@ -23,7 +23,8 @@ SHAPE = re.compile(
     r"let rel = if \$declared\.length\(\) > 0 \{ \$declared \} "
     r"else \{ \$rel_doc\.assets\.get\(\$src\.entity_id_urn\)\.or\(\$fallback\) \}")
 EFFECTOR_SHAPE = re.compile(
-    r"let rel = \$rel_doc\.assets\.get\(this\.launcher_urn\)\.or\(\$fallback\)")
+    r"let rel = if \$declared\.length\(\) > 0 \{ \$declared \} "
+    r"else \{ \$rel_doc\.assets\.get\(this\.launcher_urn\)\.or\(\$fallback\) \}")
 # The block each site reads the sidecar's stamp from: the Remove branch's $src
 # carries it under provenance, the Entity State branch's under origin_node,
 # and the effector arm's `this` (a Fire / Detonation record) under provenance.
@@ -67,6 +68,14 @@ def _effector_block():
                 cur = None
     assert len(out) == 1
     return out[0]
+
+
+def _effector_exec_block():
+    """The effector block with meta() reads swapped for fields of the input."""
+    return (_effector_block()
+            .replace('meta("declared_originator")', "this.meta.declared_originator")
+            .replace('meta("declared_releasable")', "this.meta.declared_releasable")
+            .replace('meta("declared_lookup_failed")', "this.meta.declared_lookup_failed"))
 
 
 def test_both_sites_use_declaration_first_shape():
@@ -167,7 +176,7 @@ def test_precedence_executes(declared, row, stamp, default, expected, tmp_path):
 
 
 EFFECTOR_CASES = [
-    # (row, stamp, default, expected): a launch has no declaration of its own
+    # (row, stamp, default, expected): no declaration for the launcher
     (None, "ATL", None, "ATL"),
     ("BDR", "ATL", None, "BDR"),
     (None, "ATL", "BDR", "ATL"),
@@ -182,7 +191,24 @@ def test_effector_arm_takes_the_launchers_stamp(row, stamp, default, expected, t
     inp = {"rel_doc": _rel_doc(row, default), "launcher_urn": "dis:1:1:7", "provenance": {}}
     if stamp:
         inp["provenance"]["stamped_nation"] = stamp
-    mapping = ("let rel_doc = this.rel_doc\n" + _effector_block() +
+    mapping = ("let rel_doc = this.rel_doc\n" + _effector_exec_block() +
+               "\nroot.originator_nation = $rel.originator_nation.or(deleted())\n")
+    assert _run(mapping, inp, tmp_path) == expected
+
+
+@pytest.mark.skipif(not BLOBL, reason="set OPENDDIL_BLOBL to the redpanda-connect binary to execute the mapping")
+@pytest.mark.parametrize("meta,row,stamp,default,expected", [
+    # the launcher's declaration beats its row, the stamp and the default
+    ({"declared_originator": "ATL", "declared_releasable": "[]"}, "BDR", "BDR", "BDR", "ATL"),
+    # a failed lookup with nothing known: only the file row labels
+    ({"declared_lookup_failed": "true"}, None, "BDR", "ATL", None),
+    ({"declared_lookup_failed": "true"}, "ATL", "BDR", None, "ATL"),
+])
+def test_effector_arm_takes_the_launchers_declaration(meta, row, stamp, default, expected, tmp_path):
+    inp = {"meta": meta, "rel_doc": _rel_doc(row, default), "launcher_urn": "dis:1:1:7", "provenance": {}}
+    if stamp:
+        inp["provenance"]["stamped_nation"] = stamp
+    mapping = ("let rel_doc = this.rel_doc\n" + _effector_exec_block() +
                "\nroot.originator_nation = $rel.originator_nation.or(deleted())\n")
     assert _run(mapping, inp, tmp_path) == expected
 

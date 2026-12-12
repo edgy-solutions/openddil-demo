@@ -72,6 +72,8 @@ processor_resources:
               name: dis_effector_routed
               labels:
                 pdu_type: '${! this.pdu_type }'
+          # Declared-label lookup, keyed by launcher_urn for this record's pdu_type.
+          - resource: "declared_label"
           - mapping: |
               # ===================================================================
               # RELEASABILITY LABELS (ADR-0029 §3) — labelled exactly as the
@@ -97,13 +99,26 @@ processor_resources:
               let stamped = if this.provenance.stamped_nation != null {
                 {"originator_nation": this.provenance.stamped_nation, "releasable_to": []}
               } else { {} }
-              let fallback = if $stamped.length() > 0 { $stamped } else { $rel_default }
-              # No declaration source here: this arm runs before the declared_label
-              # lookup, which is keyed by the record's own entity_id_urn, and a launch
-              # has none. So the launcher keeps row > the sidecar's nation stamp >
-              # default (ADR-0050 s2.6). The stamp is the launcher's: the sidecar writes
-              # it under provenance on a Fire or Detonation record.
-              let rel = $rel_doc.assets.get(this.launcher_urn).or($fallback)
+              # The declared label (ADR-0050 s2.6): the declared_label resource ran
+              # just ahead of this mapping, keyed by launcher_urn, and left its
+              # answer in metadata. Same order as sim-dis-mapping.yaml: the declaration,
+              # else the launcher's file row, else the sidecar's nation stamp (the
+              # launcher's, written under provenance on a Fire or Detonation
+              # record), else the file default, else unlabelled. When the lookup
+              # failed and nothing is known, neither the stamp nor the default applies.
+              let fallback = if meta("declared_lookup_failed") == "true" { {} } else if $stamped.length() > 0 { $stamped } else { $rel_default }
+              let declared = if meta("declared_originator") != null {
+                {"originator_nation": meta("declared_originator"),
+                 "releasable_to": meta("declared_releasable").parse_json()}
+              } else { {} }
+              let rel = if $declared.length() > 0 { $declared } else { $rel_doc.assets.get(this.launcher_urn).or($fallback) }
+
+              # The source of the label, for label_stamp: same keys as sim-dis-mapping.yaml,
+              # with the launcher as the declaring asset.
+              meta label_source = if $declared.length() > 0 { "asset_declaration" } else if $rel_doc.assets.get(this.launcher_urn) != null { "file_row" } else if $fallback.length() == 0 { deleted() } else if $stamped.length() > 0 { "sidecar_stamp" } else { "file_default" }
+              meta label_declaration_id = if $declared.length() > 0 || $rel_doc.assets.get(this.launcher_urn) != null { this.launcher_urn } else { deleted() }
+              meta label_declared_under = if $declared.length() > 0 && meta("declared_under") != null { meta("declared_under") } else { deleted() }
+              meta label_dims = if $declared.length() > 0 && meta("declared_dims") != null { meta("declared_dims") } else { deleted() }
 
               # `root = this` first: every other field (event_urn, launcher_urn,
               # provenance.edge_id/region_id, ...) must carry forward as-is, and
@@ -113,6 +128,9 @@ processor_resources:
               root.provenance.releasable_to     = $rel.releasable_to.or(deleted())
 
               meta is_effector = "true"
+          # Stamps provenance.label from the source recorded above (ADR-0055),
+          # exactly as the main arm does; no policy file, no label.
+          - resource: "label_stamp"
 
 # NOTE ON SCRAPING: same gap as dis_kind_gate and dis_force_gate. Nothing
 # currently scrapes port 4196 (no ServiceMonitor, no prometheus.io/scrape
