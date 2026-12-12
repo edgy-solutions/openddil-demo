@@ -26,9 +26,9 @@ const show = (v: unknown) => (v === null || v === undefined || v === '' ? '-' : 
 
 function Row({ k, v }: { k: string; v: unknown }) {
   return (
-    <div className="flex gap-2">
-      <span className="text-slate-500">{k}</span>
-      <span className="text-slate-200 break-all">{show(v)}</span>
+    <div className="flex flex-col @xs:flex-row @xs:gap-2 min-w-0" data-testid="row">
+      <span className="text-slate-500 break-words @xs:shrink-0 @xs:max-w-[45%]" data-testid="row-key">{k}</span>
+      <span className="text-slate-200 min-w-0 @xs:flex-1 break-words wrap-anywhere" data-testid="row-value">{show(v)}</span>
     </div>
   );
 }
@@ -38,12 +38,12 @@ export function SourcesPaneView({ data }: { data: SourcesBody }) {
   const cells = { observed, declared, derived };
   const cols: SourceName[] = ['observed', 'declared', 'derived'];
   return (
-    <div className="panel p-3 text-xs" data-testid="sources-pane">
-      <div className="grid grid-cols-3 gap-3">
+    <div className="panel p-3 text-xs @container" data-testid="sources-pane">
+      <div className="grid grid-cols-1 @3xl:grid-cols-3 gap-3">
         {cols.map((name) => {
           const cell = cells[name];
           return (
-            <div key={name} data-testid={`col-${name}`} className="border border-slate-700 p-2 rounded-sm">
+            <div key={name} data-testid={`col-${name}`} className="border border-slate-700 p-2 rounded-sm @container min-w-0">
               <div className="font-semibold text-slate-300">{cap(name)}</div>
               <div>band: <span data-testid={`band-${name}`}>{cell.band ?? 'none'}</span></div>
               <Row k="tier" v={cell.tier} />
