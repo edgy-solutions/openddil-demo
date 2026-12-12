@@ -1,0 +1,153 @@
+name: tests-label-e2e
+
+# One label, end to end, on the real pieces: the ingest stamp (redpanda-connect), the projector's handler and
+# write path, a Postgres holding every stack migration, and the gateway's label-key filter with the switch on.
+# tests/test_label_e2e_h1.py has the stages and the one gap (the Electric shape read is replaced by a direct read
+# of label_registry). Stages 6 to 12 add the declaration to stamp step (declared-label.yaml and label-stamp.yaml
+# under redpanda-connect), cm-service and tactical-agents carrying the body, /reports/mine, the egress routes, and
+# the nation-only and policy-change cases. The other repos are checked out at the full SHAs below, so the run is the same every time.
+on:
+  push:
+    branches: [ "test/label-e2e-h1" ]
+  pull_request:
+    paths:
+      - "tests/test_label_e2e_h1.py"
+      - ".github/workflows/tests-label-e2e.yml"
+      - "gateway/pep.py"
+      - "gateway/reports_view.py"
+      - "gateway/egress_view.py"
+      - "gateway/testdata/**"
+      - "egress/pane_api.py"
+      - "dynamic-mappings/label-stamp.yaml"
+      - "dynamic-mappings/declared-label.yaml"
+      - "dynamic-mappings/sim-dis-mapping.yaml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  STACK_SHA: 3fe848d02679104fcc8bde15c05a49ea55813f41      # openddil-stack #14 (the census; includes #8 and #10 to #13)
+  PROJECTOR_SHA: d57368b582182d6950dc5b0b0d6219ee778ca8c5  # openddil-projector #10 (on #7; failure_episodes and windows carry the body)
+  CONTRACTS_SHA: 6712b72005907d80d916883c322c1dce8f5c5c53  # openddil-contracts #71 (Provenance.label, field 11)
+  CM_SHA: 16784bf8ead0c612def2491df5e22879bfcd5a3e         # openddil-cm-service #7 (carries the label body)
+  TA_SHA: 1298d2dd3e743ae97d0984431feb087bea7053f1         # openddil-tactical-agents #10 (on #9; carries the label body)
+
+jobs:
+  label-e2e:
+    runs-on: ubuntu-latest
+    # A throwaway database for this job only. The credentials are not a secret: the service exists for the
+    # length of the job and is reachable only from the runner. Postgres 17 is the version the stack's schema
+    # checks treat as the deployment target.
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ci -d ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/openddil-stack
+          ref: ${{ env.STACK_SHA }}
+          path: e2e/openddil-stack
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/openddil-projector
+          ref: ${{ env.PROJECTOR_SHA }}
+          path: e2e/openddil-projector
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/openddil-contracts
+          ref: ${{ env.CONTRACTS_SHA }}
+          path: e2e/openddil-contracts
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/openddil-cm-service
+          ref: ${{ env.CM_SHA }}
+          path: e2e/openddil-cm-service
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/openddil-tactical-agents
+          ref: ${{ env.TA_SHA }}
+          path: e2e/openddil-tactical-agents
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      # The projector's runtime requirements, read from its pyproject. pytest and psycopg2 are the test's own;
+      # cryptography and pyjwt are what the gateway's tests install for the PEP's imports.
+      - name: Install
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip
+          python - <<'PY' > projector-requirements.txt
+          import tomllib
+          with open("e2e/openddil-projector/pyproject.toml", "rb") as f:
+              print("\n".join(tomllib.load(f)["project"]["dependencies"]))
+          PY
+          pip install -r projector-requirements.txt
+          # cm-service's runtime requirements, without its protobuf line: the projector's pin stays, and the
+          # contracts bindings below are generated for it. tactical-agents' edge code needs only protobuf and pyyaml.
+          python - <<'PY' > cm-requirements.txt
+          import tomllib
+          with open("e2e/openddil-cm-service/pyproject.toml", "rb") as f:
+              deps = tomllib.load(f)["project"]["dependencies"]
+          print("\n".join(d for d in deps if not d.lower().startswith("protobuf")))
+          PY
+          pip install -r cm-requirements.txt asyncpg
+          pip install pytest psycopg2-binary "pyyaml>=6.0" "cryptography>=42" "pyjwt>=2.8,<3"
+      # Contracts' own CI target (`make python`), after the install and pinned to the protobuf the projector
+      # pinned, so the gencode and the runtime agree. It is imported here, under that runtime, before the test.
+      - name: Generate the contracts Python bindings
+        working-directory: e2e/openddil-contracts
+        run: |
+          set -euo pipefail
+          PB=$(python -c "import google.protobuf as p; print(p.__version__)")
+          pip install grpcio-tools "protobuf==$PB"
+          make python PROTOC="python -m grpc_tools.protoc"
+          PYTHONPATH=gen/python python -c "from openddil.telemetry.v1 import telemetry_pb2; assert 'label' in telemetry_pb2.Provenance.DESCRIPTOR.fields_by_name"
+      # 4.91.0 is the version the chart pins for the ingest, so the stamp runs on the Bloblang it runs on.
+      # The archive must hash to the literal below, or the job fails before anything runs.
+      - name: Fetch redpanda-connect 4.91.0
+        run: |
+          set -euo pipefail
+          url=https://github.com/redpanda-data/connect/releases/download/v4.91.0/redpanda-connect_4.91.0_linux_amd64.tar.gz
+          curl -fsSL -o rpc.tar.gz "$url"
+          echo "fafd3262fe52848cf7da415ddc891f7abb1ad73f6c929ea28696efaf7c0da2cf  rpc.tar.gz" | sha256sum -c -
+          mkdir rpc
+          tar -xzf rpc.tar.gz -C rpc
+          bin=$(find "$PWD/rpc" -type f -name redpanda-connect | head -n 1)
+          test -x "$bin"
+          echo "OPENDDIL_E2E_RPC=$bin" >> "$GITHUB_ENV"
+      # Every stack migration, in filename order, each as its own psql run that stops at the first error.
+      - name: Apply the stack migrations
+        env:
+          PGPASSWORD: ci
+        run: |
+          set -euo pipefail
+          n=0
+          for f in $(ls e2e/openddil-stack/schema/migrations/*.sql | sort); do
+            psql -h localhost -U ci -d ci -v ON_ERROR_STOP=1 -q -f "$f" > /dev/null
+            n=$((n + 1))
+          done
+          echo "applied $n migrations"
+          test "$n" -gt 0
+      # OPENDDIL_E2E_REQUIRED=1: a missing input fails the test instead of skipping it, and -rs lists any skip.
+      - name: Label end-to-end test
+        env:
+          OPENDDIL_E2E_REQUIRED: "1"
+          OPENDDIL_E2E_PG_DSN: postgresql://ci:ci@localhost:5432/ci
+          OPENDDIL_E2E_PROJECTOR_SRC: ${{ github.workspace }}/e2e/openddil-projector/src
+          OPENDDIL_E2E_CONTRACTS_PY: ${{ github.workspace }}/e2e/openddil-contracts/gen/python
+          OPENDDIL_E2E_CM_SRC: ${{ github.workspace }}/e2e/openddil-cm-service/src
+          OPENDDIL_E2E_TA_SRC: ${{ github.workspace }}/e2e/openddil-tactical-agents/edge
+        run: python -m pytest -q -p no:cacheprovider -rs tests/test_label_e2e_h1.py
