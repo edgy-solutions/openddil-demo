@@ -28,7 +28,7 @@ Nothing here prints or logs a label body, a nation value or a holds value. Asser
 carry case names, viewer names and counts only; comparisons are made into booleans first so
 the assertion rewriter never renders an operand.
 
-Stages 6 to 12 widen the same path:
+Stages 6 to 16 widen the same path:
 
   6   a site declaration supplies the dimension. No label_* metadata is injected: asset_declaration
       rows are inserted, and redpanda-connect runs declared-label.yaml and label-stamp.yaml, both
@@ -39,6 +39,21 @@ Stages 6 to 12 widen the same path:
   10  the egress routes under the key rule, switch on: pane_api's own SQL, then the PEP route.
   11  a nation-only record, stamped under the nation-only policy, is admitted to both viewers.
   12  a record under the old policy id is still admitted after the new policy set is active.
+
+Stages 13 to 16 carry the label through the writers added after the telemetry path:
+
+  13  a Fire record from a declared launcher runs through declared-label.yaml, label-stamp.yaml and
+      dis-effector.yaml on the binary, then through the projector's effector launch handler into
+      effector_launch: the row has the key the same asset's telemetry record gets in stage 6, and a body.
+  14  a munition track record leaves dis-munition-track.yaml with no label and no nation pair; the
+      projector's munition track handler stores a track whose launch row is absent as
+      refused:launch_absent with no body, a track whose launch row is stored with the launch row's label,
+      and the first track takes the launch row's label when that launch row arrives.
+  15  an element snapshot for the declared asset goes through the projector's element handler; the
+      element rows (and the asset's element row) take the label and key of the asset's telemetry_latest_state
+      row, which the handler reads from the table, so stage 13's fixture stores that row first.
+  16  egress/label_carry.py and IntakeStore.upsert, in a subprocess: the stamped Fire record's key and body
+      reach intake_records, and the same (kind, key) upserted again with an unlabelled record reads NULL in both.
 
 Stage 6 leaves out of the base config's edge mapper everything but declared_label and label_stamp,
 and puts one small mapping of the test's own where sim_dis_mapping sits: sim_dis_mapping needs a
@@ -1012,3 +1027,352 @@ def test_12_a_record_under_the_old_policy_is_still_admitted_after_the_change(lat
         after_new = new in _seen_assets(pep, v["viewer"], [new])
         want = "h1_only" in v["admitted"]
         _check(after_new == want, f"stage 12, viewer {vname}: R_new seen is {after_new}, fixture says {want}")
+
+
+# ------------------------------------- stages 13 to 16: effector launch, tracks, elements, intake
+EFFECTOR = MAPPINGS / "dis-effector.yaml"
+MUNITION_TRACK = MAPPINGS / "dis-munition-track.yaml"
+LAUNCHER = STAGE6["h1"][0]  # the declared asset of stage 6 (case h1_only)
+MUN_B, EVENT_B = "dis:13:1:1", "dis-event:13:1:1"  # stage 13's Fire; its launch row is stored first
+MUN_A, EVENT_A = "dis:13:1:2", "dis-event:13:1:2"  # stage 14's Fire; its track arrives first
+MUNITION_TYPE = {"kind": 2, "domain": 9, "country": 225, "category": 2, "subcategory": 1,
+                 "specific": 1, "extra": 0}
+ELEMENT_CONFIG = {"deadbands": {"UNIT": {"temp_c": 5.0, "load_pct": 10.0},
+                                "ARRAY": {"temp_c": 5.0, "load_pct": 10.0}},
+                  "bands": {"health": {"limits": [0.3, 0.7], "names": ["red", "amber", "green"],
+                                       "hysteresis": 0.05}},
+                  "heartbeat_s": 60}
+INTAKE_KIND_U2 = "e2e-label-u2"
+INTAKE_KEY_U2 = "e2e13-intake"
+
+
+def _run_pipeline(tmp, resources: list, processors: list, docs: list[dict], what: str, env: dict | None = None):
+    """redpanda-connect run with `resources` loaded (-r), `processors` as the pipeline, one record per doc.
+    An `env` value of None removes that variable."""
+    cfg = tmp / f"{what.replace(' ', '-').replace(',', '')}.yaml"
+    cfg.write_text(yaml.safe_dump({
+        "http": {"enabled": False}, "logger": {"level": "WARN"}, "input": {"stdin": {}},
+        "pipeline": {"threads": 1, "processors": processors},
+        "output": {"stdout": {}}}), encoding="utf-8", newline="\n")
+    cmd = [RPC, "run"]
+    for r in resources:
+        cmd += ["-r", _posix(r)]
+    r = subprocess.run(cmd + [_posix(cfg)], input="\n".join(json.dumps(d) for d in docs), text=True,
+                       encoding="utf-8", capture_output=True, cwd=tmp, timeout=180,
+                       env={k: v for k, v in {**os.environ, **(env or {})}.items() if v is not None})
+    _check(r.returncode == 0, f"{what}: redpanda-connect run exited {r.returncode}")
+    out = [json.loads(ln) for ln in r.stdout.splitlines() if ln.startswith("{")]
+    _check(len(out) == len(docs), f"{what}: {len(out)} records came out for {len(docs)} going in")
+    return out
+
+
+def _fire_doc(event: str, munition: str) -> dict:
+    return {"pdu_type": "fire", "event_urn": event, "launcher_urn": LAUNCHER, "munition_urn": munition,
+            "munition_type": dict(MUNITION_TYPE), "quantity": 1,
+            "ingest_timestamp": "2026-01-01T00:00:00Z",
+            "provenance": {"edge_id": "E1", "region_id": "R1"}}
+
+
+def _run_effector(tmp, docs: list[dict], what: str) -> list[dict]:
+    """dis-effector.yaml with declared-label.yaml and label-stamp.yaml, on the binary; the real
+    Postgres answers the declaration lookup. The one change to a file is the path of the
+    releasability file, which dis-effector.yaml reads at /ontology and CI does not have."""
+    h = _load_helpers()
+    policy = h._policy_file(tmp, h._chain_policy())
+    rel = tmp / "releasability.yaml"
+    rel.write_text(yaml.safe_dump({"default_originator_nation": "BDR", "assets": {}}),
+                   encoding="utf-8", newline="\n")
+    text = EFFECTOR.read_text(encoding="utf-8")
+    _check(text.count("/ontology/releasability.yaml") == 1, f"{what}: dis-effector.yaml's releasability path moved")
+    eff = tmp / "dis-effector.yaml"
+    eff.write_text(text.replace("/ontology/releasability.yaml", _posix(rel)), encoding="utf-8", newline="\n")
+    env = {**_pg_env(), "OPENDDIL_LABEL_POLICY_FILE": _posix(policy), "OPENDDIL_LABEL_POLICY_SET": None}
+    out = _run_pipeline(tmp, [DECLARED_LABEL, LABEL_STAMP, eff], [
+        {"resource": "dis_effector"},
+        {"mapping": 'root = this\nroot.is_dlq = meta("is_dlq")\nroot.is_effector = meta("is_effector")\n'}],
+        docs, what, env=env)
+    for rec in out:
+        _check(rec.get("is_effector") == "true" and rec.get("is_dlq") is None,
+               f"{what}: a record was not routed as an effector event")
+    return out
+
+
+def _run_with_pool(what: str, work):
+    """The projector's own PostgresPool, one coroutine `work(pool)`; its result is returned."""
+    _projector_path()
+    from persistence import PostgresPool  # noqa: PLC0415
+
+    async def run():
+        pool = PostgresPool(DSN)
+        await asyncio.wait_for(pool.connect(), timeout=60)
+        try:
+            return await work(pool)
+        except Exception as exc:  # noqa: BLE001
+            pytest.fail(_db_error(f"{what}: the projector's handler failed", exc), pytrace=False)
+        finally:
+            await pool.close()
+
+    return asyncio.run(run())
+
+
+def _store_fire(rec: dict, what: str) -> None:
+    _projector_path()
+    from handlers import effector_launch  # noqa: PLC0415
+
+    async def work(pool):
+        await effector_launch.handle(rec["event_urn"], rec, pool)
+
+    _run_with_pool(what, work)
+
+
+def _launch_row(event: str) -> dict:
+    rows = _rows("SELECT label_key, label IS NOT NULL, label FROM effector_launch WHERE event_urn = %s", (event,))
+    _check(len(rows) == 1, f"effector_launch holds {len(rows)} rows for event {event}")
+    return {"label_key": rows[0][0], "has_label": rows[0][1], "label": rows[0][2]}
+
+
+@pytest.fixture(scope="module")
+def declared_asset_row(declared_stamped):
+    """The stage 6 declared asset's stamped telemetry record, stored in telemetry_latest_state: the
+    effector handler admits a Fire only from a stored asset, and the element handler reads the asset's
+    label from this row."""
+    _delete_in(TABLE, "asset_id", [LAUNCHER])
+    try:
+        _project_and_store({LAUNCHER: declared_stamped["h1"]})
+        yield declared_stamped["h1"]
+    finally:
+        _delete_in(TABLE, "asset_id", [LAUNCHER])
+
+
+# ------------------------------------------------------- stage 13: the effector arm stamps, X7
+@pytest.fixture(scope="module")
+def effector_launched(declared_asset_row, tmp_path_factory):
+    tmp = tmp_path_factory.mktemp("stage13")
+    _delete_in("munition_track", "munition_asset_id", [MUN_B])
+    _delete_in("effector_launch", "event_urn", [EVENT_B])
+    try:
+        out = _run_effector(tmp, [_fire_doc(EVENT_B, MUN_B)], "stage 13")
+        _store_fire(out[0], "stage 13")
+        yield {"record": out[0], "launch": _launch_row(EVENT_B)}
+    finally:
+        _delete_in("munition_track", "munition_asset_id", [MUN_B])
+        _delete_in("effector_launch", "event_urn", [EVENT_B])
+
+
+def test_13_a_fire_record_carries_the_launchers_label(effector_launched, declared_asset_row):
+    rec = effector_launched["record"]
+    label = rec["provenance"].get("label")
+    _check(isinstance(label, dict) and bool(label.get("key")) and bool(label.get("body")),
+           "stage 13: the Fire record has no provenance.label with a key and a body")
+    _check(not str(label["key"]).startswith("refused:"), "stage 13: the stamp refused the Fire record")
+    _check(label["key"] == declared_asset_row["provenance"]["label"]["key"],
+           "stage 13: the Fire record's key differs from the key of the same asset's telemetry record")
+    _check(_body_text(rec) == _body_text(declared_asset_row),
+           "stage 13: the Fire record's body differs from the body of the same asset's telemetry record")
+
+
+def test_13_the_launch_row_holds_the_key_and_a_body(effector_launched):
+    row = effector_launched["launch"]
+    want = effector_launched["record"]["provenance"]["label"]["key"]
+    _check(row["label_key"] == want, "stage 13: effector_launch.label_key is not the stamped key")
+    _check(bool(row["has_label"]), "stage 13: effector_launch.label is NULL")
+    _check(row["label"] == json.loads(_body_text(effector_launched["record"])),
+           "stage 13: effector_launch.label is not the stamped body")
+
+
+# ------------------------------------------------ stage 14: the track arm and the track rows, X8 + X6
+def _track_row(urn: str) -> dict:
+    rows = _rows("SELECT label_key, label IS NOT NULL FROM munition_track WHERE munition_asset_id = %s", (urn,))
+    _check(len(rows) == 1, f"munition_track holds {len(rows)} rows for munition {urn}")
+    return {"label_key": rows[0][0], "has_label": rows[0][1]}
+
+
+def _entity_state(urn: str) -> dict:
+    # Carries a nation pair, as a record that came through the main arm might; the arm must drop it.
+    return {"entity_id_urn": urn, "pdu_type": "entity_state",
+            "dis_entity_type": dict(MUNITION_TYPE),
+            "location_ecef": {"x": 1.0, "y": 2.0, "z": 3.0},
+            "linear_velocity_ecef": {"x": 0.0, "y": 0.0, "z": 0.0},
+            "force_id": 1, "marking": "M1", "ingest_timestamp": "2026-01-01T00:00:10Z",
+            "origin_node": {"edge_id": "E1", "region_id": "R1"},
+            "provenance": {"originator_nation": "ATL", "releasable_to": ["BDR"]}}
+
+
+@pytest.fixture(scope="module")
+def tracks(effector_launched, tmp_path_factory):
+    _projector_path()
+    from handlers import munition_track  # noqa: PLC0415
+
+    tmp = tmp_path_factory.mktemp("stage14")
+    ids = [MUN_A, MUN_B]
+    track_out = _run_pipeline(tmp, [MUNITION_TRACK], [
+        {"resource": "dis_munition_track"},
+        {"mapping": 'root = this\nroot.is_munition_track = meta("is_munition_track")\n'}],
+        [_entity_state(m) for m in ids], "stage 14, track arm")
+    by_urn = {r.get("munition_urn"): r for r in track_out}
+    _check(set(by_urn) == set(ids), f"stage 14: the track arm returned {len(by_urn)} munitions for {len(ids)}")
+    # B's launch row is stored by stage 13's fixture; A's is not stored yet.
+    _delete_in("munition_track", "munition_asset_id", ids)
+    _delete_in("effector_launch", "event_urn", [EVENT_A])
+    try:
+        async def work(pool):
+            await munition_track.handle(MUN_A, by_urn[MUN_A], pool)
+            await munition_track.handle(MUN_B, by_urn[MUN_B], pool)
+
+        _run_with_pool("stage 14, tracks", work)
+        a_before, b_row = _track_row(MUN_A), _track_row(MUN_B)
+        fire_a = _run_effector(tmp, [_fire_doc(EVENT_A, MUN_A)], "stage 14, second Fire")[0]
+        _store_fire(fire_a, "stage 14, second Fire")
+        yield {"arm_out": track_out, "a_before": a_before, "b": b_row, "a_after": _track_row(MUN_A),
+               "launch_a": _launch_row(EVENT_A)}
+    finally:
+        _delete_in("munition_track", "munition_asset_id", ids)
+        _delete_in("effector_launch", "event_urn", [EVENT_A])
+
+
+def test_14_the_track_arm_stamps_no_label_and_no_nation(tracks):
+    for rec in tracks["arm_out"]:
+        prov = rec.get("provenance") or {}
+        _check(rec.get("is_munition_track") == "true", "stage 14: a record was not routed as a munition track")
+        _check(set(prov) == {"edge_id", "region_id"},
+               f"stage 14: the track record's provenance has {len(prov)} members, want edge_id and region_id only")
+        _check("label" not in rec and "label_key" not in rec,
+               "stage 14: the track record carries a label member")
+        _check("originator_nation" not in rec and "releasable_to" not in rec,
+               "stage 14: the track record carries a nation pair")
+
+
+def test_14_a_track_without_its_launch_row_is_withheld(tracks):
+    a = tracks["a_before"]
+    _check(a["label_key"] == "refused:launch_absent", "stage 14: track A's label_key is not refused:launch_absent")
+    _check(not a["has_label"], "stage 14: track A has a label body before its launch row exists")
+
+
+def test_14_a_track_with_its_launch_row_takes_its_label(tracks, effector_launched):
+    b = tracks["b"]
+    _check(b["label_key"] == effector_launched["launch"]["label_key"],
+           "stage 14: track B's label_key is not its launch row's")
+    _check(bool(b["has_label"]), "stage 14: track B has no label body")
+
+
+def test_14_the_launch_row_arriving_releases_the_track(tracks):
+    _check(tracks["launch_a"]["label_key"] is not None and bool(tracks["launch_a"]["has_label"]),
+           "stage 14: the second Fire's launch row is not labelled")
+    a = tracks["a_after"]
+    _check(a["label_key"] == tracks["launch_a"]["label_key"],
+           "stage 14: track A's label_key is not its launch row's after the launch row arrived")
+    _check(bool(a["has_label"]), "stage 14: track A has no label body after its launch row arrived")
+
+
+# ----------------------------------------------------- stage 15: element rows take the asset's label, X5
+@pytest.fixture(scope="module")
+def element_rows(declared_asset_row):
+    _projector_path()
+    from edge_assignment import FallbackAssignment, configure as configure_edge  # noqa: PLC0415
+    from handlers import asset_element_telemetry as elements  # noqa: PLC0415
+
+    configure_edge(strategy=lambda ctx: None, fallback=FallbackAssignment("E1", "R1"))
+    elements.configure(json.dumps(ELEMENT_CONFIG))
+    elements.reset_state()
+    decoded = {"asset_id": LAUNCHER, "platform_variant": "v", "profile_name": "p",
+               "observed_at_ns": 1_000_000_000, "operational": {"degraded": False},
+               "elements": [{"element_id": "U", "layer_name": "UNIT", "health": 0.9, "temp_c": 50.0,
+                             "load_pct": 40.0, "tx_active": False, "rx_active": False},
+                            {"element_id": "U/A", "layer_name": "ARRAY", "health": 0.9, "temp_c": 50.0,
+                             "load_pct": 40.0, "tx_active": False, "rx_active": False}]}
+    _delete_in("asset_element_state", "asset_id", [LAUNCHER])
+    _delete_in("asset_element_telemetry", "asset_id", [LAUNCHER])
+    try:
+        async def work(pool):
+            await elements.handle(LAUNCHER, decoded, pool)
+
+        _run_with_pool("stage 15", work)
+        yield {"elements": _rows("SELECT element_path, label_key, label IS NOT NULL FROM asset_element_state "
+                                 "WHERE asset_id = %s ORDER BY element_path", (LAUNCHER,)),
+               "asset": _rows("SELECT label_key, label IS NOT NULL FROM asset_element_telemetry "
+                              "WHERE asset_id = %s", (LAUNCHER,)),
+               "n_in": len(decoded["elements"])}
+    finally:
+        elements.reset_state()
+        elements._config = None
+        _delete_in("asset_element_state", "asset_id", [LAUNCHER])
+        _delete_in("asset_element_telemetry", "asset_id", [LAUNCHER])
+
+
+def test_15_element_rows_take_the_assets_label(element_rows, declared_asset_row):
+    want = declared_asset_row["provenance"]["label"]["key"]
+    rows = element_rows["elements"]
+    _check(len(rows) == element_rows["n_in"], f"stage 15: {len(rows)} element rows for {element_rows['n_in']} elements")
+    for path, key, has_label in rows:
+        _check(key == want, f"stage 15, element {path}: label_key is not the asset's key")
+        _check(bool(has_label), f"stage 15, element {path}: label is NULL")
+    _check(len(element_rows["asset"]) == 1, f"stage 15: {len(element_rows['asset'])} asset element rows")
+    key, has_label = element_rows["asset"][0]
+    _check(key == want and bool(has_label), "stage 15: the asset's element row does not carry the asset's key and a body")
+
+
+# ------------------------------------------------------ stage 16: IntakeStore.upsert, U2
+INTAKE_SCRIPT = r'''
+import asyncio, hashlib, json, sys
+from datetime import datetime, timezone
+d = json.loads(sys.stdin.read())
+sys.path.insert(0, d["egress"])
+import asyncpg
+import intake
+import label_carry
+
+async def main():
+    store = intake.IntakeStore(d["dsn"])
+    out = {}
+    for name, rec in d["steps"]:
+        label_key, label = label_carry.label_columns(rec)
+        body = {"asset_id": d["key"]}
+        await store.upsert(kind=d["kind"], key=d["key"], originator_nation=None, releasable_to=[],
+                           owning_tier="hub", body=body,
+                           body_sha256=hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest(),
+                           decision={"allowed": True, "reason": None, "decision_id": "d-" + name},
+                           decided_at=datetime.now(timezone.utc), label_key=label_key, label=label)
+        conn = await asyncpg.connect(d["dsn"])
+        try:
+            row = await conn.fetchrow("SELECT label_key, label::text AS label FROM intake_records "
+                                      "WHERE kind = $1 AND key = $2", d["kind"], d["key"])
+        finally:
+            await conn.close()
+        out[name] = {"carried_key": label_key, "row_key": row["label_key"],
+                     "row_has_label": row["label"] is not None,
+                     "row_label_matches": row["label"] is not None and json.loads(row["label"]) == label}
+    print("E2E_JSON " + json.dumps(out))
+
+asyncio.run(main())
+'''
+
+
+@pytest.fixture(scope="module")
+def intake_upserts(effector_launched):
+    rec = effector_launched["record"]
+    bare = json.loads(json.dumps(rec))
+    bare["provenance"].pop("label", None)
+    _delete_in("intake_records", "key", [INTAKE_KEY_U2])
+    try:
+        yield _subprocess_json(
+            INTAKE_SCRIPT, {"egress": _posix(EGRESS_DIR), "dsn": DSN, "kind": INTAKE_KIND_U2,
+                            "key": INTAKE_KEY_U2, "steps": [["labelled", rec], ["unlabelled", bare]]},
+            "stage 16", env={"POSTGRES_DSN": DSN, "LOG_LEVEL": "WARNING"})
+    finally:
+        _delete_in("intake_records", "key", [INTAKE_KEY_U2])
+
+
+def test_16_an_intake_row_takes_the_records_label(intake_upserts, effector_launched):
+    got = intake_upserts["labelled"]
+    want = effector_launched["record"]["provenance"]["label"]["key"]
+    _check(got["carried_key"] == want, "stage 16: label_columns did not return the stamped key")
+    _check(got["row_key"] == want, "stage 16: intake_records.label_key is not the stamped key")
+    _check(bool(got["row_has_label"]), "stage 16: intake_records.label is NULL")
+    _check(bool(got["row_label_matches"]), "stage 16: intake_records.label is not the body label_columns returned")
+
+
+def test_16_an_unlabelled_upsert_clears_both_columns(intake_upserts):
+    got = intake_upserts["unlabelled"]
+    _check(got["carried_key"] is None, "stage 16: label_columns returned a key for an unlabelled record")
+    _check(got["row_key"] is None, "stage 16: intake_records.label_key is not NULL after an unlabelled upsert")
+    _check(not got["row_has_label"], "stage 16: intake_records.label is not NULL after an unlabelled upsert")
