@@ -22,7 +22,7 @@ implementation of the release rule, and a second implementation is a second
 thing to keep true.
 
 What keeps that honest is not this docstring. It is
-`tests/hero_scenario_v3/test_44_egress_read_agreement.py`, which runs the
+`tests/hero_scenario_v3/test_51_egress_read_agreement.py`, which runs the
 read path's SQL predicate against Postgres and this module's compiled
 predicate against the same rows, and fails if they ever disagree.
 
@@ -120,6 +120,21 @@ REASON_KIND_NOT_ACCEPTED = "kind_not_accepted"
 #: validator's own error message (truncated), so the remedy is legible
 #: without re-running the validator by hand.
 REASON_SCHEMA_INVALID = "schema_invalid"
+
+#: The gate is for a one-way route and its kind is not eligible to cross one
+#: (ADR-0061 Decision 5). The load check refuses such a route, so this cannot
+#: fire while that holds; it is there so a load check bypassed later fails
+#: closed. Decided straight after `kind_not_accepted`.
+REASON_KIND_NOT_ELIGIBLE = "kind_not_eligible"
+
+#: The gate is for a one-way route and the record has no key at its kind's
+#: declared key pointer (a missing, empty or non-string value), or the gate
+#: was built with no key pointer at all. Past a boundary a record is known
+#: only by its key: the hand-off ledgers and manifests it by that key, so a
+#: keyless record admitted here would cross with nothing durable saying it
+#: left. Refused before it reaches the sink, as a logged decision like every
+#: other refusal. Decided straight after `schema_invalid`.
+REASON_KEY_MISSING = "key_missing"
 
 ADMIT = "admit"
 
@@ -349,6 +364,14 @@ def classify(record: Mapping[str, Any]) -> str:
     return classify_label(extract_label(record))
 
 
+def _has_key(record: Mapping[str, Any], key_pointer: str | None) -> bool:
+    """A non-empty string at `key_pointer`; False when there is no pointer."""
+    if key_pointer is None:
+        return False
+    value = pointer.get(record, key_pointer, default=None)
+    return isinstance(value, str) and bool(value)
+
+
 def extract_label_at(record: Mapping[str, Any], label_pointer: str) -> Label:
     """Read the label from the mapping at `label_pointer`, for a kind that
     declares where its own label lives rather than carrying it at the top
@@ -552,6 +575,9 @@ class EgressGate:
         kind: str | None = None,
         kind_validator: Callable[[Mapping], str | None] | None = None,
         label_pointer: str | None = None,
+        one_way: bool = False,
+        eligible: Callable[[str], bool] | None = None,
+        key_pointer: str | None = None,
     ) -> None:
         self.destination = destination
         self.nations = tuple(sorted(
@@ -575,6 +601,14 @@ class EgressGate:
         # existed: the label comes from `extract_label` at the top level /
         # `provenance`, exactly as always.
         self.label_pointer = label_pointer
+        # One-way route (ADR-0061 Decision 5). `eligible` is consulted at
+        # every decision, not once at start; a one-way gate with none refuses.
+        self.one_way = one_way
+        self.eligible = eligible
+        # Where this kind's declaration says its key lives. Read only by a
+        # one-way gate, which refuses a record without one (and fails closed
+        # when it has no pointer).
+        self.key_pointer = key_pointer
         self._predicate = compile_predicate(self.nations)
         self.counts: dict[str, int] = {}
 
@@ -586,6 +620,9 @@ class EgressGate:
         kind: str | None = None,
         kind_validator: Callable[[Mapping], str | None] | None = None,
         label_pointer: str | None = None,
+        one_way: bool = False,
+        eligible: Callable[[str], bool] | None = None,
+        key_pointer: str | None = None,
     ) -> "EgressGate":
         """Ask the PDP once, then compile. Raises `AuthzUnavailable` — which
         the caller must NOT treat as a refusal of any particular record; it is
@@ -603,6 +640,9 @@ class EgressGate:
             kind=kind,
             kind_validator=kind_validator,
             label_pointer=label_pointer,
+            one_way=one_way,
+            eligible=eligible,
+            key_pointer=key_pointer,
         )
 
     def _tally(self, key: str) -> None:
@@ -663,9 +703,22 @@ class EgressGate:
                 f"destination {self.destination!r} does not accept kind "
                 f"{self.kind!r} (accepts={list(self.accepts)})",
             )
+        elif self.one_way and (
+                self.eligible is None or self.kind is None or not self.eligible(self.kind)):
+            decision = refuse(
+                REASON_KIND_NOT_ELIGIBLE,
+                f"kind {self.kind!r} is not eligible for one-way destination "
+                f"{self.destination!r}",
+            )
         elif (self.kind_validator is not None
                 and (schema_error := self.kind_validator(record)) is not None):
             decision = refuse(REASON_SCHEMA_INVALID, schema_error[:300])
+        elif self.one_way and not _has_key(record, self.key_pointer):
+            decision = refuse(
+                REASON_KEY_MISSING,
+                f"no key at the declared key pointer {self.key_pointer!r}; a one-way "
+                f"destination ledgers and lists records by key",
+            )
         elif (marking := carries_classification(record)) is not None:
             decision = refuse(
                 REASON_CLASSIFICATION,

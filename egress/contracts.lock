@@ -3,4 +3,4 @@
 # reads it and checks out exactly this commit, so a rebuild of an unchanged
 # demo commit generates the same stubs. Moving it is a reviewed edit.
 # Format: `contracts <40 lowercase hex commit>`, one line.
-contracts 3194a6181c301250fa3d5c9dc61f87259b43e682
+contracts 8a6752bceeb299c3f909ec7dcbc0a649c614ab01
