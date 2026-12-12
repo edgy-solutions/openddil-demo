@@ -85,7 +85,7 @@
 #
 # Found by swapping corpora during a demo rehearsal and watching the
 # recorded policy_version correctly NOT change.
-version: users-2026-10-10
+version: users-2026-12-12
 
 users:
   # ---------------------------------------------------------------------------
@@ -164,6 +164,58 @@ users:
     role: regional-operator
     asserted_by: cnogradi
     asserted_on: 2026-09-08
+
+  # ---------------------------------------------------------------------------
+  # A maintainer, and two accounts for an automated check — none of them
+  # carries a credential in this repository
+  # ---------------------------------------------------------------------------
+  # The maintainer is a person-shaped demo account like the operators above:
+  # same nation and role as operator.atlantia, a different subject, so a
+  # maintenance decision can be attributed to someone who is not the operator
+  # who filed the discrepancy.
+  #
+  # The two `autocheck-*` accounts are NOT PEOPLE. A script signs in as them
+  # after each deployment change, files a component discrepancy against a test
+  # asset and follows it through. Their usernames carry no dot and no nation,
+  # and their display names say what they are, so that no screen, log or
+  # decision record can show one of them as an operator. Two accounts and not
+  # one, so that the account that files and the account that chooses are
+  # different subjects, as they would be for people.
+  #
+  # The realm carries these three accounts WITHOUT a credential and without a
+  # home tier. A deployment that uses them supplies both through
+  # releasability.deploymentLayer.realmUsersJson, which replaces the account
+  # by id. The published-password convention of the demo accounts above is not
+  # extended to accounts a script uses unattended.
+  #
+  # Nations and role are as for operator.atlantia: one nation, ATL, so the
+  # check exercises the single-nation filter rather than bypassing it.
+  "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa":
+    username: maintainer.atlantia
+    display_name: Maintainer (Atlantia)
+    nations: [ATL]
+    clearance: ""
+    role: edge-operator
+    asserted_by: cnogradi
+    asserted_on: 2026-12-12
+
+  "77777777-7777-4777-8777-777777777777":
+    username: autocheck-filer
+    display_name: Automated check (files) - not a person
+    nations: [ATL]
+    clearance: ""
+    role: edge-operator
+    asserted_by: cnogradi
+    asserted_on: 2026-12-12
+
+  "88888888-8888-4888-8888-888888888888":
+    username: autocheck-chooser
+    display_name: Automated check (chooses) - not a person
+    nations: [ATL]
+    clearance: ""
+    role: edge-operator
+    asserted_by: cnogradi
+    asserted_on: 2026-12-12
 
   # ---------------------------------------------------------------------------
   # THE DESTINATION — a C2 stand-in, and a SUBJECT rather than a fourth
