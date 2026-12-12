@@ -100,6 +100,9 @@ pipeline:
                       # declared_* metadata for sim_dis_mapping; never fails.
                       - resource: "declared_label"
                       - resource: "sim_dis_mapping"
+                      # Stamps provenance.label from the declared source sim_dis_mapping
+                      # recorded (ADR-0055); no policy file, no label.
+                      - resource: "label_stamp"
                       - mapping: |
                           meta asset_id = this.asset.asset_id
                       - protobuf:
