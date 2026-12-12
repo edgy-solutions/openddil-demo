@@ -62,7 +62,9 @@ def _stream(tmp_path, rel, records, pipeline):
     assert "sql_select" in steps[0]["cached"]["processors"][0], "the file's shape moved"
     steps[0]["cached"]["processors"] = [{"mapping": MOCK}]
     text = yaml.safe_dump(eff)
-    assert text.count("/ontology/releasability.yaml") == 1
+    # One read of the file (the other mention in dis-effector.yaml is a comment); both are swapped.
+    raw = (MAPS / "dis-effector.yaml").read_text(encoding="utf-8")
+    assert raw.count('file(path: "/ontology/releasability.yaml"') == 1, "the file read moved"
     eff = yaml.safe_load(text.replace("/ontology/releasability.yaml", _fwd(rel)))
     lines = [json.dumps(r) for r in records]
     cfg = {"http": {"enabled": False}, "logger": {"level": "none"},
