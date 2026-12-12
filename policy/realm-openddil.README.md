@@ -52,7 +52,7 @@ by anchoring on what followed, and matched neither.
 | `operator.borduria` | `2222...2222` | yes — BDR |
 | `liaison.coalition` | `3333...3333` | yes — ATL + BDR |
 | `observer.unlisted` | `4444...4444` | **no, deliberately** |
-| `maintainer.atlantia` | `6666...6666` | yes — ATL |
+| `maintainer.atlantia` | `aaaa...aaaa` | yes — ATL |
 | `autocheck-filer` | `7777...7777` | yes — ATL; not a person |
 | `autocheck-chooser` | `8888...8888` | yes — ATL; not a person |
 

@@ -190,7 +190,7 @@ users:
   #
   # Nations and role are as for operator.atlantia: one nation, ATL, so the
   # check exercises the single-nation filter rather than bypassing it.
-  "66666666-6666-4666-8666-666666666666":
+  "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa":
     username: maintainer.atlantia
     display_name: Maintainer (Atlantia)
     nations: [ATL]
