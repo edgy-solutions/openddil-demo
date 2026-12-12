@@ -52,6 +52,18 @@ by anchoring on what followed, and matched neither.
 | `operator.borduria` | `2222...2222` | yes — BDR |
 | `liaison.coalition` | `3333...3333` | yes — ATL + BDR |
 | `observer.unlisted` | `4444...4444` | **no, deliberately** |
+| `maintainer.atlantia` | `6666...6666` | yes — ATL |
+| `autocheck-filer` | `7777...7777` | yes — ATL; not a person |
+| `autocheck-chooser` | `8888...8888` | yes — ATL; not a person |
+
+The last three carry **no credential and no `home_tiers`** here, so in
+this file alone they cannot sign in anywhere. A deployment that uses them
+supplies the whole account again, with its credential and home tier,
+through `releasability.deploymentLayer.realmUsersJson`, which replaces a
+bundle account by `id`. The two `autocheck-*` accounts are used by a script
+that runs unattended after each deployment change; a published password is
+the wrong default for an account nobody is watching, and the demo-password
+convention above stops at the accounts people sign in with.
 
 Three accounts carry `attributes.home_tiers` (`["edge-01"]`), which
 says at which tier the user's credential is held (ADR-0045 in

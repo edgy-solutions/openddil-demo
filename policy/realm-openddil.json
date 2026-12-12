@@ -130,6 +130,33 @@
           "temporary": false
         }
       ]
+    },
+    {
+      "id": "66666666-6666-4666-8666-666666666666",
+      "username": "maintainer.atlantia",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Mara",
+      "lastName": "Tessaro",
+      "email": "maintainer.atlantia@example.invalid"
+    },
+    {
+      "id": "77777777-7777-4777-8777-777777777777",
+      "username": "autocheck-filer",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Automated check",
+      "lastName": "files (not a person)",
+      "email": "autocheck-filer@example.invalid"
+    },
+    {
+      "id": "88888888-8888-4888-8888-888888888888",
+      "username": "autocheck-chooser",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Automated check",
+      "lastName": "chooses (not a person)",
+      "email": "autocheck-chooser@example.invalid"
     }
   ]
 }
