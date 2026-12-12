@@ -27,7 +27,10 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable, Iterable, Mapping
 
+from openddil_labels import lk1
+
 import delivery
+import eligibility
 from gate import Decision, EgressGate, REASON_UNDECODABLE, new_decision_id
 
 log = logging.getLogger("egress.routes")
@@ -60,6 +63,16 @@ class Route:
     sink_topic: str
     kind: str | None = None
     group: str | None = None
+    # One-way routes (ADR-0061 Decision 5; spec piece 1). Read only when
+    # `one_way` is true. `declared_label_key` is the lk1 key compiled from
+    # `declared_label` at load.
+    one_way: bool = False
+    handoff_topic: str | None = None
+    manifest_every_records: int | None = None
+    manifest_every_s: int | None = None
+    declared_label: Mapping | None = None
+    declared_label_key: str | None = None
+    declared_by: str | None = None
 
 
 def _entry_label(entry: object, index: int) -> str:
@@ -68,14 +81,102 @@ def _entry_label(entry: object, index: int) -> str:
     return f"entry #{index}"
 
 
-def load_routes(path: str | os.PathLike | None, known_kinds: Iterable[str] = ()) -> list[Route]:
+def _is_int(v: object) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def _one_way_fields(
+    label: str, entry: Mapping, kind: object, kind_schemas: Mapping[str, Mapping] | None,
+) -> dict:
+    """Checks 1b, 1d and 1f for one one-way entry. Returns the Route fields."""
+    problems: list[str] = []
+    if not isinstance(kind, str) or not kind:
+        problems.append("kind")
+    handoff = entry.get("handoff_topic")
+    if not isinstance(handoff, str) or not handoff:
+        problems.append("handoff_topic")
+    manifest = entry.get("manifest")
+    every_records = every_s = None
+    if isinstance(manifest, Mapping):
+        every_records, every_s = manifest.get("every_records"), manifest.get("every_s")
+    if not (_is_int(every_records) and 1 <= every_records <= 1000
+            and _is_int(every_s) and 1 <= every_s <= 3600):
+        problems.append("manifest")
+    declared_label = entry.get("declared_label")
+    if not isinstance(declared_label, Mapping):
+        problems.append("declared_label")
+    declared_by = entry.get("declared_by")
+    if not isinstance(declared_by, str) or not declared_by.strip():
+        problems.append("declared_by")
+    if problems:
+        raise RouteError(f"{label}: one_way route has missing or malformed field(s) {problems}")
+
+    if kind_schemas is None:
+        raise RouteError(
+            f"{label}: a one-way route cannot be loaded without the kind schemas")
+    eligible, reasons = eligibility.kind_eligibility(kind_schemas.get(kind))
+    if not eligible:
+        raise RouteError(f"{label}: kind {kind!r} is not eligible for a one-way route: {reasons}")
+
+    label_key = None
+    try:
+        body = declared_label
+        nation = body["dims"]["nation"]
+        compiled = lk1.compile_lk1(body["policy"], nation["author"], nation["release"])
+        if compiled is not None and lk1.verify(compiled[0], dict(body)):
+            label_key = compiled[0]
+    except Exception:  # noqa: BLE001 -- any shape that does not compile is refused below
+        label_key = None
+    if label_key is None:
+        raise RouteError(f"{label}: declared_label does not compile as an lk1 label body")
+
+    return dict(
+        one_way=True, handoff_topic=handoff,
+        manifest_every_records=every_records, manifest_every_s=every_s,
+        declared_label=declared_label, declared_label_key=label_key,
+        declared_by=declared_by,
+    )
+
+
+def _check_cross_route(routes: list[Route], labels: list[str]) -> None:
+    """Checks 1c and 1e, once every entry has loaded."""
+    # 1c: a one-way route's handoff_topic is its own, and no one else's.
+    for i, route in enumerate(routes):
+        if not route.one_way:
+            continue
+        for j, other in enumerate(routes):
+            clash = route.handoff_topic == other.sink_topic or (
+                j != i and route.handoff_topic == other.handoff_topic)
+            if clash:
+                where = "its own" if j == i else f"{labels[j]}'s"
+                raise RouteError(
+                    f"{labels[i]}: handoff_topic {route.handoff_topic!r} is reused "
+                    f"({where} sink_topic or handoff_topic, {labels[j]})")
+    # 1e: one destination is one-way on every route or on none.
+    by_destination: dict[str, list[int]] = {}
+    for i, route in enumerate(routes):
+        by_destination.setdefault(route.destination, []).append(i)
+    for destination, idx in by_destination.items():
+        if len({routes[i].one_way for i in idx}) > 1:
+            names = ", ".join(labels[i] for i in idx)
+            raise RouteError(
+                f"destination {destination!r} is one-way on some routes and not on "
+                f"others; refused: {names}")
+
+
+def load_routes(
+    path: str | os.PathLike | None,
+    known_kinds: Iterable[str] = (),
+    kind_schemas: Mapping[str, Mapping] | None = None,
+) -> list[Route]:
     """Load the route table.
 
     `path` is `OPENDDIL_EGRESS_ROUTES_PATH`'s value (or `None`/empty when
     unset, in which case the single env-derived route is returned — see the
     module docstring). `known_kinds` is the set of kind names `kinds.py` has
     actually loaded; a route naming any other kind fails to load, naming the
-    entry.
+    entry. `kind_schemas` maps kind -> raw schema; a one-way route needs it for
+    its eligibility check (1d).
     """
     if not path:
         return [Route(
@@ -89,6 +190,7 @@ def load_routes(path: str | os.PathLike | None, known_kinds: Iterable[str] = ())
         raise RouteError(f"{path}: routes file must be a JSON list of route entries")
 
     routes: list[Route] = []
+    labels: list[str] = []
     seen_names: set[object] = set()
     for index, entry in enumerate(raw):
         label = _entry_label(entry, index)
@@ -111,6 +213,11 @@ def load_routes(path: str | os.PathLike | None, known_kinds: Iterable[str] = ())
         if missing:
             raise RouteError(f"{label}: missing required field(s) {missing}")
 
+        one_way = entry.get("one_way", False)
+        if not isinstance(one_way, bool):
+            raise RouteError(f"{label}: one_way must be true or false")
+        extra = _one_way_fields(label, entry, kind, kind_schemas) if one_way else {}
+
         routes.append(Route(
             name=name,
             source_topic=entry["source_topic"],
@@ -118,7 +225,10 @@ def load_routes(path: str | os.PathLike | None, known_kinds: Iterable[str] = ())
             sink_topic=entry["sink_topic"],
             kind=kind,
             group=None,
+            **extra,
         ))
+        labels.append(label)
+    _check_cross_route(routes, labels)
     return routes
 
 

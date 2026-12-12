@@ -2,9 +2,10 @@
 # Checked against the code by tests/test_produces_manifest.py and against the chart by
 # openddil-helm scripts/check-produces-declarations.py.
 #
-# The egress image runs in three roles, one key each (the chart picks the role by command). Their topics come
+# The egress image runs in several roles, one key each (the chart picks the role by command). Their topics come
 # from the config lists the chart passes (@config:<KEY>.<field>, KEY = the env var holding the file path), except
-# the gate's single-route fallback, which reads OPENDDIL_EGRESS_SINK_TOPIC.
+# the gate's single-route fallback, which reads OPENDDIL_EGRESS_SINK_TOPIC. The hand-off writes each one-way
+# route's handoff_topic, a field only one-way routes carry.
 # The Connect keys name the pipeline file the chart mounts; the test parses that file's outputs.
 workloads:
   egress-gate-c2:
@@ -20,6 +21,10 @@ workloads:
     image: openddil/egress
     topics:
       - "@config:OPENDDIL_EGRESS_INTAKE_CONFIG.onward_topic"
+  egress-handoff:
+    image: openddil/egress
+    topics:
+      - "@config:OPENDDIL_EGRESS_ROUTES_PATH.handoff_topic"
   egress-pane-api:
     image: openddil/egress
     topics: []

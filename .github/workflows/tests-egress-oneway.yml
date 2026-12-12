@@ -1,0 +1,104 @@
+name: Tests (egress one-way)
+
+# The egress unit tests that cover one-way routes (ADR-0061 section 5): route loading and kind eligibility, the
+# gate's refusal, the forwarder never marking a record delivered to a boundary that cannot answer, RFC 8785
+# canonical JSON, the hand-off and its handed_off ledger row, and manifest batches with their chain.
+# The pytest job runs on fakes only; the broker job runs test_handoff_kafka.py and test_handoff_broker.py against
+# a real Postgres and a real broker started in docker, and fails (never skips) when one is unavailable.
+on:
+  push:
+    branches: [ "master" ]
+    paths:
+      - "egress/**"
+      - ".github/workflows/tests-egress-oneway.yml"
+  pull_request:
+    branches: [ "master" ]
+    paths:
+      - "egress/**"
+      - ".github/workflows/tests-egress-oneway.yml"
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      # The image's own pinned dependencies, then pytest on its own (the lock carries hashes, so pytest cannot
+      # join that install).
+      - name: Install
+        run: |
+          python -m pip install --no-deps --require-hashes -r egress/requirements.lock
+          python -m pip install pytest
+      # routes.py and eligibility.py import openddil_labels and openddil_kinds, which the image copies from
+      # openddil-contracts at the commit egress/contracts.lock names. The tests load them from the same commit.
+      - name: Read the pinned openddil-contracts commit
+        id: contracts_lock
+        run: |
+          lock=egress/contracts.lock
+          lines=$(grep -v -e '^[[:space:]]*#' -e '^[[:space:]]*$' "$lock" || true)
+          if [ "$(printf '%s\n' "$lines" | grep -c .)" -ne 1 ] \
+             || ! printf '%s\n' "$lines" | grep -Eq '^contracts [0-9a-f]{40}$'; then
+            echo "::error::$lock must hold exactly one line of the form 'contracts <40 lowercase hex commit>'"
+            exit 1
+          fi
+          echo "commit=${lines#contracts }" >> "$GITHUB_OUTPUT"
+      - name: Checkout openddil-contracts
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/openddil-contracts
+          path: openddil-contracts
+          ref: ${{ steps.contracts_lock.outputs.commit }}
+      - name: one-way egress tests
+        working-directory: egress
+        env:
+          PYTHONPATH: ${{ github.workspace }}/openddil-contracts/lib/python
+        run: >-
+          python -m pytest -q test_routes.py test_eligibility.py test_gate.py test_forwarder.py
+          test_boundary_standin.py test_canonical.py test_handoff.py test_manifest.py
+
+  broker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install
+        run: |
+          python -m pip install --no-deps --require-hashes -r egress/requirements.lock
+          python -m pip install pytest
+      - name: Read the pinned openddil-contracts commit
+        id: contracts_lock
+        run: |
+          lock=egress/contracts.lock
+          lines=$(grep -v -e '^[[:space:]]*#' -e '^[[:space:]]*$' "$lock" || true)
+          if [ "$(printf '%s\n' "$lines" | grep -c .)" -ne 1 ] \
+             || ! printf '%s\n' "$lines" | grep -Eq '^contracts [0-9a-f]{40}$'; then
+            echo "::error::$lock must hold exactly one line of the form 'contracts <40 lowercase hex commit>'"
+            exit 1
+          fi
+          echo "commit=${lines#contracts }" >> "$GITHUB_OUTPUT"
+      - name: Checkout openddil-contracts
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/openddil-contracts
+          path: openddil-contracts
+          ref: ${{ steps.contracts_lock.outputs.commit }}
+      # Stack draft #15's head, which carries the hand-off migrations; move to the merge commit on master
+      # when #15 merges.
+      - name: Checkout openddil-stack
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/openddil-stack
+          path: openddil-stack
+          ref: d988f0d0070d6c59a658ea677bd02f98b6376aa9
+      - name: hand-off against a real broker and Postgres
+        working-directory: egress
+        env:
+          PYTHONPATH: ${{ github.workspace }}/openddil-contracts/lib/python
+          OPENDDIL_STACK_MIGRATIONS: ${{ github.workspace }}/openddil-stack/schema/migrations
+          OPENDDIL_REQUIRE_INTEGRATION: "1"
+        run: python -m pytest -q -rs test_handoff_kafka.py test_handoff_broker.py

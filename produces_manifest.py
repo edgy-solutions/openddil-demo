@@ -53,7 +53,9 @@ def expand(template: str, env: dict) -> str:
 # ---- added in openddil-demo (the rest is copied byte for byte from openddil-cm-service) ----
 def expand_all(template: str, env: dict, config: dict | None = None) -> list[str]:
     """Every name a template stands for. '@config:<KEY>.<field>' takes <field> from each entry of the config
-    list the chart passes in env var / file <KEY> (config[KEY]); any other template is one name via expand()."""
+    list the chart passes in env var / file <KEY> (config[KEY]); any other template is one name via expand().
+    A field may be optional per entry (a route's handoff_topic is set only on one-way routes): an entry without
+    it gives no name, and a list in which no entry has it is an error."""
     if not template.startswith("@config:"):
         return [expand(template, env)]
     key, dot, field = template[len("@config:"):].partition(".")
@@ -61,4 +63,7 @@ def expand_all(template: str, env: dict, config: dict | None = None) -> list[str
         raise ValueError(f"bad config template {template!r}: want @config:<KEY>.<field>")
     if key not in (config or {}):
         raise KeyError(f"no fixture config for {key!r} in {template!r}")
-    return [str(entry[field]) for entry in config[key]]
+    names = [str(entry[field]) for entry in config[key] if entry.get(field)]
+    if not names:
+        raise KeyError(f"no entry of fixture config {key!r} has {field!r} in {template!r}")
+    return names

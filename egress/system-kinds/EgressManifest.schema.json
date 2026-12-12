@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "EgressManifest",
+  "description": "A one-way route's manifest: the records handed off in one batch, chained to the previous manifest by digest (spec piece 3). First_seq and last_seq are present exactly when count is above 0, and heartbeat is true exactly when count is 0; that rule is enforced in code (manifest.check_shape), not here.",
+  "type": "object",
+  "additionalProperties": false,
+  "x-closure": "enforce",
+  "x-cross-domain": "eligible",
+  "x-openddil": {
+    "key": "/key",
+    "label": "/label"
+  },
+  "required": [
+    "manifest_version", "key", "route", "destination", "seq", "prev_sha256",
+    "emitted_at", "heartbeat", "count", "entries", "label"
+  ],
+  "properties": {
+    "manifest_version": {"type": "string", "const": "1", "pattern": "^1$"},
+    "key": {"type": "string", "maxLength": 300, "pattern": "^[ -~]{1,300}$"},
+    "route": {"type": "string", "maxLength": 128, "pattern": "^[A-Za-z0-9._-]+$"},
+    "destination": {"type": "string", "maxLength": 256, "pattern": "^[ -~]{1,256}$"},
+    "seq": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+    "prev_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "emitted_at": {"type": "string", "maxLength": 40, "format": "date-time"},
+    "heartbeat": {"type": "boolean"},
+    "count": {"type": "integer", "minimum": 0, "maximum": 1000},
+    "first_seq": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+    "last_seq": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+    "entries": {
+      "type": "array",
+      "maxItems": 1000,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["seq", "kind", "kind_sha256", "key", "label_key", "sha256"],
+        "properties": {
+          "seq": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+          "kind": {"type": "string", "maxLength": 128, "pattern": "^[ -~]{1,128}$"},
+          "kind_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+          "key": {"type": "string", "maxLength": 512, "pattern": "^[ -~]{1,512}$"},
+          "label_key": {"type": "string", "maxLength": 256, "pattern": "^lk[0-9]+:[0-9a-f]{64}$"},
+          "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+        }
+      }
+    },
+    "label": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["originator_nation", "releasable_to"],
+      "properties": {
+        "originator_nation": {"type": "string", "pattern": "^[A-Z]{3}$"},
+        "releasable_to": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {"type": "string", "pattern": "^[A-Z]{3}$"}
+        }
+      }
+    }
+  }
+}
