@@ -1083,7 +1083,9 @@ def _run_effector(tmp, docs: list[dict], what: str) -> list[dict]:
     rel.write_text(yaml.safe_dump({"default_originator_nation": "BDR", "assets": {}}),
                    encoding="utf-8", newline="\n")
     text = EFFECTOR.read_text(encoding="utf-8")
-    _check(text.count("/ontology/releasability.yaml") == 1, f"{what}: dis-effector.yaml's releasability path moved")
+    # One read of the file; the path's other mention in dis-effector.yaml is a comment.
+    _check(text.count('file(path: "/ontology/releasability.yaml"') == 1,
+           f"{what}: dis-effector.yaml's releasability read moved")
     eff = tmp / "dis-effector.yaml"
     eff.write_text(text.replace("/ontology/releasability.yaml", _posix(rel)), encoding="utf-8", newline="\n")
     env = {**_pg_env(), "OPENDDIL_LABEL_POLICY_FILE": _posix(policy), "OPENDDIL_LABEL_POLICY_SET": None}
