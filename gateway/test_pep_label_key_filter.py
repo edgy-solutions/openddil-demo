@@ -684,3 +684,98 @@ def test_refresh_and_max_stale_are_independent(on, clock):
     assert on.row_filter({"nation": ["ATL"]}).startswith("label_key IN (")
     clock.now += 0.1                                  # age 10.0, at max
     assert on.row_filter({"nation": ["ATL"]}) == "false"
+
+
+# ---- labelled tables with no key column keep the nation rule ----------------
+KEYLESS = ("region_fleet_summary", "region_top_factors", "region_wear_trends",
+           "asset_registry")
+NATION_WHERE = ("(originator_nation IS NOT NULL AND originator_nation IN ('ATL', 'BDR')) "
+                "OR (releasable_to IS NOT NULL AND releasable_to && ARRAY['ATL', 'BDR']::text[])")
+
+
+def _shape_read(caplog, table, subject="s-atl_bdr", client_where=None):
+    """One shape read through the route: (status, the where sent upstream, the
+    allow decision line)."""
+    q = {"table": table, "offset": "-1"}
+    if client_where:
+        q["where"] = client_where
+    state["electric_seen"].clear()
+    caplog.clear()
+    with caplog.at_level("INFO", logger="pep.decision"):
+        status = _call(f"{state['base']}/v1/shape?{urllib.parse.urlencode(q)}", subject)
+    lines = [json.loads(r.getMessage().split("DECISION ", 1)[1])
+             for r in caplog.records if "DECISION " in r.getMessage()]
+    lines = [d for d in lines if d.get("resource") == table and d.get("outcome") == "allow"]
+    sent = state["electric_seen"][-1]["where"][0] if state["electric_seen"] else None
+    return status, sent, (lines[-1] if lines else None)
+
+
+def test_the_keyless_list_is_the_four_tables(rig):
+    pep, _ = rig
+    assert pep.NATION_RULE_TABLES == frozenset(KEYLESS)
+
+
+def test_nation_where_is_what_policy_predicate_builds(rig):
+    pep, _ = rig
+    assert pep.policy_predicate(["ATL", "BDR"]) == NATION_WHERE
+
+
+@pytest.mark.parametrize("table", KEYLESS)
+def test_keyless_table_switch_off_is_the_nation_rule(pep_url, caplog, table):
+    status, sent, d = _shape_read(caplog, table)
+    assert status == 200
+    assert sent == NATION_WHERE
+    assert d["filter"] == "predicate" and "admitted_keys" not in d
+    assert d["predicate"] == NATION_WHERE
+
+
+@pytest.mark.parametrize("table", KEYLESS)
+def test_keyless_table_switch_on_keeps_the_nation_rule(on, caplog, table):
+    status, sent, d = _shape_read(caplog, table)
+    assert status == 200
+    assert sent == NATION_WHERE
+    assert "label_key" not in sent
+    assert d["filter"] == "predicate" and "admitted_keys" not in d
+    assert d["predicate"] == NATION_WHERE
+
+
+@pytest.mark.parametrize("table", KEYLESS)
+def test_keyless_table_switch_on_composes_the_client_where(on, caplog, table):
+    status, sent, d = _shape_read(caplog, table, client_where="region_id = 'reg-1'")
+    assert status == 200
+    assert NATION_WHERE in sent and "region_id = 'reg-1'" in sent
+    assert "label_key" not in sent
+    assert d["predicate"] == sent
+
+
+@pytest.mark.parametrize("table", KEYLESS)
+def test_keyless_table_switch_on_ignores_the_registry(on, caplog, table):
+    """No registry row, so no key is admitted and a keyed table reads nothing;
+    these four are not decided by keys."""
+    state["registry"] = []
+    on._label_registry_cache = None
+    status, sent, _d = _shape_read(caplog, table)
+    assert status == 200 and sent == NATION_WHERE
+    status, sent, _d = _shape_read(caplog, "telemetry_latest_state")
+    assert status == 200 and sent == "false"
+
+
+def test_a_keyed_table_switch_on_still_filters_by_key(on, caplog):
+    status, sent, d = _shape_read(caplog, "telemetry_latest_state")
+    assert status == 200
+    assert sent.startswith("label_key IN ('lk1:")
+    assert d["filter"] == "key" and d["admitted_keys"] > 0
+    assert "label_key IN (<admitted keys>)" in d["predicate"]
+
+
+def test_keyless_table_switch_on_still_refuses_a_viewer_with_no_nation(on, caplog):
+    status, sent, _d = _shape_read(caplog, "region_fleet_summary", subject="s-empty")
+    assert status == 403 and sent is None
+
+
+def test_row_filter_by_table(on):
+    v = {"nation": ["ATL", "BDR"]}
+    for table in KEYLESS:
+        assert on.row_filter(v, table) == NATION_WHERE
+    assert on.row_filter(v, "telemetry_latest_state").startswith("label_key IN (")
+    assert on.row_filter(v).startswith("label_key IN (")

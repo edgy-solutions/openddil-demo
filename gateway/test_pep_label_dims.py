@@ -440,13 +440,15 @@ def test_the_policy_fixture_is_the_recorded_conversion():
 # ---- 10. call sites -----------------------------------------------------------
 SIX = ("row_filter", "_admitted_keys", "admitted_key_count", "_key_fields",
        "read_visible_row", "read_cm_visibility_row")
-CALL_SITES = 24
+# and the shape route's own wrapper of _key_fields
+WATCHED = SIX + ("_shape_filter_fields",)
+CALL_SITES = 25
 
 
 def _call_sites():
     src = (HERE / "pep.py").read_text(encoding="utf-8")
     found = []
-    for m in re.finditer(r"(?<![\w.])(" + "|".join(SIX) + r")\(", src):
+    for m in re.finditer(r"(?<![\w.])(" + "|".join(WATCHED) + r")\(", src):
         line_start = src.rfind("\n", 0, m.start()) + 1
         if src[line_start:m.start()].strip() == "def":
             continue
@@ -462,7 +464,12 @@ def test_every_call_site_passes_a_viewer_never_a_nation_list():
     sites = _call_sites()
     assert len(sites) == CALL_SITES
     for fn, args in sites:
-        last = args.split(",")[-1].strip()
+        parts = [a.strip() for a in args.split(",")]
+        # row_filter may also be told which table it filters; the viewer is
+        # then the argument before it.
+        if fn == "row_filter" and parts[-1] == "table":
+            parts = parts[:-1]
+        last = parts[-1]
         assert last in ("viewer", "_viewer(decision)"), (fn, args)
         assert not re.search(r"\b(nations|allowed|allowed_nations)\b", args.replace(
             '"allowed_nations"', "")), (fn, args)
@@ -476,6 +483,13 @@ def test_the_six_refuse_a_nation_list(env, fn, bad):
             "read_cm_visibility_row": ("a", bad)}[fn]
     with pytest.raises(TypeError):
         getattr(env, fn)(*args)
+
+
+@pytest.mark.parametrize("table", ["telemetry_latest_state", "region_fleet_summary"])
+@pytest.mark.parametrize("bad", [["ATL"], ("ATL",)])
+def test_the_shape_wrapper_refuses_a_nation_list(env, table, bad):
+    with pytest.raises(TypeError):
+        env._shape_filter_fields(table, bad)
 
 
 def test_switch_off_row_filter_is_the_nation_predicate(env, monkeypatch):
