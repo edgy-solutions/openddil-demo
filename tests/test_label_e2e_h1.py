@@ -1447,8 +1447,10 @@ def inventory_rows(declared_asset_row):
     one for an asset this tier has no record of. Both envelopes carry a nation pair of their own,
     which the switch tells the handler to ignore."""
     _projector_path()
+    from edge_assignment import FallbackAssignment, configure as configure_edge  # noqa: PLC0415
     from handlers import asset_element_inventory as inventory  # noqa: PLC0415
 
+    configure_edge(strategy=lambda ctx: None, fallback=FallbackAssignment("E1", "R1"))
     assets = [LAUNCHER, NO_RECORD_ASSET]
     _delete_in("inventory_items", "asset_id", assets)
     _delete_in(TABLE, "asset_id", [NO_RECORD_ASSET])
