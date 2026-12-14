@@ -72,6 +72,11 @@ which is what CI sets):
   OPENDDIL_E2E_CONTRACTS_PY   the contracts gen/python directory
   OPENDDIL_E2E_CM_SRC         openddil-cm-service's src directory
   OPENDDIL_E2E_TA_SRC         openddil-tactical-agents' edge directory
+
+The projector runs with its four label switches on (PROJECTOR_LABEL_APPEND, PROJECTOR_LABEL_STICKY,
+PROJECTOR_DECLARATION_DIMS, PROJECTOR_INVENTORY_LABEL_FROM_RECORD); the module sets them itself.
+Stage 17 exercises the inventory switch. No stage runs a telemetry window or the declaration
+handler, so the sticky and declaration-dims switches are on but have no stage of their own.
 """
 from __future__ import annotations
 
@@ -95,6 +100,14 @@ if _MISSING:
     if os.environ.get("OPENDDIL_E2E_REQUIRED") == "1":
         pytest.fail("OPENDDIL_E2E_REQUIRED=1 but " + _why, pytrace=False)
     pytest.skip(_why, allow_module_level=True)
+
+# The projector's four label switches, on, as a labelled deployment runs it. Each is read once, when
+# its projector module is imported, so they are set here, before any stage imports the projector.
+# Stage 17 checks the loaded modules have them on.
+PROJECTOR_SWITCHES = ("PROJECTOR_LABEL_APPEND", "PROJECTOR_LABEL_STICKY",
+                      "PROJECTOR_DECLARATION_DIMS", "PROJECTOR_INVENTORY_LABEL_FROM_RECORD")
+for _switch in PROJECTOR_SWITCHES:
+    os.environ[_switch] = "1"
 
 import psycopg2  # noqa: E402
 
@@ -1406,3 +1419,83 @@ def test_16_an_unlabelled_upsert_clears_both_columns(intake_upserts):
     _check(got["carried_key"] is None, "stage 16: label_columns returned a key for an unlabelled record")
     _check(got["row_key"] is None, "stage 16: intake_records.label_key is not NULL after an unlabelled upsert")
     _check(not got["row_has_label"], "stage 16: intake_records.label is not NULL after an unlabelled upsert")
+
+
+# ------------------------------------------- stage 17: the projector's switches, and the inventory row
+NO_RECORD_ASSET = "e2e-inventory-no-record"
+INVENTORY_LAYER = "UNIT"
+
+
+def test_17_the_projector_runs_with_its_four_label_switches_on():
+    _projector_path()
+    from handlers import asset_declaration, asset_element_inventory  # noqa: PLC0415
+    from persistence import postgres  # noqa: PLC0415
+
+    loaded = {"PROJECTOR_LABEL_APPEND": postgres.PROJECTOR_LABEL_APPEND,
+              "PROJECTOR_LABEL_STICKY": postgres.PROJECTOR_LABEL_STICKY,
+              "PROJECTOR_DECLARATION_DIMS": asset_declaration.DECLARATION_DIMS,
+              "PROJECTOR_INVENTORY_LABEL_FROM_RECORD":
+                  asset_element_inventory.PROJECTOR_INVENTORY_LABEL_FROM_RECORD}
+    _check(set(loaded) == set(PROJECTOR_SWITCHES), "stage 17: the switch list and the check disagree")
+    off = sorted(name for name, on in loaded.items() if on is not True)
+    _check(not off, "stage 17: the projector loaded with these switches off: " + ", ".join(off))
+
+
+@pytest.fixture(scope="module")
+def inventory_rows(declared_asset_row):
+    """An inventory envelope for the stage 6 declared asset, whose record is stored and labelled, and
+    one for an asset this tier has no record of. Both envelopes carry a nation pair of their own,
+    which the switch tells the handler to ignore."""
+    _projector_path()
+    from handlers import asset_element_inventory as inventory  # noqa: PLC0415
+
+    assets = [LAUNCHER, NO_RECORD_ASSET]
+    _delete_in("inventory_items", "asset_id", assets)
+    _delete_in(TABLE, "asset_id", [NO_RECORD_ASSET])
+    try:
+        async def work(pool):
+            out = {}
+            for asset in assets:
+                write = inventory.handle(asset, {"asset_id": asset, "layer_name": INVENTORY_LAYER,
+                                                 "available_count": 3, "allocated_count": 1,
+                                                 "originator_nation": "ZZZ", "releasable_to": ["ZZZ"]})
+                _check(write is not None, f"stage 17, asset {asset}: the inventory handler wrote nothing")
+                out[asset] = await pool.execute(write)
+            return out
+
+        outcomes = _run_with_pool("stage 17", work)
+        yield {"outcomes": outcomes,
+               "rows": {asset: _rows("SELECT originator_nation, releasable_to, label_key, label IS NOT NULL, "
+                                     "available_count FROM inventory_items WHERE asset_id = %s", (asset,))
+                        for asset in assets},
+               "record": _rows(f"SELECT originator_nation, releasable_to, label_key FROM {TABLE} "
+                               "WHERE asset_id = %s", (LAUNCHER,))}
+    finally:
+        _delete_in("inventory_items", "asset_id", assets)
+
+
+def test_17_an_inventory_row_takes_the_label_of_the_assets_record(inventory_rows, declared_asset_row):
+    _check(inventory_rows["outcomes"][LAUNCHER] == "inserted",
+           f"stage 17: the labelled asset's write was {inventory_rows['outcomes'][LAUNCHER]!r}, want 'inserted'")
+    rows = inventory_rows["rows"][LAUNCHER]
+    _check(len(rows) == 1, f"stage 17: inventory_items holds {len(rows)} rows for the labelled asset")
+    nation, releasable, key, has_label, available = rows[0]
+    _check(len(inventory_rows["record"]) == 1, "stage 17: the asset's record is not stored")
+    rec_nation, rec_releasable, rec_key = inventory_rows["record"][0]
+    _check(key is not None and key == declared_asset_row["provenance"]["label"]["key"],
+           "stage 17: the inventory row's label_key is not the asset's key")
+    _check(key == rec_key, "stage 17: the inventory row's label_key is not the stored record's")
+    _check(bool(has_label), "stage 17: the inventory row has no label body")
+    _check(nation == rec_nation and list(releasable or []) == list(rec_releasable or []),
+           "stage 17: the inventory row's nation pair is not the stored record's")
+    _check(nation != "ZZZ" and "ZZZ" not in (releasable or []),
+           "stage 17: the inventory row took the envelope's own nation pair")
+    _check(available == 3, "stage 17: the inventory row does not hold the envelope's count")
+
+
+def test_17_an_inventory_row_with_no_record_is_held_back(inventory_rows):
+    _check(inventory_rows["outcomes"][NO_RECORD_ASSET] == "no_label_record",
+           f"stage 17: the write for an asset with no record was {inventory_rows['outcomes'][NO_RECORD_ASSET]!r}, "
+           "want 'no_label_record'")
+    _check(inventory_rows["rows"][NO_RECORD_ASSET] == [],
+           "stage 17: inventory_items holds a row for an asset this tier has no record of")
