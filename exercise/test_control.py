@@ -2020,6 +2020,32 @@ def test_l1_direct_toxiproxy_url_is_refused(tmp_path):
     assert "'d'" in msg and "step 0" in msg
 
 
+TPX = "http://openddil-toxiproxy:8475"
+
+
+@pytest.mark.parametrize("url,frag", [
+    (TPX + "/reset", "are not available to sequences"),
+    (TPX + "/populate", "are not available to sequences"),
+    (TPX + "/proxies", "are not available to sequences"),
+    (TPX + "/%70roxies/uplink-edge-01", "written plainly"),
+    (TPX + "//proxies/x", "written plainly"),
+    (PEP + "/proxies/../picture", "are not available to sequences"),
+    (PEP + "/reset", "are not available to sequences"),
+])
+def test_l1_toxiproxy_write_endpoints_and_unclean_paths_are_refused(tmp_path, url, frag):
+    seq = {"d": {"label": "d", "steps": [{"method": "POST", "url": url, "body": {}}]}}
+    with pytest.raises(control.AdapterConfigError, match=frag) as exc:
+        control.load_sequences(_seq_file(tmp_path, seq), _lc(subject="svc"))
+    assert "'d'" in str(exc.value) and "step 0" in str(exc.value)
+
+
+def test_l1_plain_pep_link_and_non_link_steps_still_load(tmp_path):
+    seq = {"d": {"label": "d", "steps": [
+        {"method": "POST", "url": PEP + "/proxies/uplink-edge-01", "body": {}},
+        {"method": "POST", "url": "http://dis-sim-radar-control:8097/posture/arm"}]}}
+    assert control.load_sequences(_seq_file(tmp_path, seq), _lc(subject="svc"))
+
+
 @pytest.mark.parametrize("lc", [None, control.LinkControl(subject="svc")])
 def test_l1_link_step_with_no_pep_url_is_refused(tmp_path, lc):
     with pytest.raises(control.AdapterConfigError, match="link steps go through the PEP"):
