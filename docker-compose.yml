@@ -35,7 +35,7 @@ services:
   # only via the per-edge bridges to redpanda-hq.
   # =========================================================================
   redpanda-edge-01:
-    image: docker.redpanda.com/redpandadata/redpanda:latest
+    image: docker.redpanda.com/redpandadata/redpanda:v26.1.7
     command:
       - redpanda
       - start
@@ -61,7 +61,7 @@ services:
       retries: 10
 
   redpanda-edge-02:
-    image: docker.redpanda.com/redpandadata/redpanda:latest
+    image: docker.redpanda.com/redpandadata/redpanda:v26.1.7
     command:
       - redpanda
       - start
@@ -87,7 +87,7 @@ services:
       retries: 10
 
   redpanda-edge-03:
-    image: docker.redpanda.com/redpandadata/redpanda:latest
+    image: docker.redpanda.com/redpandadata/redpanda:v26.1.7
     command:
       - redpanda
       - start
@@ -113,7 +113,7 @@ services:
       retries: 10
 
   redpanda-hq:
-    image: docker.redpanda.com/redpandadata/redpanda:latest
+    image: docker.redpanda.com/redpandadata/redpanda:v26.1.7
     command:
       - redpanda
       - start
@@ -219,7 +219,7 @@ services:
     restart: "no"
 
   redpanda-init:
-    image: docker.redpanda.com/redpandadata/redpanda:latest
+    image: docker.redpanda.com/redpandadata/redpanda:v26.1.7
     depends_on:
       redpanda-edge-01:
         condition: service_healthy
@@ -560,7 +560,7 @@ services:
   # side is verified via the EDGE ATTRIBUTION panel which reads
   # telemetry_latest_state.edge_id directly (independent path).
   edge-hq-bridge-01:
-    image: docker.redpanda.com/redpandadata/connect:latest
+    image: docker.redpanda.com/redpandadata/connect:4.91.0
     container_name: openddil-demo-edge-hq-bridge-01
     volumes:
       - ./redpanda-connect-edge-01.yaml:/connect.yaml:ro
@@ -577,7 +577,7 @@ services:
     restart: unless-stopped
 
   edge-hq-bridge-02:
-    image: docker.redpanda.com/redpandadata/connect:latest
+    image: docker.redpanda.com/redpandadata/connect:4.91.0
     container_name: openddil-demo-edge-hq-bridge-02
     volumes:
       - ./redpanda-connect-edge-02.yaml:/connect.yaml:ro
@@ -594,7 +594,7 @@ services:
     restart: unless-stopped
 
   edge-hq-bridge-03:
-    image: docker.redpanda.com/redpandadata/connect:latest
+    image: docker.redpanda.com/redpandadata/connect:4.91.0
     container_name: openddil-demo-edge-hq-bridge-03
     volumes:
       - ./redpanda-connect-edge-03.yaml:/connect.yaml:ro
@@ -734,7 +734,7 @@ services:
   # =============================================================================
   redpanda-connect-01:
     container_name: openddil-demo-redpanda-connect-01
-    image: docker.redpanda.com/redpandadata/connect:latest
+    image: docker.redpanda.com/redpandadata/connect:4.91.0
     ports:
       - "9999:9999"
     environment:
@@ -762,7 +762,7 @@ services:
 
   redpanda-connect-02:
     container_name: openddil-demo-redpanda-connect-02
-    image: docker.redpanda.com/redpandadata/connect:latest
+    image: docker.redpanda.com/redpandadata/connect:4.91.0
     environment:
       REDPANDA_BROKER: redpanda-edge-02:9092
       # declared_label lookup (ADR-0050); dev-compose store, same creds as the rest of this file
@@ -788,7 +788,7 @@ services:
 
   redpanda-connect-03:
     container_name: openddil-demo-redpanda-connect-03
-    image: docker.redpanda.com/redpandadata/connect:latest
+    image: docker.redpanda.com/redpandadata/connect:4.91.0
     environment:
       REDPANDA_BROKER: redpanda-edge-03:9092
       # declared_label lookup (ADR-0050); dev-compose store, same creds as the rest of this file
@@ -826,7 +826,7 @@ services:
   # =============================================================================
   cm-intake-01:
     container_name: openddil-demo-cm-intake-01
-    image: docker.redpanda.com/redpandadata/connect:latest
+    image: docker.redpanda.com/redpandadata/connect:4.91.0
     ports:
       - "4197:4197"
     environment:
@@ -843,7 +843,7 @@ services:
 
   cm-intake-02:
     container_name: openddil-demo-cm-intake-02
-    image: docker.redpanda.com/redpandadata/connect:latest
+    image: docker.redpanda.com/redpandadata/connect:4.91.0
     environment:
       REDPANDA_BROKER: redpanda-edge-02:9092
     volumes:
@@ -858,7 +858,7 @@ services:
 
   cm-intake-03:
     container_name: openddil-demo-cm-intake-03
-    image: docker.redpanda.com/redpandadata/connect:latest
+    image: docker.redpanda.com/redpandadata/connect:4.91.0
     environment:
       REDPANDA_BROKER: redpanda-edge-03:9092
     volumes:
@@ -875,7 +875,7 @@ services:
   # PEP is the gate. Edge-01 only; the PEP posts here.
   declaration-intake-01:
     container_name: openddil-demo-declaration-intake-01
-    image: docker.redpanda.com/redpandadata/connect:latest
+    image: docker.redpanda.com/redpandadata/connect:4.91.0
     ports:
       - "4198:4198"
     environment:
