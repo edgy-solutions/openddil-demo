@@ -47,7 +47,11 @@ needs the PDP's role for the subject to be one of
 OPENDDIL_WAN_CONTROL_ROLES (default supervisor,link-control); any known
 subject may read. A POST whose role is not listed is a 403 and nothing goes
 upstream. Every POST that gets as far as the role check is recorded as one
-decision, allowed or refused, so a link change always has a record. The same
+decision, allowed or refused, so a link change always has a record. In oidc
+mode this route (and only this route besides /picture) also takes a service
+client's client_credentials Bearer token, for the exercises' own account: the
+client must be in OPENDDIL_WAN_CONTROL_CLIENTS, the token's `sub` is the
+subject, and the same PDP role gate applies to that subject. The same
 route also sets a link's latency, jitter and bandwidth, and the listing
 shows them.
 
@@ -1722,6 +1726,17 @@ def _parse_roles_csv(raw: str) -> frozenset:
 # own users-file entry with this role.
 WAN_CONTROL_ROLES = _parse_roles_csv(os.getenv(
     "OPENDDIL_WAN_CONTROL_ROLES", "supervisor,link-control"))
+
+# A service client (the exercises' own account) may change a link with an
+# OAuth2 client_credentials Bearer token on THIS route only, the way /picture
+# takes one. The token must be minted for WAN_CONTROL_AUDIENCE and its
+# client (`azp`) must be in WAN_CONTROL_CLIENTS (empty by default: nobody).
+# A token only establishes WHO is calling; the role gate is still the PDP's
+# role for the token's `sub`, from the users file like anyone's.
+WAN_CONTROL_AUDIENCE = os.getenv("OPENDDIL_WAN_CONTROL_AUDIENCE", "openddil-link-control")
+WAN_CONTROL_CLIENTS = _parse_roles_csv(os.getenv("OPENDDIL_WAN_CONTROL_CLIENTS", ""))
+# The longest X-OpenDDIL-On-Behalf-Of value that is recorded.
+WAN_ON_BEHALF_MAX = 128
 
 
 # The five adapter ops stay open to any known subject. Every other POST op
@@ -4616,8 +4631,35 @@ class Pep(BaseHTTPRequestHandler):
 
         # Step: the principal. No session -> 401, nothing forwarded.
         via = "session" if AUTH_MODE == "oidc" else "header"
+        client = None
+        on_behalf = None
+        auth_header = self.headers.get("Authorization", "")
         try:
-            subject, _principal, _session = self._resolve_principal()
+            if auth_header.startswith("Bearer "):
+                # A Bearer token is a service client. In header mode there is
+                # no issuer to verify it against, and falling back to the
+                # header subject would let a caller pick whichever identity
+                # suits it: 401, no fallback.
+                via = "service-token"
+                if AUTH_MODE != "oidc":
+                    via = "header"
+                    self._wan_refuse(401, "bearer token not accepted in header mode",
+                                     path, enabled, toxics, via=via)
+                    return
+                claims = self._wan_service_claims(auth_header[7:].strip(), path,
+                                                  enabled, toxics)
+                if claims is None:
+                    return
+                subject = claims["sub"]
+                client = claims["azp"]
+                # CLAIMED BY THE SERVICE, NOT AUTHENTICATED. The token proves
+                # the exercises' account is calling; who pressed the button is
+                # the service's say-so. It is recorded so an operator can see
+                # it, and it decides nothing: the role gate reads the
+                # service account's own role, never this header.
+                on_behalf = self.headers.get("X-OpenDDIL-On-Behalf-Of", "").strip()[:WAN_ON_BEHALF_MAX]
+            else:
+                subject, _principal, _session = self._resolve_principal()
         except oidc.AuthError:
             if method == "POST":
                 # A refused change is always one DECISION line, even with no
@@ -4672,6 +4714,9 @@ class Pep(BaseHTTPRequestHandler):
                 record_fields["enabled"] = enabled
             if toxics is not None:
                 record_fields["toxics"] = toxics
+            if via == "service-token":
+                record_fields["client"] = client
+                record_fields["on_behalf_of_claimed"] = on_behalf or None
             if role not in WAN_CONTROL_ROLES:
                 reason = ("changing a link needs one of the roles: "
                           + ", ".join(sorted(WAN_CONTROL_ROLES)))
@@ -4742,6 +4787,48 @@ class Pep(BaseHTTPRequestHandler):
             record_decision(outcome="allow", upstream_status=upstream_status,
                             **record_fields)
         self._send(upstream_status, upstream_body, [("Content-Type", "application/json")])
+
+    def _wan_refuse(self, status: int, cause: str, path: str, enabled, toxics, *,
+                    via: str, subject: str | None = None, client: str | None = None,
+                    headers: list | None = None) -> None:
+        """A refusal on the link-control route's service-token step: one
+        DECISION line (never the token, never a header value), then the
+        status with a short JSON body."""
+        ref = new_decision_id()
+        log.warning("GATEWAY REFUSED (PRE-PDP) ref=%s cause=%s user=%s resource=%s",
+                    ref, cause, subject or "<none>", path)
+        record_decision(decision_id=ref, outcome="deny", cause=cause, subject=subject,
+                        resource=path, via=via, client=client,
+                        action=_wan_action(enabled, toxics))
+        self._send(status, json.dumps({"error": cause}).encode(),
+                   [("Content-Type", "application/json")] + (headers or []))
+
+    def _wan_service_claims(self, token: str, path: str, enabled, toxics):
+        """Verify a link-control service token. Returns the claims, or None
+        after answering a refusal (401 invalid token, 401 no subject, 403 client
+        not entitled), each recorded once."""
+        invalid = [("WWW-Authenticate", 'Bearer realm="openddil", error="invalid_token"')]
+        via = "service-token"
+        try:
+            if not token:
+                raise oidc.AuthError("empty token")
+            claims = oidc.verify_service_token(token, audience=WAN_CONTROL_AUDIENCE)
+        except oidc.AuthError as exc:
+            log.warning("WAN CONTROL token refused (%s)", exc)
+            self._wan_refuse(401, "invalid token", path, enabled, toxics, via=via,
+                             headers=invalid)
+            return None
+        azp = claims.get("azp")
+        if azp not in WAN_CONTROL_CLIENTS:
+            self._wan_refuse(403, "client not entitled to link control", path,
+                             enabled, toxics, via=via, client=azp)
+            return None
+        sub = claims.get("sub")
+        if not isinstance(sub, str) or not sub:
+            self._wan_refuse(401, "token has no subject", path, enabled, toxics,
+                             via=via, client=azp, headers=invalid)
+            return None
+        return claims
 
     def _send_wan_listing(self, subject: str) -> None:
         """GET /proxies/: one upstream GET /proxies, shaped into this tier's

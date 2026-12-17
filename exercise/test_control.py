@@ -11,6 +11,7 @@ import json
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -1014,7 +1015,7 @@ def test_s2_unreadable_and_malformed_refuse(tmp_path):
         control.load_sequences(tmp_path / "bad.json")
 
 
-seq_state = {"calls": [], "status_by_path": {}}
+seq_state = {"calls": [], "status_by_path": {}, "headers": [], "reject_bearer": set()}
 
 
 class SeqStub(BaseHTTPRequestHandler):
@@ -1025,8 +1026,15 @@ class SeqStub(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", 0) or 0)
         body = self.rfile.read(length) if length else b""
         seq_state["calls"].append((self.command, self.path, json.loads(body or b"null")))
+        seq_state["headers"].append((self.path, {
+            k: self.headers.get(k) for k in
+            ("Authorization", "X-OpenDDIL-Subject", "X-OpenDDIL-On-Behalf-Of")
+            if self.headers.get(k) is not None}))
         out = b'{"secret": "never stored"}'
-        self.send_response(seq_state["status_by_path"].get(self.path, 200))
+        status = seq_state["status_by_path"].get(self.path, 200)
+        if (self.headers.get("Authorization") or "").removeprefix("Bearer ") in seq_state["reject_bearer"]:
+            status = 401
+        self.send_response(status)
         self.send_header("Content-Length", str(len(out)))
         self.end_headers()
         self.wfile.write(out)
@@ -1047,7 +1055,7 @@ def _wait_run(url, want=("completed", "halted"), timeout=10):
 @pytest.fixture
 def sapp(tmp_path):
     stub = _serve(SeqStub)
-    seq_state.update(calls=[], status_by_path={})
+    seq_state.update(calls=[], status_by_path={}, headers=[], reject_bearer=set())
     base = f"http://127.0.0.1:{stub.server_port}"
     seqs = {
         "three": {"label": "Three", "description": "d", "steps": [
@@ -1065,8 +1073,12 @@ def sapp(tmp_path):
            "operations": {"pause": {"method": "POST", "path": "/pause", "body": {}}}}
     adapter = control.load_adapter_config(_write(tmp_path, cfg))
     store = control.RateStore(sources=[], window=30.0, min_rate=0.1)
+    # Link steps here go to the stand-in PEP (the stub) as the exercises'
+    # service, in header mode.
     app_state = control.AppState(adapter=adapter, store=store, reset_record_file=None,
-                                 sequences=seqs)
+                                 sequences=seqs,
+                                 link_control=control.LinkControl(
+                                     pep_url=base, subject="exercise-svc"))
     handler_srv = _serve(control.make_handler(app_state))
     yield f"http://127.0.0.1:{handler_srv.server_port}", app_state, base
     for s in (stub, handler_srv):
@@ -1966,3 +1978,204 @@ def test_loop_l_patch_failure_does_not_halt_the_loop(lapp, cmkube):
     assert st["state"] == "stopped" and st["halt"] is None
     assert st["last_cycle"]["cycle"] == 2
     assert "kube api" in st["record_error"]
+
+
+# =============================================================================
+# link steps go through the PEP, under the exercises' own account
+# =============================================================================
+
+PEP = "http://openddil-pep:8080"
+LINK_SEQ = {"displace": {"label": "d", "steps": [
+    {"method": "POST", "url": PEP + "/proxies/uplink-edge-01", "body": {"enabled": False}}]}}
+
+
+def _lc(**kw):
+    return control.LinkControl(pep_url=PEP, **kw)
+
+
+def _secret_file(tmp_path, text="s3cr3t-value-xyz"):
+    f = tmp_path / "secret"
+    f.write_text(text + "\n", encoding="utf-8")
+    return str(f)
+
+
+def test_l1_link_step_to_the_pep_loads_in_header_mode(tmp_path):
+    out = control.load_sequences(_seq_file(tmp_path, LINK_SEQ), _lc(subject="svc"))
+    assert out["displace"]["steps"][0]["url"] == PEP + "/proxies/uplink-edge-01"
+
+
+def test_l1_link_step_to_the_pep_loads_in_oidc_mode(tmp_path):
+    lc = _lc(token_url="http://kc/t", client_id="c", client_secret_file="/x")
+    assert control.load_sequences(_seq_file(tmp_path, LINK_SEQ), lc)
+
+
+def test_l1_direct_toxiproxy_url_is_refused(tmp_path):
+    seq = {"d": {"label": "d", "steps": [
+        {"method": "POST", "url": "http://openddil-toxiproxy:8475/proxies/uplink-edge-01",
+         "body": {"enabled": False}}]}}
+    with pytest.raises(control.AdapterConfigError) as exc:
+        control.load_sequences(_seq_file(tmp_path, seq), _lc(subject="svc"))
+    msg = str(exc.value)
+    assert "link steps go through the PEP (EXERCISE_LINK_CONTROL_PEP_URL)" in msg
+    assert "'d'" in msg and "step 0" in msg
+
+
+@pytest.mark.parametrize("lc", [None, control.LinkControl(subject="svc")])
+def test_l1_link_step_with_no_pep_url_is_refused(tmp_path, lc):
+    with pytest.raises(control.AdapterConfigError, match="link steps go through the PEP"):
+        control.load_sequences(_seq_file(tmp_path, LINK_SEQ), lc)
+
+
+def test_l1_link_step_with_path_only_is_refused(tmp_path):
+    with pytest.raises(control.AdapterConfigError, match="link steps go through the PEP"):
+        control.load_sequences(_seq_file(tmp_path, LINK_SEQ))
+
+
+@pytest.mark.parametrize("kw", [
+    {},
+    {"token_url": "http://kc/t", "client_id": "c"},
+    {"token_url": "http://kc/t", "client_id": "c", "client_secret_file": "/x",
+     "subject": "svc"},
+])
+def test_l1_no_credentials_or_both_modes_is_refused(tmp_path, kw):
+    with pytest.raises(control.AdapterConfigError, match="link steps need"):
+        control.load_sequences(_seq_file(tmp_path, LINK_SEQ), _lc(**kw))
+
+
+def test_l1_non_link_sequences_load_unchanged_with_no_link_control(tmp_path):
+    out = control.load_sequences(_seq_file(tmp_path, {"cutheal": GOOD_SEQ}))
+    assert out["cutheal"]["steps"][0]["url"] == "http://127.0.0.1:9/a"
+    assert control.load_sequences(_seq_file(tmp_path, {"cutheal": GOOD_SEQ}), _lc())
+
+
+def test_l2_header_mode_link_step_carries_subject_and_on_behalf_of(sapp):
+    out = _wan_run(sapp, lambda b: {"cut": {"label": "c", "steps": [
+        {"method": "POST", "url": b + "/proxies/uplink-x", "body": {"enabled": False}}]}},
+        "cut", subject="alice")
+    assert len(out) == 1
+    assert seq_state["headers"] == [("/proxies/uplink-x", {
+        "X-OpenDDIL-Subject": "exercise-svc", "X-OpenDDIL-On-Behalf-Of": "alice"})]
+
+
+def test_l2_non_link_step_carries_no_credential_headers(sapp):
+    _wan_run(sapp, lambda b: {"arm": {"label": "a", "steps": [
+        {"method": "POST", "url": b + "/posture/arm", "body": {"enabled": True}}]}}, "arm")
+    assert seq_state["headers"] == [("/posture/arm", {})]
+
+
+class FakeToken(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", 0) or 0)
+        form = urllib.parse.parse_qs(self.rfile.read(length).decode())
+        tok_state["forms"].append({k: v[0] for k, v in form.items()})
+        status = tok_state["status"]
+        n = len(tok_state["forms"])
+        out = json.dumps({"access_token": f"tok-{n}", "expires_in": 300}).encode() \
+            if status == 200 else b'{"error": "boom"}'
+        self.send_response(status)
+        self.send_header("Content-Length", str(len(out)))
+        self.end_headers()
+        self.wfile.write(out)
+
+
+tok_state = {"forms": [], "status": 200}
+
+
+@pytest.fixture
+def oapp(tmp_path):
+    stub = _serve(SeqStub)
+    tok = _serve(FakeToken)
+    seq_state.update(calls=[], status_by_path={}, headers=[], reject_bearer=set())
+    tok_state.update(forms=[], status=200)
+    base = f"http://127.0.0.1:{stub.server_port}"
+    lc = control.LinkControl(
+        pep_url=base, token_url=f"http://127.0.0.1:{tok.server_port}/token",
+        client_id="exercise-link", client_secret_file=_secret_file(tmp_path))
+    two = {"label": "Two", "steps": [
+        {"method": "POST", "url": base + "/proxies/uplink-x", "body": {"enabled": False}},
+        {"method": "POST", "url": base + "/proxies/uplink-x", "body": {"enabled": True}}]}
+    cfg = {"name": "s", "endpoint": base,
+           "operations": {"pause": {"method": "POST", "path": "/pause", "body": {}}}}
+    adapter = control.load_adapter_config(_write(tmp_path, cfg))
+    app_state = control.AppState(
+        adapter=adapter, store=control.RateStore(sources=[], window=30.0, min_rate=0.1),
+        reset_record_file=None, sequences={"two": two}, link_control=lc)
+    srv = _serve(control.make_handler(app_state))
+    yield f"http://127.0.0.1:{srv.server_port}", app_state
+    for x in (stub, tok, srv):
+        x.shutdown()
+
+
+def test_l3_oidc_link_step_sends_a_bearer_token_and_caches_it(oapp):
+    url, _ = oapp
+    _post(url + "/exercise/op/two", subject="alice")
+    final = _wait_run(url)
+    assert final["state"] == "completed"
+    assert len(tok_state["forms"]) == 1  # one fetch, cached for the second step
+    assert tok_state["forms"][0] == {"grant_type": "client_credentials",
+                                     "client_id": "exercise-link",
+                                     "client_secret": "s3cr3t-value-xyz"}
+    assert [h for _, h in seq_state["headers"]] == [
+        {"Authorization": "Bearer tok-1", "X-OpenDDIL-On-Behalf-Of": "alice"}] * 2
+
+
+def test_l3_a_401_drops_the_token_and_retries_once(oapp):
+    url, _ = oapp
+    seq_state["reject_bearer"] = {"tok-1"}
+    _post(url + "/exercise/op/two", subject="alice")
+    final = _wait_run(url)
+    assert final["state"] == "completed"
+    assert len(tok_state["forms"]) == 2
+    auths = [h["Authorization"] for _, h in seq_state["headers"]]
+    assert auths == ["Bearer tok-1", "Bearer tok-2", "Bearer tok-2"]
+
+
+def test_l3_a_second_401_halts(oapp):
+    url, _ = oapp
+    seq_state["reject_bearer"] = {"tok-1", "tok-2", "tok-3"}
+    _post(url + "/exercise/op/two", subject="alice")
+    final = _wait_run(url)
+    assert final["state"] == "halted"
+    assert final["steps"][0]["status"] == 401 and final["steps"][1]["state"] == "skipped"
+    assert len(seq_state["headers"]) == 2  # one retry, not a loop
+
+
+def test_l3_token_fetch_failure_halts_and_carries_no_secret(oapp):
+    url, _ = oapp
+    tok_state["status"] = 500
+    _post(url + "/exercise/op/two", subject="alice")
+    final = _wait_run(url)
+    assert final["state"] == "halted"
+    assert final["steps"][0]["state"] == "failed" and final["steps"][0]["status"] is None
+    assert final["steps"][0]["error"] and final["steps"][1]["state"] == "skipped"
+    assert "s3cr3t-value-xyz" not in json.dumps(final)
+    assert seq_state["calls"] == []  # nothing reached the PEP
+
+
+def test_l3_unreadable_secret_file_fails_the_step_without_the_path_secret(oapp, tmp_path):
+    url, app_state = oapp
+    app_state.link_control.client_secret_file = str(tmp_path / "missing")
+    _post(url + "/exercise/op/two", subject="alice")
+    final = _wait_run(url)
+    assert final["state"] == "halted" and final["steps"][0]["status"] is None
+    assert tok_state["forms"] == []
+
+
+def test_l3_token_is_refreshed_30s_before_expiry(tmp_path):
+    now = [1000.0]
+    tok = _serve(FakeToken)
+    tok_state.update(forms=[], status=200)
+    lc = control.LinkControl(
+        pep_url=PEP, token_url=f"http://127.0.0.1:{tok.server_port}/token",
+        client_id="c", client_secret_file=_secret_file(tmp_path), clock=lambda: now[0])
+    try:
+        assert lc.headers("a")["Authorization"] == "Bearer tok-1"
+        now[0] += 269  # expires_in 300, refresh at 270
+        assert lc.headers("a")["Authorization"] == "Bearer tok-1"
+        now[0] += 2
+        assert lc.headers("a")["Authorization"] == "Bearer tok-2"
+    finally:
+        tok.shutdown()
