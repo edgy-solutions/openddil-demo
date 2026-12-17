@@ -31,9 +31,11 @@ halted; a halted run undoes nothing, whatever the executed steps changed stays
 changed. A URL never carries credentials: a sequence file with one in a URL is
 refused at startup.
 
-LINK STEPS GO THROUGH THE PEP. A call step whose URL path starts /proxies/ is
-a link step (a cut, a heal, a toxic): Toxiproxy's API and the PEP's link route
-share that prefix. Such a step must be addressed to EXERCISE_LINK_CONTROL_PEP_URL,
+LINK STEPS GO THROUGH THE PEP. A call step whose URL path is /proxies, starts
+/proxies/, or is /reset or /populate (read raw, unquoted or normalized) is a
+link step: Toxiproxy's write endpoints. Only plain /proxies/... paths (a cut, a
+heal, a toxic) are allowed; /reset, /populate and /proxies are refused whatever
+the host, so a non-Toxiproxy service with those paths cannot be a sequence step. Such a step must be addressed to EXERCISE_LINK_CONTROL_PEP_URL,
 never to Toxiproxy directly (a sequence file that says otherwise is refused at
 startup), and it is sent with this service's own credentials: an OAuth2
 client_credentials Bearer token (EXERCISE_LINK_CONTROL_TOKEN_URL, _CLIENT_ID,
@@ -51,6 +53,7 @@ import json
 import logging
 import os
 import copy
+import posixpath
 import re
 import ssl
 import sys
@@ -100,8 +103,25 @@ class LinkControlError(RuntimeError):
     record: it never carries the client secret or a token."""
 
 
+def _normalized_path(url: str) -> str:
+    """The URL path as Toxiproxy's router sees it: percent-decoded, runs of
+    "/" collapsed, dot segments resolved; an empty result is "/"."""
+    path = urllib.parse.unquote(urllib.parse.urlsplit(url).path)
+    path = re.sub(r"/+", "/", path)
+    return posixpath.normpath(path) or "/"
+
+
+def _is_link_path(path: str) -> bool:
+    return (path == "/proxies" or path.startswith("/proxies/")
+            or path in ("/reset", "/populate"))
+
+
 def is_link_url(url: str) -> bool:
-    return urllib.parse.urlsplit(url).path.startswith(LINK_PATH_PREFIX)
+    """True when the URL's normalized, raw or unquoted raw path is one of
+    Toxiproxy's write endpoints: /proxies, /proxies/..., /reset, /populate."""
+    raw = urllib.parse.urlsplit(url).path
+    return (_is_link_path(_normalized_path(url)) or _is_link_path(raw)
+            or _is_link_path(urllib.parse.unquote(raw)))
 
 
 class LinkControl:
@@ -297,10 +317,14 @@ def load_sequences(path: str | os.PathLike | None,
     "body"?, "name"?}`; the url is plain http with a host and no credentials.
     A sequence has 1..32 steps and at most 1800 s of waiting in total.
 
-    A link step (url path starting /proxies/) must start with the PEP's
+    A link step (path /proxies, /proxies/..., /reset or /populate, however
+    written) must be a plain /proxies/... path (no percent-encoding, dot
+    segments or doubled slashes) starting with the PEP's
     EXERCISE_LINK_CONTROL_PEP_URL + "/proxies/" (`link_control`), and a file
     with any link step needs exactly one credential kind configured. Without
-    `link_control`, every link step is refused.
+    `link_control`, every link step is refused. /reset and /populate are
+    refused whatever the host, so a non-Toxiproxy service with those exact
+    paths cannot be a sequence step.
     """
     if path is None or str(path).strip() == "":
         return {}
@@ -366,6 +390,14 @@ def load_sequences(path: str | os.PathLike | None,
                 raise AdapterConfigError(
                     f"{where}: 'url' needs a host and must not carry credentials")
             if is_link_url(url):
+                if not _normalized_path(url).startswith("/proxies/"):
+                    raise AdapterConfigError(
+                        f"{where}: Toxiproxy's /reset, /populate and /proxies are not "
+                        "available to sequences; change one link at a time through the PEP")
+                if urllib.parse.urlsplit(url).path != _normalized_path(url):
+                    raise AdapterConfigError(
+                        f"{where}: link step paths must be written plainly, with no "
+                        "percent-encoding, dot segments or doubled slashes")
                 prefix = link_control.url_prefix() if link_control else ""
                 if not prefix or not url.startswith(prefix):
                     raise AdapterConfigError(
