@@ -1,0 +1,14 @@
+{
+  "pdu_type": "remove_entity",
+  "entity_id_urn": "dis:1:1:1000",
+  "dis_entity_id": {
+    "site": 1,
+    "application": 1,
+    "entity": 1000
+  },
+  "ingest_timestamp": "2026-01-02T03:04:05Z",
+  "provenance": {
+    "edge_id": "edge-01",
+    "region_id": "region-a"
+  }
+}

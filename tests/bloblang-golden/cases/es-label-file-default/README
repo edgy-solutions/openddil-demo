@@ -1,0 +1,2 @@
+Asset with no declaration, row or stamp, against a releasability.yaml that sets default_originator_nation: BDR (case-local ontology/ override;
+the frozen file leaves it null). Pins label_source file_default.

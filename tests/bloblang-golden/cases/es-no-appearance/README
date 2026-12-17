@@ -1,0 +1,3 @@
+Entity State with no appearance. Pins no health, power or status claims, and the empty fault list with weapons_fault false that are emitted regardless.
+Records current behaviour; looks wrong because sustainment.health.active_fault_codes [] and weapons_fault false are emitted with no appearance at all,
+while the mapping's own comments say silence must not become a claim (weapons_fault false is a positive 'no weapons fault' claim).

@@ -1,0 +1,9 @@
+{
+  "pdu_type": "remove_entity",
+  "entity_id_urn": "dis:9:9:9",
+  "dis_entity_id": {
+    "site": 9,
+    "application": 9,
+    "entity": 9
+  }
+}

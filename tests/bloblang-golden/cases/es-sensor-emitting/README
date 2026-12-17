@@ -1,0 +1,1 @@
+MRAD sensor type (deployment_signal: emission). Pins subsystem ASSET_SUBSYSTEM_SENSOR, `emitting` read from the sidecar, and that launcher_raised is NOT passed for this variant.

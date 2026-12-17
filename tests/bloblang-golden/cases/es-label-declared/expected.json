@@ -1,0 +1,107 @@
+{
+  "doc": {
+    "asset": {
+      "asset_id": "dis:1:1:1000",
+      "callsign": "ALPHA",
+      "cbm_schema": "abrams-canbus-v3",
+      "configuration_baseline": "M1A2-SEPv3-Baseline-2024.2",
+      "dis_entity_id": {
+        "application": 1,
+        "entity": 1000,
+        "site": 1
+      },
+      "dis_entity_type": {
+        "category": 1,
+        "country": 225,
+        "domain": 1,
+        "extra": 0,
+        "kind": 1,
+        "specific": 18,
+        "subcategory": 1
+      },
+      "domain_authority": "TACOM",
+      "force": "FORCE_FRIENDLY",
+      "platform_type": "Tank, Combat, Full Tracked: 120-mm Gun, M1A2 SEPv3",
+      "platform_variant": "M1A2-SEPv3"
+    },
+    "event_id": "<UUID_V4>",
+    "kinematics": {
+      "attitude": {
+        "euler": {
+          "pitch": {
+            "unit": "rad",
+            "value": 0.2
+          },
+          "roll": {
+            "unit": "rad",
+            "value": 0.3
+          },
+          "yaw": {
+            "unit": "rad",
+            "value": 0.1
+          }
+        },
+        "reference": "ATT_REF_BODY_TO_ECEF"
+      },
+      "position": {
+        "ecef": {
+          "x": {
+            "unit": "m",
+            "value": 1111.5
+          },
+          "y": {
+            "unit": "m",
+            "value": 2222.5
+          },
+          "z": {
+            "unit": "m",
+            "value": 3333.5
+          }
+        },
+        "quality": {
+          "source": "POS_SRC_SIMULATED"
+        },
+        "valid_at": "2026-01-02T03:04:05Z"
+      },
+      "velocity": {
+        "ecef": {
+          "unit": "m/s",
+          "x": 1.0,
+          "y": 2.0,
+          "z": 3.0
+        }
+      }
+    },
+    "provenance": {
+      "classification": "U",
+      "edge_id": "edge-01",
+      "ingest_time": "<RFC3339_NOW>",
+      "originator_nation": "BDR",
+      "producer_id": "dis-ingestor-binary",
+      "region_id": "region-a",
+      "releasable_to": [
+        "ATL"
+      ],
+      "sample_time": "2026-01-02T03:04:05Z",
+      "source_protocol": "DIS/IEEE-1278.1-binary",
+      "source_sequence": 7
+    },
+    "schema_revision": 1,
+    "sustainment": {
+      "health": {
+        "active_fault_codes": [],
+        "weapons_fault": false
+      }
+    }
+  },
+  "meta": {
+    "declared_dims": "{\"fvey\":true}",
+    "declared_originator": "BDR",
+    "declared_releasable": "[\"ATL\"]",
+    "declared_under": "policy-7",
+    "label_declaration_id": "dis:1:1:1000",
+    "label_declared_under": "policy-7",
+    "label_dims": "{\"fvey\":true}",
+    "label_source": "asset_declaration"
+  }
+}

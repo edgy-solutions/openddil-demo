@@ -1,0 +1,2 @@
+Entity State with a declaration in metadata (declared_originator/releasable/under/dims) AND a file row for the same asset.
+Pins that the declaration wins: label_source asset_declaration, label_declared_under and label_dims set, releasable_to parsed from the JSON string.

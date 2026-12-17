@@ -1,0 +1,34 @@
+{
+  "doc": {
+    "asset": {
+      "asset_id": "dis:1:1:1000",
+      "dis_entity_id": {
+        "application": 1,
+        "entity": 1000,
+        "site": 1
+      }
+    },
+    "event_id": "<UUID_V4>",
+    "operational_state": {
+      "operational_status": "OPERATIONAL_STATUS_REMOVED"
+    },
+    "provenance": {
+      "classification": "U",
+      "edge_id": "edge-01",
+      "ingest_time": "<RFC3339_NOW>",
+      "originator_nation": "ATL",
+      "producer_id": "dis-ingestor-binary",
+      "region_id": "region-a",
+      "releasable_to": [
+        "BDR"
+      ],
+      "sample_time": "2026-01-02T03:04:05Z",
+      "source_protocol": "DIS/IEEE-1278.1-binary"
+    },
+    "schema_revision": 1
+  },
+  "meta": {
+    "label_declaration_id": "dis:1:1:1000",
+    "label_source": "file_row"
+  }
+}

@@ -51,3 +51,6 @@ toxiproxy.json
 frontend/node_modules/
 frontend/dist/
 frontend/.next/
+
+# Bloblang golden runner: fetched Connect binary
+tests/bloblang-golden/.bin/

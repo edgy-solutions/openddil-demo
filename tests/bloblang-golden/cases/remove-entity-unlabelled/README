@@ -1,0 +1,1 @@
+Remove Entity PDU, no row, stamp or declaration, no provenance or timestamp. Pins unlabelled output, empty edge/region ids, and null sample_time.

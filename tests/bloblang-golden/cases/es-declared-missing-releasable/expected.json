@@ -1,0 +1,46 @@
+{
+  "doc": {
+    "dis_entity_id": {
+      "application": 1,
+      "entity": 1000,
+      "site": 1
+    },
+    "dis_entity_type": {
+      "category": 1,
+      "country": 225,
+      "domain": 1,
+      "extra": 0,
+      "kind": 1,
+      "specific": 18,
+      "subcategory": 1
+    },
+    "entity_id_urn": "dis:1:1:1000",
+    "force_id": 1,
+    "ingest_timestamp": "2026-01-02T03:04:05Z",
+    "linear_velocity_ecef": {
+      "x": 1.0,
+      "y": 2.0,
+      "z": 3.0
+    },
+    "location_ecef": {
+      "x": 1111.5,
+      "y": 2222.5,
+      "z": 3333.5
+    },
+    "marking": "ALPHA",
+    "orientation_euler": {
+      "phi": 0.3,
+      "psi": 0.1,
+      "theta": 0.2
+    },
+    "origin_node": {
+      "edge_id": "edge-01",
+      "region_id": "region-a"
+    },
+    "pdu_sequence": 7
+  },
+  "error": "failed assignment (line 26): failed to resolve 'releasable_to' value: expected string value, got null from meta field declared_releasable",
+  "meta": {
+    "declared_originator": "ATL"
+  }
+}

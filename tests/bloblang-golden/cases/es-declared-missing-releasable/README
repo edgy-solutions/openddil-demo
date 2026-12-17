@@ -1,0 +1,1 @@
+declared_originator set but declared_releasable missing. Pins the failure: parse_json on a missing value errors, the golden has `error` and the doc is the unchanged input.
