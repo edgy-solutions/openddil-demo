@@ -1,8 +1,8 @@
 name: Tests (gateway)
 
 # The PEP's tests (gateway/test_*.py), including the route audit that probes every label-filtered route with canary
-# strings. The PEP itself is stdlib-only; the tests mint tokens with `cryptography` and PyJWT (test-time only:
-# oidc.py verifies signatures without PyJWT). No secrets, no services.
+# strings. oidc.py verifies tokens with PyJWT + `cryptography`, so the job installs gateway/requirements.txt (the same
+# hash-pinned set the gateway image installs); pytest is the only extra. No secrets, no services.
 on:
   push:
     branches: [ "master" ]
@@ -24,6 +24,8 @@ jobs:
         with:
           python-version: "3.11"
       - name: Install
-        run: pip install pytest "cryptography>=42" "pyjwt>=2.8,<3"
+        run: |
+          pip install --require-hashes --no-deps -r gateway/requirements.txt
+          pip install pytest
       - name: Run the gateway tests
         run: python -m pytest -q -p no:cacheprovider gateway
