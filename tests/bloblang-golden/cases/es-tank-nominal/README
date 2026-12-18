@@ -1,0 +1,2 @@
+Entity State, M1A2 type from the frozen ontology, friendly, damage NONE and engine on.
+Pins the ontology fields, 7-tuple passthrough, ECEF Quantities, NOMINAL health, POWER_STATE_ON, and the sidecar's `condition` copied through verbatim.

@@ -1,0 +1,40 @@
+{
+  "entity_id_urn": "dis:1:1:1000",
+  "dis_entity_id": {
+    "site": 1,
+    "application": 1,
+    "entity": 1000
+  },
+  "dis_entity_type": {
+    "kind": 9,
+    "domain": 9,
+    "country": 9,
+    "category": 9,
+    "subcategory": 9,
+    "specific": 9,
+    "extra": 9
+  },
+  "marking": "ALPHA",
+  "force_id": 1,
+  "location_ecef": {
+    "x": 1111.5,
+    "y": 2222.5,
+    "z": 3333.5
+  },
+  "linear_velocity_ecef": {
+    "x": 1.0,
+    "y": 2.0,
+    "z": 3.0
+  },
+  "orientation_euler": {
+    "psi": 0.1,
+    "theta": 0.2,
+    "phi": 0.3
+  },
+  "ingest_timestamp": "2026-01-02T03:04:05Z",
+  "pdu_sequence": 7,
+  "origin_node": {
+    "edge_id": "edge-01",
+    "region_id": "region-a"
+  }
+}

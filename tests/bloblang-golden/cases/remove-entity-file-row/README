@@ -1,0 +1,1 @@
+Remove Entity PDU for an asset with a file row. Pins the minimal record: asset ids, provenance, label from the row (provenance.stamped_nation is read from provenance, not origin_node), and operational_status REMOVED with no other axes.

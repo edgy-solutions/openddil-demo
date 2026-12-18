@@ -1,0 +1,38 @@
+# Golden-file harness for sim-dis-mapping.yaml: stdin -> mapping -> stdout.
+#
+# Differs from the example bundle's harness in three ways, all because this
+# mapping reads and writes message METADATA and can FAIL:
+#
+#  1. Input is an envelope {"doc": <message>, "meta": {<string: string>}}.
+#     The first processor unpacks it: the document becomes the message and
+#     meta becomes its metadata, exactly as an upstream ingress step would
+#     have left them. (This mapping reads declared_originator, declared_releasable,
+#     declared_lookup_failed, declared_under and declared_dims from it.)
+#  2. Output is {"doc": <message>, "meta": <metadata>, "error": <text>}.
+#     `meta` is the full output metadata. `error` is present only when the
+#     mapping failed (throw(), or a failed parse_json). A failed mapping leaves the message
+#     unchanged, so without `error` the golden would be indistinguishable
+#     from a pass-through.
+#  3. The mapping resource is supplied with -r at run time, as a temp copy
+#     with /ontology/ rewritten to the frozen fixtures (see run.sh).
+input:
+  stdin:
+    codec: lines
+
+pipeline:
+  processors:
+    - mapping: |
+        let m = this.meta.or({})
+        root = this.doc
+        meta = $m
+    - resource: sim_dis_mapping
+    - mapping: |
+        let d = this
+        root = {}
+        root.doc = $d
+        root.meta = metadata()
+        root.error = if errored() { error() } else { deleted() }
+
+output:
+  stdout:
+    codec: lines

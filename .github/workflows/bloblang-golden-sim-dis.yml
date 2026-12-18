@@ -1,0 +1,45 @@
+name: Bloblang golden files (sim-dis)
+
+# Runs dynamic-mappings/sim-dis-mapping.yaml over committed input/expected
+# pairs with the pinned Redpanda Connect 4.91.0. The runner downloads the
+# tarball, checks it against a pinned sha256 and only then extracts it.
+# No broker, no daemon, no containers. The /ontology files are frozen copies
+# under tests/bloblang-golden/ontology/. Connect only; Bento is checked by
+# hand with `run.sh --bin`.
+
+on:
+  push:
+    branches: [ "master" ]
+    paths:
+      - "dynamic-mappings/sim-dis-mapping.yaml"
+      - "tests/bloblang-golden/**"
+      - ".github/workflows/bloblang-golden-sim-dis.yml"
+  pull_request:
+    branches: [ "master" ]
+    paths:
+      - "dynamic-mappings/sim-dis-mapping.yaml"
+      - "tests/bloblang-golden/**"
+      - ".github/workflows/bloblang-golden-sim-dis.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  golden:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run golden-file mapping
+        run: |
+          chmod +x tests/bloblang-golden/run.sh
+          set -o pipefail
+          tests/bloblang-golden/run.sh 2>&1 | tee /tmp/golden.out
+
+      # A suite that silently tests nothing is worse than no suite.
+      - name: Assert the suite actually ran every case
+        run: |
+          n=$(find tests/bloblang-golden/cases -mindepth 1 -maxdepth 1 -type d | wc -l)
+          p=$(awk '/^goldens \(connect\): /{print $3}' /tmp/golden.out)
+          echo "case directories: $n  passed: $p"
+          [ "$n" -ge 1 ] && [ "$p" = "$n" ] || { echo "ran $p of $n cases" >&2; exit 1; }

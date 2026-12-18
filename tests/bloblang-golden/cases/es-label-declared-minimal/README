@@ -1,0 +1,2 @@
+Declaration with only declared_originator and declared_releasable, for an asset with no file row.
+Pins label_source asset_declaration and label_declaration_id, with label_declared_under and label_dims absent.

@@ -1,0 +1,2 @@
+Entity State for an asset with a row in releasability.yaml (dis:1:1:1000), plus a sidecar stamp that disagrees.
+Pins label_source file_row, label_declaration_id = the urn, nation and releasable_to from the row, and that a stamp never beats a row.

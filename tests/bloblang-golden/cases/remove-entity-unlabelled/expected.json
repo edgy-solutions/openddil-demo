@@ -1,0 +1,27 @@
+{
+  "doc": {
+    "asset": {
+      "asset_id": "dis:9:9:9",
+      "dis_entity_id": {
+        "application": 9,
+        "entity": 9,
+        "site": 9
+      }
+    },
+    "event_id": "<UUID_V4>",
+    "operational_state": {
+      "operational_status": "OPERATIONAL_STATUS_REMOVED"
+    },
+    "provenance": {
+      "classification": "U",
+      "edge_id": "",
+      "ingest_time": "<RFC3339_NOW>",
+      "producer_id": "dis-ingestor-binary",
+      "region_id": "",
+      "sample_time": null,
+      "source_protocol": "DIS/IEEE-1278.1-binary"
+    },
+    "schema_revision": 1
+  },
+  "meta": {}
+}

@@ -1,0 +1,102 @@
+{
+  "doc": {
+    "asset": {
+      "asset_id": "dis:1:1:1000",
+      "callsign": "ALPHA",
+      "cbm_schema": "",
+      "configuration_baseline": "MRAD_Sensor-Baseline-2026.1",
+      "dis_entity_id": {
+        "application": 1,
+        "entity": 1000,
+        "site": 1
+      },
+      "dis_entity_type": {
+        "category": 9,
+        "country": 225,
+        "domain": 1,
+        "extra": 0,
+        "kind": 1,
+        "specific": 7,
+        "subcategory": 1
+      },
+      "domain_authority": "",
+      "force": "FORCE_FRIENDLY",
+      "platform_type": "Radar, Multi-Mission, Ground",
+      "platform_variant": "MRAD_Sensor",
+      "subsystem": "ASSET_SUBSYSTEM_SENSOR"
+    },
+    "event_id": "<UUID_V4>",
+    "kinematics": {
+      "attitude": {
+        "euler": {
+          "pitch": {
+            "unit": "rad",
+            "value": 0.2
+          },
+          "roll": {
+            "unit": "rad",
+            "value": 0.3
+          },
+          "yaw": {
+            "unit": "rad",
+            "value": 0.1
+          }
+        },
+        "reference": "ATT_REF_BODY_TO_ECEF"
+      },
+      "position": {
+        "ecef": {
+          "x": {
+            "unit": "m",
+            "value": 1111.5
+          },
+          "y": {
+            "unit": "m",
+            "value": 2222.5
+          },
+          "z": {
+            "unit": "m",
+            "value": 3333.5
+          }
+        },
+        "quality": {
+          "source": "POS_SRC_SIMULATED"
+        },
+        "valid_at": "2026-01-02T03:04:05Z"
+      },
+      "velocity": {
+        "ecef": {
+          "unit": "m/s",
+          "x": 1.0,
+          "y": 2.0,
+          "z": 3.0
+        }
+      }
+    },
+    "provenance": {
+      "classification": "U",
+      "edge_id": "edge-01",
+      "ingest_time": "<RFC3339_NOW>",
+      "originator_nation": "ATL",
+      "producer_id": "dis-ingestor-binary",
+      "region_id": "region-a",
+      "releasable_to": [
+        "BDR"
+      ],
+      "sample_time": "2026-01-02T03:04:05Z",
+      "source_protocol": "DIS/IEEE-1278.1-binary",
+      "source_sequence": 7
+    },
+    "schema_revision": 1,
+    "sustainment": {
+      "health": {
+        "active_fault_codes": [],
+        "weapons_fault": false
+      }
+    }
+  },
+  "meta": {
+    "label_declaration_id": "dis:1:1:1000",
+    "label_source": "file_row"
+  }
+}

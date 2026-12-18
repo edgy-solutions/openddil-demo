@@ -1,0 +1,3 @@
+Only an entity_id_urn. Pins the all-zero 7-tuple falling to _default, null passthroughs for missing ids, positions and times, and callsign "".
+Records current behaviour; looks wrong because missing positions, velocities and times are emitted as null Quantity values and null times,
+and the unrecognised-type platform_type text is a placeholder sentence, not a type.

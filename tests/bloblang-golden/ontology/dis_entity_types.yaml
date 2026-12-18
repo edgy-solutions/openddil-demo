@@ -1,0 +1,248 @@
+# =============================================================================
+# OpenDDIL DIS Entity Type Ontology
+# =============================================================================
+# Maps a DIS EntityType 7-tuple (kind.domain.country.category.subcategory.specific.extra)
+# to an OpenDDIL canonical platform descriptor.
+#
+# KEY FORMAT: "kind_domain_country_category_subcategory_specific_extra"
+#   per SISO-REF-010 (Enumerations for Simulation Interoperability)
+#
+# EVERY KEY IS LOOKED UP, NOT RECALLED. Each entry carries `siso_description`:
+# the exact description SISO-REF-010-v37 gives that 7-tuple. CI
+# (scripts/check-ontology-siso.py) fetches the v37 XML at a pinned commit and
+# fails if any key is absent from the Entity Types table or if its
+# description differs from `siso_description`. A tuple that exists in SISO
+# under a different name is a mislabel, not a match -- that is what the
+# description comparison is for.
+#
+# `platform_variant` may be finer than SISO (a block or version SISO does not
+# enumerate). The key is then the closest SISO entry that names the platform,
+# and the extra precision is ours, not the wire's.
+#
+# CURATION RULES (treat this file as code):
+#   - All changes require a PR with a domain expert reviewer.
+#   - A new entry needs its tuple AND its siso_description copied from the
+#     SISO-REF-010 release named in siso_ref; the CI check enforces both.
+#   - A platform with no SISO-REF-010 entry is not given a key here. A
+#     locally defined tuple is deployment data: the simulator side is the
+#     dis-sim enumeration overlay (DIS_ENTITY_TYPES_PATH), the resolving side
+#     the deployment's ontology overlay. See FOLLOW-UPS.md "RCV-M stays
+#     unmapped".
+#   - More than one key may map to the same platform_variant when SISO
+#     enumerates one airframe twice (MQ-9A: Reaper and Predator B).
+#   - The `_default` entry must always be present and must not be removed.
+#   - cbm_schema and default_baseline may be null for platforms not yet onboarded.
+#   - deployment_signal is optional; one of launcher_bit | emission. Absent =
+#     this variant has no deployment phase, so posture never reads emplaced
+#     for it. Consumed by the ingress mapper, which passes only the declared
+#     signal to the posture state machine (ADR-0044 amendment).
+#
+# Country codes (selected, per SISO-REF-010-v37 enum 29):
+#   225 = United States of America
+#   224 = United Kingdom
+#   39  = Canada
+#
+# =============================================================================
+
+mappings:
+
+  # ===========================================================================
+  # U.S. Army — Ground Platforms
+  # kind=1 (Platform), domain=1 (Land)
+  # ===========================================================================
+
+  "1_1_225_1_1_2_0":
+    platform_variant: "M1A1"
+    platform_family: "M1-Abrams"
+    nomenclature: "Tank, Combat, Full Tracked: 105-mm Gun, M1A1"
+    cm_schema: "ground-combat-vehicle-v1"
+    default_baseline: "M1A1-Baseline-2023.1"
+    cbm_schema: "abrams-canbus-v2"
+    domain_authority: "TACOM"
+    siso_ref: "SISO-REF-010-v37"
+    siso_description: "M1A1 Abrams"
+
+  "1_1_225_1_1_18_0":
+    platform_variant: "M1A2-SEPv3"
+    platform_family: "M1-Abrams"
+    nomenclature: "Tank, Combat, Full Tracked: 120-mm Gun, M1A2 SEPv3"
+    cm_schema: "ground-combat-vehicle-v1"
+    default_baseline: "M1A2-SEPv3-Baseline-2024.2"
+    cbm_schema: "abrams-canbus-v3"
+    domain_authority: "TACOM"
+    siso_ref: "SISO-REF-010-v37"
+    siso_description: "M1A2 SEP V3 (M1A2C)"
+
+  "1_1_225_2_1_9_0":
+    platform_variant: "M2A3-Bradley"
+    platform_family: "Bradley-IFV"
+    nomenclature: "Fighting Vehicle, Infantry, M2A3 Bradley"
+    cm_schema: "ground-combat-vehicle-v1"
+    default_baseline: "M2A3-Baseline-2023.4"
+    cbm_schema: "bradley-canbus-v2"
+    domain_authority: "TACOM"
+    siso_ref: "SISO-REF-010-v37"
+    siso_description: "M2A3 Bradley IFV"
+
+  "1_1_225_6_1_32_1":
+    platform_variant: "HMMWV-M1151A1"
+    platform_family: "HMMWV"
+    nomenclature: "Truck, Utility, Tactical: High-Mobility, M1151A1"
+    cm_schema: "wheeled-vehicle-v1"
+    default_baseline: "HMMWV-M1151A1-Baseline-2023.1"
+    cbm_schema: "hmmwv-obd2-v1"
+    domain_authority: "TACOM"
+    siso_ref: "SISO-REF-010-v37"
+    siso_description: "M1151A1 Integrated Armor Protection (IAP)"
+
+  # SISO names this tuple only as a radar vehicle on a tracked carrier. The
+  # pairing with the MRAD_Sensor baseline is curated here, not given by SISO.
+  # No CM or CBM schema exists for a sensor yet, so both say so (null).
+  "1_1_225_9_1_7_0":
+    platform_variant: "MRAD_Sensor"
+    platform_family: "Radar"
+    deployment_signal: "emission"
+    nomenclature: "Radar, Multi-Mission, Ground"
+    cm_schema: null
+    default_baseline: "MRAD_Sensor-Baseline-2026.1"
+    cbm_schema: null
+    domain_authority: null
+    siso_ref: "SISO-REF-010-v37"
+    siso_description: "Radar vehicles"
+
+  # SISO's category-level air and missile defence entry, not a named system:
+  # the pairing with MRAD_Interceptor (the launcher that fires the MRAD
+  # radar's interceptors) is curated here, and choosing a named launcher
+  # tuple would claim a system this variant is not. Launchers carry no
+  # element array, and no CM, CBM or baseline exists for one yet (null).
+  "1_1_225_28_0_0_0":
+    platform_variant: "MRAD_Interceptor"
+    platform_family: "Air Defense"
+    deployment_signal: "launcher_bit"
+    nomenclature: "Launcher, Interceptor, Multi-Mission, Ground"
+    cm_schema: null
+    default_baseline: null
+    cbm_schema: null
+    domain_authority: null
+    siso_ref: "SISO-REF-010-v37"
+    siso_description: "Air Defense / Missile Defense Unit Equipment"
+
+  # ===========================================================================
+  # U.S. Army — Aviation
+  # kind=1 (Platform), domain=2 (Air)
+  # ===========================================================================
+
+  "1_2_225_20_1_7_0":
+    platform_variant: "AH-64E-V6"
+    platform_family: "AH-64-Apache"
+    nomenclature: "Helicopter, Attack: AH-64E Apache Guardian Version 6"
+    cm_schema: "rotary-wing-v1"
+    default_baseline: "AH-64E-V6-Baseline-2024.1"
+    cbm_schema: "apache-1553-v3"
+    domain_authority: "AMCOM"
+    siso_ref: "SISO-REF-010-v37"
+    siso_description: "AH-64E Guardian with Longbow Radar"
+
+  "1_2_225_21_2_26_0":
+    platform_variant: "UH-60M"
+    platform_family: "UH-60-BlackHawk"
+    nomenclature: "Helicopter, Utility: UH-60M Black Hawk"
+    cm_schema: "rotary-wing-v1"
+    default_baseline: "UH-60M-Baseline-2024.1"
+    cbm_schema: "blackhawk-1553-v2"
+    domain_authority: "AMCOM"
+    siso_ref: "SISO-REF-010-v37"
+    siso_description: "UH-60M"
+
+  "1_2_225_23_1_9_0":
+    platform_variant: "CH-47F-BlockII"
+    platform_family: "CH-47-Chinook"
+    nomenclature: "Helicopter, Cargo: CH-47F Chinook Block II"
+    cm_schema: "rotary-wing-v1"
+    default_baseline: "CH-47F-BlockII-Baseline-2024.1"
+    cbm_schema: "chinook-1553-v2"
+    domain_authority: "AMCOM"
+    siso_ref: "SISO-REF-010-v37"
+    siso_description: "CH-47F"
+
+  # ===========================================================================
+  # U.S. Air Force — Fixed Wing
+  # kind=1 (Platform), domain=2 (Air)
+  # ===========================================================================
+
+  "1_2_225_1_12_1_0":
+    platform_variant: "F-35A-Block4"
+    platform_family: "F-35-Lightning-II"
+    nomenclature: "Aircraft, Fighter: F-35A Lightning II Block 4"
+    cm_schema: "fixed-wing-fighter-v1"
+    default_baseline: "F-35A-Block4-Baseline-2024.3"
+    cbm_schema: "f35-odin-v1"
+    domain_authority: "JPO"
+    siso_ref: "SISO-REF-010-v37"
+    siso_description: "F-35A CTOL"
+
+  "1_2_225_1_3_3_4":
+    platform_variant: "F-16C-Block50"
+    platform_family: "F-16-Falcon"
+    nomenclature: "Aircraft, Fighter: F-16C Fighting Falcon Block 50"
+    cm_schema: "fixed-wing-fighter-v1"
+    default_baseline: null
+    cbm_schema: "f16-1553-v1"
+    domain_authority: "AFLCMC"
+    siso_ref: "SISO-REF-010-v37"
+    siso_description: "F-16C Block 50/52"
+
+  # ===========================================================================
+  # Unmanned Systems
+  # kind=1 (Platform), domain=2 (Air)
+  # ===========================================================================
+
+  "1_2_225_50_34_1_0":
+    platform_variant: "MQ-9A-Block5"
+    platform_family: "MQ-9-Reaper"
+    nomenclature: "Unmanned Aircraft: MQ-9A Reaper Block 5"
+    cm_schema: "uas-medium-altitude-v1"
+    default_baseline: "MQ-9A-Block5-Baseline-2024.2"
+    cbm_schema: "reaper-telemetry-v1"
+    domain_authority: "AFLCMC"
+    siso_ref: "SISO-REF-010-v37"
+    siso_description: "MQ-9A Reaper"
+
+  # SISO-REF-010-v37 enumerates the same airframe a second time, under the
+  # Predator family. A CGF may emit either, so both resolve to one variant.
+  "1_2_225_50_4_4_0":
+    platform_variant: "MQ-9A-Block5"
+    platform_family: "MQ-9-Reaper"
+    nomenclature: "Unmanned Aircraft: MQ-9A Reaper Block 5"
+    cm_schema: "uas-medium-altitude-v1"
+    default_baseline: "MQ-9A-Block5-Baseline-2024.2"
+    cbm_schema: "reaper-telemetry-v1"
+    domain_authority: "AFLCMC"
+    siso_ref: "SISO-REF-010-v37"
+    siso_description: "MQ-9A Predator B"
+
+  # ===========================================================================
+  # _default — MUST NOT BE REMOVED
+  # ===========================================================================
+  # When the incoming DIS triple does not match any entry above, this entry
+  # is applied. The asset is passed through with UNKNOWN platform metadata
+  # and flagged for ontology curation review.
+  # ===========================================================================
+
+  "_default":
+    platform_variant: "UNKNOWN"
+    platform_family: "UNKNOWN"
+    nomenclature: "Unrecognized DIS entity type — requires ontology curation"
+    # null, not a schema name. This field previously read "generic-v1" — a
+    # value that existed nowhere else in the codebase, defined by nothing and
+    # resolved by nothing, sitting among six siblings that correctly declare
+    # ignorance (two UNKNOWN, three null, a nomenclature that says so
+    # outright). A fallback yielding UNKNOWN is honest; one yielding a
+    # real-looking name is a confabulation the next reader inherits as
+    # intentional. Harmless while nothing consumed the field; changed before
+    # anything did.
+    cm_schema: null
+    default_baseline: null
+    cbm_schema: null
+    domain_authority: null
+    handling: "log_and_pass"

@@ -1,0 +1,40 @@
+{
+  "doc": {
+    "asset": {
+      "asset_id": "dis:1:1:1000",
+      "dis_entity_id": {
+        "application": 1,
+        "entity": 1000,
+        "site": 1
+      }
+    },
+    "event_id": "<UUID_V4>",
+    "operational_state": {
+      "operational_status": "OPERATIONAL_STATUS_REMOVED"
+    },
+    "provenance": {
+      "classification": "U",
+      "edge_id": "edge-01",
+      "ingest_time": "<RFC3339_NOW>",
+      "originator_nation": "BDR",
+      "producer_id": "dis-ingestor-binary",
+      "region_id": "region-a",
+      "releasable_to": [
+        "ATL"
+      ],
+      "sample_time": "2026-01-02T03:04:05Z",
+      "source_protocol": "DIS/IEEE-1278.1-binary"
+    },
+    "schema_revision": 1
+  },
+  "meta": {
+    "declared_dims": "{\"fvey\":true}",
+    "declared_originator": "BDR",
+    "declared_releasable": "[\"ATL\"]",
+    "declared_under": "policy-7",
+    "label_declaration_id": "dis:1:1:1000",
+    "label_declared_under": "policy-7",
+    "label_dims": "{\"fvey\":true}",
+    "label_source": "asset_declaration"
+  }
+}
