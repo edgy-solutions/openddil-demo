@@ -68,6 +68,8 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+
+from tls_context import tls_context
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -1020,7 +1022,7 @@ def http_fetch(url: str, token: str | None = None, *, timeout: float = 10.0) -> 
     req = urllib.request.Request(url, method="GET")
     if token:
         req.add_header("Authorization", f"Bearer {token}")
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with urllib.request.urlopen(req, timeout=timeout, context=tls_context()) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 
@@ -1033,7 +1035,7 @@ def http_fetch_status(url: str, token: str | None = None, *, timeout: float = 10
     if token:
         req.add_header("Authorization", f"Bearer {token}")
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with urllib.request.urlopen(req, timeout=timeout, context=tls_context()) as resp:
             return resp.status, json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         return exc.code, None
