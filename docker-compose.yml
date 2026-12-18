@@ -1691,22 +1691,22 @@ services:
   # __PEP_UPSTREAM__'s own unset default, not at this service, so adding it
   # does not change /auth/ or /cm/'s existing (dormant) compose behaviour.
   #
-  # COMPOSE-ONLY SCAFFOLDING, same discipline as egress-gate-c2 and
-  # egress-pane-api below: a bare pinned python image plus a read-only bind
-  # mount, because pep.py and its sibling modules (egress_view.py, oidc.py,
-  # manual_qa.py) are stdlib-only and need nothing baked in. Not how this
-  # ships -- see those two services' own comments. Ledger row LR-0043-C.
+  # COMPOSE-ONLY SCAFFOLDING. Built from gateway/Dockerfile: oidc.py verifies
+  # tokens with PyJWT + cryptography (pinned, hash-checked in
+  # gateway/requirements.txt), so the stock python image no longer suffices.
+  # Not how this ships -- see those two services' own comments. Ledger row
+  # LR-0043-C.
   gateway:
-    image: python:3.11.9-slim
+    build:
+      context: .
+      dockerfile: gateway/Dockerfile
+    image: openddil-demo-gateway:local
     container_name: openddil-demo-gateway
-    entrypoint: ["python", "-u", "/app/gateway/pep.py"]
     environment:
       OPENDDIL_ELECTRIC_URL:  http://electric-sync:5133
       OPENDDIL_TOPAZ_URL:     http://topaz:8383
       OPENDDIL_MANUAL_QA_URL: http://manual-qa-stub:8099/ask
       LOG_LEVEL:              INFO
-    volumes:
-      - ./gateway:/app/gateway:ro
     depends_on:
       electric-sync:
         condition: service_started
