@@ -4,8 +4,8 @@ unlabelled.
 
 Two layers. The shape test pins the `let rel =` expression at both stamp
 sites, and always runs. The execution test runs the real `let rel_default` ..
-`let rel` block of each site through `redpanda-connect blobl`; it runs when
-OPENDDIL_BLOBL names the redpanda-connect binary and is skipped otherwise.
+`let rel` block of each site through `bento blobl`; it runs when
+OPENDDIL_BLOBL names the bento binary and is skipped otherwise.
 """
 import json
 import os
@@ -144,7 +144,7 @@ def _rel_doc(row, default):
             "assets": {"dis:1:1:7": {"originator_nation": row, "releasable_to": []}} if row else {}}
 
 
-@pytest.mark.skipif(not BLOBL, reason="set OPENDDIL_BLOBL to the redpanda-connect binary to execute the mapping")
+@pytest.mark.skipif(not BLOBL, reason="set OPENDDIL_BLOBL to the bento binary to execute the mapping")
 @pytest.mark.parametrize("declared,row,stamp,default,expected", CASES)
 def test_precedence_executes(declared, row, stamp, default, expected, tmp_path):
     blocks = _blocks()
@@ -176,7 +176,7 @@ EFFECTOR_CASES = [
 ]
 
 
-@pytest.mark.skipif(not BLOBL, reason="set OPENDDIL_BLOBL to the redpanda-connect binary to execute the mapping")
+@pytest.mark.skipif(not BLOBL, reason="set OPENDDIL_BLOBL to the bento binary to execute the mapping")
 @pytest.mark.parametrize("row,stamp,default,expected", EFFECTOR_CASES)
 def test_effector_arm_takes_the_launchers_stamp(row, stamp, default, expected, tmp_path):
     inp = {"rel_doc": _rel_doc(row, default), "launcher_urn": "dis:1:1:7", "provenance": {}}
@@ -196,7 +196,7 @@ FAILED_CASES = [
 ]
 
 
-@pytest.mark.skipif(not BLOBL, reason="set OPENDDIL_BLOBL to the redpanda-connect binary to execute the mapping")
+@pytest.mark.skipif(not BLOBL, reason="set OPENDDIL_BLOBL to the bento binary to execute the mapping")
 @pytest.mark.parametrize("row,stamp,default,expected", FAILED_CASES)
 def test_failed_lookup_withholds_stamp_and_default(row, stamp, default, expected, tmp_path):
     blocks = _blocks()

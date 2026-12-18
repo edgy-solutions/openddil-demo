@@ -11,7 +11,7 @@ Two kinds of producer ship from this repo to the chart.
    lists the chart passes (route `sink_topic`, assembler `output_topic`, intake `onward_topic`), so those sites
    read an attribute and carry `# produces: <manifest entry>` (entries separated by ';'). The second half of this
    file holds each annotation to the real config loader.
-2. Three Redpanda Connect pipelines the chart mounts (image redpandadata/connect): openddil-base-connect.yaml,
+2. Three Redpanda Connect pipelines the chart mounts (image warpstreamlabs/bento): openddil-base-connect.yaml,
    cm-intake.yaml, declaration-intake.yaml. They are config, so they are parsed: every output kafka /
    kafka_franz topic, through switch / broker / fallback, must equal the key's topics. The other Connect files in
    this repo (connect/, redpanda-connect*.yaml, benthos-ingest.yaml) are compose-only: the chart never mounts
@@ -261,7 +261,7 @@ def _outputs(node, found, path):
 
 @pytest.mark.parametrize("key,filename", sorted(CONNECT.items()))
 def test_connect_pipeline_produces_exactly_its_manifest_key(key, filename):
-    assert MANIFEST[key]["image"] == "redpandadata/connect"
+    assert MANIFEST[key]["image"] == "warpstreamlabs/bento"
     doc = yaml.safe_load((ROOT / filename).read_text(encoding="utf-8"))
     found: set[str] = set()
     _outputs(doc["output"], found, filename)

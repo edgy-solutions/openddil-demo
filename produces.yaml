@@ -24,7 +24,7 @@ workloads:
     image: openddil/egress
     topics: []
   connect-edge:
-    image: redpandadata/connect
+    image: warpstreamlabs/bento
     config: openddil-base-connect.yaml
     topics:
       - ingress-dlq
@@ -32,12 +32,12 @@ workloads:
       - munition-tracks
       - raw-sensor-stream
   cm-intake:
-    image: redpandadata/connect
+    image: warpstreamlabs/bento
     config: cm-intake.yaml
     topics:
       - cm-events
   declaration-intake:
-    image: redpandadata/connect
+    image: warpstreamlabs/bento
     config: declaration-intake.yaml
     topics:
       - asset-declarations

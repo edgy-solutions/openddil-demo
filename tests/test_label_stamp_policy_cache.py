@@ -1,7 +1,7 @@
 """The label stamp reads its policy once per TTL (dynamic-mappings/label-stamp.yaml), in a real stream.
 
 The resource file is run as it is, `<binary> run -r dynamic-mappings/label-stamp.yaml <stream>`, on the
-redpanda-connect binary named by OPENDDIL_BLOBL (skip, or fail under OPENDDIL_BLOBL_REQUIRED=1, as in
+bento binary named by OPENDDIL_BLOBL (skip, or fail under OPENDDIL_BLOBL_REQUIRED=1, as in
 test_label_stamp_blobl.py). Three things are shown:
 
   1. the cached stamp gives the same provenance.label as the uncached program of test_label_stamp_blobl.py,
@@ -36,7 +36,7 @@ def blobl():
     if not BLOBL:
         if REQUIRED:
             pytest.fail("OPENDDIL_BLOBL_REQUIRED=1 but OPENDDIL_BLOBL is not set")
-        pytest.skip("set OPENDDIL_BLOBL to the redpanda-connect binary to execute the mapping")
+        pytest.skip("set OPENDDIL_BLOBL to the bento binary to execute the mapping")
     return BLOBL
 
 
