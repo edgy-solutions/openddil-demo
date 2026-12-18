@@ -17,6 +17,7 @@ from .policy import _AT_RE
 DIMS_MALFORMED = "dims_malformed"
 ROLE_NOT_NAMED_FOR_DIMENSION = "role_not_named_for_dimension"
 DIMS_NOT_CARRIED = "dims_not_carried"
+VALUE_NOT_STEWARDED = "value_not_stewarded"
 
 
 @dataclass(frozen=True)
@@ -30,6 +31,7 @@ class DoorAccepted:
     declared_under: str
     dims: dict
     widened: "tuple[str, ...]"
+    authority: "tuple[tuple[str, str], ...]"
 
 
 def _time_of(policy):
@@ -72,15 +74,35 @@ def _widens(type_, in_new, new, in_old, old):
     return in_new != in_old or (in_new and new != sorted(old))
 
 
-def check_dims(dims, held, active_id, *, stored, role):
+def _stewards_ok(x):
+    return (
+        isinstance(x, Mapping)
+        and all(isinstance(k, str) for k in x)
+        and all(isinstance(v, list) and all(isinstance(e, str) for e in v) for v in x.values())
+    )
+
+
+def _holder_accepts(p, k, role, in_new, new, in_old, old, stewards):
+    """Whether policy p lets role remove only stewarded values of dimension k."""
+    if p.declaration.get(k).type not in (RESTRICTIVE, EXCLUSIONARY):
+        return False
+    if not (in_old and in_new and _is_list_of_str(old) and isinstance(new, list) and new):
+        return False
+    if role not in p.holder_widen_roles.get(k, ()):
+        return False
+    removed = set(old) - set(new)
+    return bool(removed) and removed <= set(stewards.get(k, []))
+
+
+def check_dims(dims, held, active_id, *, stored, role, stewards):
     """DoorAccepted or DoorRefused. Never raises."""
     try:
-        return _check(dims, held, active_id, stored, role)
+        return _check(dims, held, active_id, stored, role, stewards)
     except Exception:
         return DoorRefused(DIMS_MALFORMED, None)
 
 
-def _check(dims, held, active_id, stored, role):
+def _check(dims, held, active_id, stored, role, stewards):
     if not isinstance(held, Mapping) or active_id not in held:
         return DoorRefused(DIMS_MALFORMED, None)
     if dims is None:
@@ -90,6 +112,8 @@ def _check(dims, held, active_id, stored, role):
     if stored is None:
         stored = {}
     if not isinstance(stored, Mapping):
+        return DoorRefused(DIMS_MALFORMED, None)
+    if not _stewards_ok(stewards):
         return DoorRefused(DIMS_MALFORMED, None)
     if "nation" in dims:
         return DoorRefused(DIMENSION_UNDECLARED, "nation")
@@ -133,6 +157,7 @@ def _check(dims, held, active_id, stored, role):
             return DoorRefused(DIMENSION_MISSING, d.name)
 
     widened = []
+    authority = []
     old_all = {k: v for k, v in stored.items() if k != "nation"}
     for k in sorted(set(accepted) | set(old_all)):
         # The active policy binds as well as the chosen one: a key that only a
@@ -146,10 +171,19 @@ def _check(dims, held, active_id, stored, role):
             _widens(p.declaration.get(k).type, in_new, accepted.get(k), in_old, old_all.get(k)) for p in judges
         ):
             continue
-        if role is None or not judges or not all(role in p.widen_roles.get(k, ()) for p in judges):
+        if role is None or not judges:
+            return DoorRefused(ROLE_NOT_NAMED_FOR_DIMENSION, k)
+        central = [role in p.widen_roles.get(k, ()) for p in judges]
+        holder = [
+            _holder_accepts(p, k, role, in_new, accepted.get(k), in_old, old_all.get(k), stewards) for p in judges
+        ]
+        if not all(c or h for c, h in zip(central, holder)):
+            if any(role in p.holder_widen_roles.get(k, ()) for p in judges):
+                return DoorRefused(VALUE_NOT_STEWARDED, k)
             return DoorRefused(ROLE_NOT_NAMED_FOR_DIMENSION, k)
         widened.append(k)
-    return DoorAccepted(chosen.policy_id, accepted, tuple(widened))
+        authority.append((k, "central" if all(central) else "holder"))
+    return DoorAccepted(chosen.policy_id, accepted, tuple(widened), tuple(authority))
 
 
 def _carries(kind, records):
@@ -212,8 +246,10 @@ def _check_site(dims, held, active_id, kind, records, replaced, role):
         if dims is not None:
             return DoorRefused(DIMS_NOT_CARRIED, None)
         res = _withdraw(old, held, active_id, old_under, role)
-        return DoorAccepted(active_id, {}, ()) if res is None else res
-    res = _check(dims, held, active_id, old, role)
+        return DoorAccepted(active_id, {}, (), ()) if res is None else res
+    # Site declarations stay central-only: no stewards reach this door, so a
+    # widening here needs a role in widen_roles, as before holder-scoped widening.
+    res = _check(dims, held, active_id, old, role, {})
     if isinstance(res, DoorAccepted) and not same_coverage:
         lost = _withdraw(old, held, active_id, old_under, role)
         if lost is not None:
