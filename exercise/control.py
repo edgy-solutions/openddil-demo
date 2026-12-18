@@ -191,7 +191,8 @@ class LinkControl:
         # Errors below name the failure class or status only: an exception's
         # own text could echo the request.
         try:
-            with urllib.request.urlopen(req, timeout=TOKEN_TIMEOUT_S) as resp:
+            with urllib.request.urlopen(req, timeout=TOKEN_TIMEOUT_S,
+                                        context=tls_context()) as resp:
                 answer = json.loads(resp.read())
         except urllib.error.HTTPError as exc:
             exc.read()

@@ -8,6 +8,7 @@ Run:  py -3 -m pytest exercise/test_control.py -q
 from __future__ import annotations
 
 import json
+import ssl
 import threading
 import time
 import urllib.error
@@ -2133,6 +2134,31 @@ def oapp(tmp_path):
     yield f"http://127.0.0.1:{srv.server_port}", app_state
     for x in (stub, tok, srv):
         x.shutdown()
+
+
+def test_l3_token_fetch_passes_a_tls_context_with_a_minimum_version(tmp_path, monkeypatch):
+    seen = {}
+
+    class _Resp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self):
+            return b'{"access_token": "t", "expires_in": 300}'
+
+    def fake_urlopen(req, timeout=None, context=None):
+        seen["context"] = context
+        return _Resp()
+
+    monkeypatch.setattr(control.urllib.request, "urlopen", fake_urlopen)
+    lc = _lc(token_url="https://kc/t", client_id="c",
+             client_secret_file=_secret_file(tmp_path))
+    lc._fetch_token()
+    assert isinstance(seen["context"], ssl.SSLContext)
+    assert seen["context"].minimum_version == ssl.TLSVersion.TLSv1_2
 
 
 def test_l3_oidc_link_step_sends_a_bearer_token_and_caches_it(oapp):
