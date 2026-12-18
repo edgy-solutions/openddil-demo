@@ -35,7 +35,10 @@ CLIENT = "exercise-link"
 SERVICE_SUB = "service-account-exercise-link"
 
 # subject -> role at the fake PDP.
-SUBJECT_ROLES = {SERVICE_SUB: "link-control", "service-observer": "observer"}
+SUBJECT_ROLES = {SERVICE_SUB: "link-control", "service-observer": "observer",
+                 "service-granted": "edge-operator", "service-ungranted": "edge-operator"}
+# subject -> grants the fake PDP answers with.
+SUBJECT_GRANTS = {"service-granted": ["link_control"]}
 
 state = {"wan_calls": []}
 
@@ -50,6 +53,8 @@ class FakeTopaz(BaseHTTPRequestHandler):
         role = SUBJECT_ROLES.get(subject)
         x = {"allow": True, "allowed_nations": [], "subject_known": role is not None,
              "policy_version": "p1", "corpus_version": "c1", "role": role or "observer"}
+        if subject in SUBJECT_GRANTS:
+            x["grants"] = SUBJECT_GRANTS[subject]
         out = json.dumps({"response": {"result": [{"bindings": {"x": x}}]}}).encode()
         self.send_response(200)
         self.send_header("Content-Length", str(len(out)))
@@ -189,6 +194,33 @@ def test_entitled_client_with_link_control_role_can_sever(url, key, caplog):
     assert rec["via"] == "service-token" and rec["client"] == CLIENT
     assert rec["subject"] == SERVICE_SUB and rec["role"] == "link-control"
     assert rec["on_behalf_of_claimed"] == "supervisor.1"
+    _no_token_text(caplog, token)
+
+
+def test_service_account_with_link_control_grant_can_sever(url, key, caplog):
+    token = mint(key, sub="service-granted")
+    with caplog.at_level("INFO"):
+        code, _, _ = _post(url + PATH, token, SEVER)
+    assert code == 200
+    assert [c[0] for c in state["wan_calls"]] == ["/proxies/uplink-region-east"]
+    recs = _decisions(caplog)
+    assert len(recs) == 1
+    rec = recs[0]
+    assert rec["outcome"] == "allow" and rec["action"] == "link.sever"
+    assert rec["via"] == "service-token" and rec["client"] == CLIENT
+    assert rec["role"] == "edge-operator" and rec["grants"] == ["link_control"]
+    assert rec["allowed_by"] == "grant:link_control"
+    _no_token_text(caplog, token)
+
+
+def test_service_account_without_the_grant_is_403_and_recorded(url, key, caplog):
+    token = mint(key, sub="service-ungranted")
+    with caplog.at_level("INFO"):
+        code, _, _ = _post(url + PATH, token, SEVER)
+    assert code == 403 and state["wan_calls"] == []
+    recs = _decisions(caplog)
+    assert len(recs) == 1 and recs[0]["outcome"] == "deny"
+    assert recs[0]["via"] == "service-token" and recs[0]["grants"] == []
     _no_token_text(caplog, token)
 
 
