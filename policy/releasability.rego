@@ -184,6 +184,24 @@ default role := "observer"
 
 role := subject_record.role
 
+# ---------------------------------------------------------------------------
+# grants — named permissions held beside the one role
+# ---------------------------------------------------------------------------
+# A grant is ONE named permission a subject holds in addition to its single
+# role. It is not a second job role: the role stays the one coarse affordance
+# axis, and a grant adds a single capability without minting a new role for it.
+# `link_control` is the first grant. ONLY the gateway's link gate (the PEP)
+# reads it; nothing in this policy's allow or filter consults it, so a grant
+# changes no nation, no hold and no allow decision.
+#
+# Total, like every other decision field: no `grants` field reads `[]`, a
+# non-array value (string, object, number) reads `[]`, and an array keeps only
+# its string entries, de-duplicated and sorted. A malformed row must never make
+# the decision object undefined, which the gateway would report as a PDP outage.
+default grants := []
+
+grants := sort({g | some g in subject_record.grants; is_string(g)}) if is_array(subject_record.grants)
+
 default corpus_version := "unversioned"
 
 corpus_version := data.openddil.version
@@ -270,6 +288,8 @@ decision := {
 	"corpus_version": corpus_version,
 	# The second axis. Affordances, not rows — see the note above.
 	"role": role,
+	# Named permissions beside the role; only the PEP's link gate reads them. See the note above `grants`.
+	"grants": grants,
 	"subject_known": subject_known,
 	# ADR-0046 §7. Which record kinds this subject (ordinarily a destination)
 	# may receive. Total via its own default; see the note above `accepts`.

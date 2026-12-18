@@ -40,6 +40,16 @@ SUBJECT_ROLES = {
     "operator.1": "link-control",
     "linkctl.1": "link-control",
     "observer.1": "observer",
+    "granted.1": "edge-operator",
+    "ungranted.1": "edge-operator",
+    "supervisor.2": "supervisor",
+    "observer.2": "observer",
+}
+
+# Subject -> grants the fake PDP answers with. Absent means no grants key.
+SUBJECT_GRANTS = {
+    "granted.1": ["link_control"],
+    "observer.2": ["something_else"],
 }
 
 state = {
@@ -73,6 +83,8 @@ class FakeTopaz(BaseHTTPRequestHandler):
             "corpus_version": "c1",
             "role": role or "observer",
         }
+        if subject in SUBJECT_GRANTS:
+            x["grants"] = SUBJECT_GRANTS[subject]
         out = json.dumps({"response": {"result": [{"bindings": {"x": x}}]}}).encode()
         self.send_response(200)
         self.send_header("Content-Length", str(len(out)))
@@ -675,7 +687,8 @@ def test_observer_post_sever_is_refused_and_recorded(tier_url, caplog):
     assert code == 403
     out = json.loads(body)
     assert out["error"] == "forbidden"
-    assert out["reason"] == "changing a link needs one of the roles: link-control, supervisor"
+    assert out["reason"] == ("changing a link needs one of the roles: "
+                             "link-control, supervisor, or the link_control grant")
     assert state["wan_calls"] == []
     recs = _decisions(caplog)
     assert len(recs) == 1
@@ -771,3 +784,92 @@ def test_wan_control_roles_default_and_override(tier_url, monkeypatch):
     monkeypatch.setattr(pep, "WAN_CONTROL_ROLES", parsed)
     assert _post(tier_url + "/proxies/uplink", "operator.1", GOOD_BODY)[0] == 403
     assert _post(tier_url + "/proxies/uplink", "supervisor.1", GOOD_BODY)[0] == 200
+
+
+# --- the link_control grant --------------------------------------------------
+
+
+def test_edge_operator_with_the_grant_may_sever(tier_url, caplog):
+    with caplog.at_level("INFO"):
+        code, _ = _post(tier_url + "/proxies/uplink", "granted.1", GOOD_BODY)
+    assert code == 200
+    assert len(state["wan_calls"]) == 1
+    recs = _decisions(caplog)
+    assert len(recs) == 1
+    rec = recs[0]
+    assert rec["outcome"] == "allow"
+    assert rec["allowed_by"] == "grant:link_control"
+    assert rec["grants"] == ["link_control"]
+    assert rec["role"] == "edge-operator"
+
+
+def test_edge_operator_without_the_grant_is_refused(tier_url, caplog):
+    with caplog.at_level("INFO"):
+        code, body = _post(tier_url + "/proxies/uplink", "ungranted.1", GOOD_BODY)
+    assert code == 403
+    assert "link_control grant" in json.loads(body)["reason"]
+    assert state["wan_calls"] == []
+    recs = _decisions(caplog)
+    assert len(recs) == 1
+    assert recs[0]["outcome"] == "deny"
+    assert recs[0]["cause"] == "role not permitted to change a link"
+    assert recs[0]["grants"] == []
+    assert "allowed_by" not in recs[0]
+
+
+def test_supervisor_without_a_grant_is_allowed_by_role(tier_url, caplog):
+    with caplog.at_level("INFO"):
+        code, _ = _post(tier_url + "/proxies/uplink", "supervisor.1", GOOD_BODY)
+    assert code == 200
+    rec = _decisions(caplog)[0]
+    assert rec["allowed_by"] == "role"
+    assert rec["grants"] == []
+
+
+def test_a_role_that_matches_wins_over_the_grant(tier_url, caplog, monkeypatch):
+    import pep  # noqa: PLC0415
+    monkeypatch.setattr(pep, "WAN_CONTROL_ROLES", frozenset({"edge-operator"}))
+    with caplog.at_level("INFO"):
+        code, _ = _post(tier_url + "/proxies/uplink", "granted.1", GOOD_BODY)
+    assert code == 200
+    assert _decisions(caplog)[0]["allowed_by"] == "role"
+
+
+def test_observer_with_another_grant_is_refused(tier_url, caplog):
+    with caplog.at_level("INFO"):
+        code, _ = _post(tier_url + "/proxies/uplink", "observer.2", GOOD_BODY)
+    assert code == 403
+    assert state["wan_calls"] == []
+    rec = _decisions(caplog)[0]
+    assert rec["outcome"] == "deny" and rec["grants"] == ["something_else"]
+
+
+def test_toxics_by_an_edge_operator_with_the_grant_is_allowed(tier_url, caplog):
+    state["proxy_map"] = {EDGE_PROXY: _proxy(EDGE_PROXY)}
+    with caplog.at_level("INFO"):
+        code, _ = _toxics_post(tier_url, {"latency_ms": 100}, subject="granted.1")
+    assert code == 200
+    rec = _decisions(caplog)[0]
+    assert rec["outcome"] == "allow" and rec["action"] == "link.toxics"
+    assert rec["allowed_by"] == "grant:link_control"
+
+
+def test_a_grant_does_not_open_a_get_differently(tier_url):
+    state["proxy_map"] = {"uplink-region-east": {"name": "uplink-region-east",
+                                                 "enabled": True}}
+    code, _ = _get(tier_url + "/proxies/uplink", "ungranted.1")
+    assert code == 200
+
+
+@pytest.mark.parametrize("raw,want", [
+    (["link_control"], ["link_control"]),
+    (["b", "a", "b"], ["a", "b"]),
+    (["a", 7, None, {"x": 1}, ["y"], True], ["a"]),
+    ("link_control", []),
+    ({"link_control": True}, []),
+    (None, []),
+    (3, []),
+])
+def test_parse_grants(pep_factory, raw, want):
+    import pep  # noqa: PLC0415
+    assert pep._parse_grants(raw) == want

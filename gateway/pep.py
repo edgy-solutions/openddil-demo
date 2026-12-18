@@ -1484,12 +1484,27 @@ def ask_topaz(subject: str) -> dict:
             # decision into an unparseable answer the PEP reports as an
             # outage.
             "role": bindings.get("role", "observer"),
+            # NAMED PERMISSIONS BESIDE THE ROLE, read only by the link gate.
+            # Absent (an older bundle) or malformed reads as none and is
+            # NEVER an AuthzUnavailable: a grant can only widen the link
+            # gate, so a bad shape must read as "no grant", not as a PDP
+            # outage that would lock every request out. Never logged here.
+            "grants": _parse_grants(bindings.get("grants", [])),
             "subject_known": bool(bindings["subject_known"]),
         }
     except AuthzUnavailable:
         raise
     except Exception as exc:  # noqa: BLE001
         raise AuthzUnavailable(f"unparseable topaz answer: {exc}") from exc
+
+
+def _parse_grants(raw) -> list:
+    """A subject's grants from the PDP's answer: sorted, de-duplicated strings.
+    Non-string entries are dropped; any value that is not a list reads as no
+    grants. It never raises, and never quotes the value."""
+    if not isinstance(raw, list):
+        return []
+    return sorted({g for g in raw if isinstance(g, str)})
 
 
 def _parse_holds(raw) -> dict:
@@ -1722,6 +1737,10 @@ def _parse_roles_csv(raw: str) -> frozenset:
 # own users-file entry with this role.
 WAN_CONTROL_ROLES = _parse_roles_csv(os.getenv(
     "OPENDDIL_WAN_CONTROL_ROLES", "supervisor,link-control"))
+
+# The grant (decision["grants"], beside the one role) that also lets a subject
+# change a link. Read only by the link gate; no env var, on purpose.
+LINK_CONTROL_GRANT = "link_control"
 
 
 # The five adapter ops stay open to any known subject. Every other POST op
@@ -4660,10 +4679,12 @@ class Pep(BaseHTTPRequestHandler):
         # token or a header value.
         decision_id = new_decision_id()
         role = decision.get("role")
+        grants = decision.get("grants") or []
         record_fields = {}
         if method == "POST":
             record_fields = dict(
                 decision_id=decision_id, subject=subject, role=role,
+                grants=grants,
                 resource=path, action=_wan_action(enabled, toxics),
                 proxy=proxy_name, via=via,
                 policy_version=decision.get("policy_version"),
@@ -4672,9 +4693,14 @@ class Pep(BaseHTTPRequestHandler):
                 record_fields["enabled"] = enabled
             if toxics is not None:
                 record_fields["toxics"] = toxics
-            if role not in WAN_CONTROL_ROLES:
+            if role in WAN_CONTROL_ROLES:
+                record_fields["allowed_by"] = "role"
+            elif LINK_CONTROL_GRANT in grants:
+                record_fields["allowed_by"] = "grant:" + LINK_CONTROL_GRANT
+            else:
                 reason = ("changing a link needs one of the roles: "
-                          + ", ".join(sorted(WAN_CONTROL_ROLES)))
+                          + ", ".join(sorted(WAN_CONTROL_ROLES))
+                          + ", or the " + LINK_CONTROL_GRANT + " grant")
                 log.warning("GATEWAY REFUSED ref=%s cause=role not permitted to change "
                             "a link user=%s role=%s resource=%s", decision_id, subject,
                             role, path)
