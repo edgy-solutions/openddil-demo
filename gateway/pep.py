@@ -40,10 +40,16 @@ action with a blast radius (severing or restoring a tier's uplink). A link
 is a child tier's uplink to its parent, one toxiproxy proxy each. A PEP
 addresses only its own uplink and the uplinks of its direct children; any
 other path is a 404. No session is a 401; a subject the PDP does not know
-is a 403; any known subject is forwarded to the DDIL sever mechanism. Both
-GET and POST are gated -- a read of a link's state is no less a capability
-than flipping it. The same route also sets a link's latency, jitter and
-bandwidth, and the listing shows them.
+is a 403. Both GET and POST need a session and a subject the PDP knows --
+a read of a link's state is no less a capability than flipping it -- but
+only a POST (sever, restore, or the latency/jitter/bandwidth toxics) also
+needs the PDP's role for the subject to be one of
+OPENDDIL_WAN_CONTROL_ROLES (default supervisor,link-control); any known
+subject may read. A POST whose role is not listed is a 403 and nothing goes
+upstream. Every POST that gets as far as the role check is recorded as one
+decision, allowed or refused, so a link change always has a record. The same
+route also sets a link's latency, jitter and bandwidth, and the listing
+shows them.
 
 THE EXERCISE CONTROL ROUTE (GET /exercise/status, POST /exercise/op/<op>)
 is demo apparatus gated exactly like the WAN control route: no session is
@@ -1645,7 +1651,9 @@ def _parse_csv_ordered(value: str) -> tuple[str, ...]:
 # A link is a child tier's uplink to its parent: one toxiproxy proxy named
 # "uplink-<child id>". This PEP may address its own uplink and the uplinks
 # of its DIRECT children, and nothing else. Any subject the PDP knows may
-# read and flip them; there is no role gate.
+# READ them (GET). Changing one (a POST: sever, restore or toxics) needs the
+# PDP's role for the subject to be in OPENDDIL_WAN_CONTROL_ROLES, and every
+# such POST is recorded as a decision, allowed or refused.
 #
 # OPENDDIL_WAN_UPLINK: this tier's own proxy name, e.g. "uplink-region-east".
 # `/proxies/uplink` resolves to it, so the frontend never needs to learn
@@ -1702,6 +1710,18 @@ EXERCISE_OP_TIMEOUT_S = 30.0
 
 def _parse_roles_csv(raw: str) -> frozenset:
     return frozenset(r.strip() for r in raw.split(",") if r.strip())
+
+
+# Roles that may change a link (POST /proxies/...: sever, restore, toxics).
+# Reading stays open to any PDP-known subject. There are two defaults on
+# purpose: `supervisor` is the human login that already gates the exercise
+# sequences, and `link-control` is a role for a service account that grants
+# nothing else (the exercises' own account). The PDP gives each subject ONE
+# role (decision["role"], policy/releasability.rego `role :=
+# subject_record.role`, default `observer`), so a service account needs its
+# own users-file entry with this role.
+WAN_CONTROL_ROLES = _parse_roles_csv(os.getenv(
+    "OPENDDIL_WAN_CONTROL_ROLES", "supervisor,link-control"))
 
 
 # The five adapter ops stay open to any known subject. Every other POST op
@@ -3218,6 +3238,18 @@ def _wan_upstream(method: str, path: str, body: dict | None = None) -> tuple[int
         return exc.code, exc.read()
 
 
+# What _apply_link_toxics answers on a connection-level fault, so the route
+# can tell a transport fault from an upstream's own 502.
+_WAN_UPSTREAM_DOWN = b"wan control upstream unavailable"
+
+
+def _wan_action(enabled, toxics) -> str:
+    """The decision record's action word for a link-control POST body."""
+    if toxics is not None:
+        return "link.toxics"
+    return "link.restore" if enabled else "link.sever"
+
+
 def _apply_link_toxics(proxy_name: str, toxics: dict, subject: str = "") -> tuple[int, bytes]:
     """Make the proxy's two fixed toxics match `toxics` (the complete desired
     state): read the proxy, then create, update or delete each toxic. The
@@ -4583,15 +4615,27 @@ class Pep(BaseHTTPRequestHandler):
                 return
 
         # Step: the principal. No session -> 401, nothing forwarded.
+        via = "session" if AUTH_MODE == "oidc" else "header"
         try:
             subject, _principal, _session = self._resolve_principal()
         except oidc.AuthError:
+            if method == "POST":
+                # A refused change is always one DECISION line, even with no
+                # subject to name. Status and body are the same as ever.
+                ref = new_decision_id()
+                log.warning("GATEWAY REFUSED (PRE-PDP) ref=%s cause=no authenticated "
+                            "subject user=<none> resource=%s", ref, path)
+                record_decision(decision_id=ref, outcome="deny",
+                                cause="no authenticated subject", subject=None,
+                                resource=path, via=via,
+                                action=_wan_action(enabled, toxics))
             self._send(401, json.dumps({"error": "no authenticated subject"}).encode(),
                        [("Content-Type", "application/json")])
             return
 
         # Step: Topaz, applied verbatim -- this file contains no
-        # authorization logic. Only subject_known is read here.
+        # authorization logic. subject_known gates every request; `role`
+        # gates a POST (below).
         try:
             decision = ask_topaz(subject)
         except AuthzUnavailable as exc:
@@ -4608,12 +4652,51 @@ class Pep(BaseHTTPRequestHandler):
             self._send_wan_listing(subject)
             return
 
+        # Step: the role gate, POST only. GET (the listing, one link's state)
+        # was served above for any known subject. Every POST that gets here
+        # is recorded exactly once below -- refused for role, or allowed and
+        # forwarded -- with the same common fields, so a link change can
+        # always be found in the decision log. Nothing here ever holds a
+        # token or a header value.
+        decision_id = new_decision_id()
+        role = decision.get("role")
+        record_fields = {}
+        if method == "POST":
+            record_fields = dict(
+                decision_id=decision_id, subject=subject, role=role,
+                resource=path, action=_wan_action(enabled, toxics),
+                proxy=proxy_name, via=via,
+                policy_version=decision.get("policy_version"),
+                corpus_version=decision.get("corpus_version"))
+            if enabled is not None:
+                record_fields["enabled"] = enabled
+            if toxics is not None:
+                record_fields["toxics"] = toxics
+            if role not in WAN_CONTROL_ROLES:
+                reason = ("changing a link needs one of the roles: "
+                          + ", ".join(sorted(WAN_CONTROL_ROLES)))
+                log.warning("GATEWAY REFUSED ref=%s cause=role not permitted to change "
+                            "a link user=%s role=%s resource=%s", decision_id, subject,
+                            role, path)
+                record_decision(outcome="deny",
+                                cause="role not permitted to change a link",
+                                **record_fields)
+                self._send(403, json.dumps({"error": "forbidden",
+                                            "reason": reason}).encode(),
+                           [("Content-Type", "application/json")])
+                return
+
         if toxics is not None:
             status, body_bytes = _apply_link_toxics(proxy_name, toxics, subject)
-            log.info("WAN TOXICS subject=%s proxy=%s latency_ms=%s jitter_ms=%s "
-                     "bandwidth_kb_s=%s upstream_status=%s", subject, proxy_name,
-                     toxics["latency_ms"], toxics["jitter_ms"], toxics["bandwidth_kb_s"],
-                     status)
+            log.info("WAN TOXICS decision_id=%s subject=%s proxy=%s latency_ms=%s "
+                     "jitter_ms=%s bandwidth_kb_s=%s upstream_status=%s", decision_id,
+                     subject, proxy_name, toxics["latency_ms"], toxics["jitter_ms"],
+                     toxics["bandwidth_kb_s"], status)
+            if status == 502 and _WAN_UPSTREAM_DOWN in body_bytes:
+                record_decision(outcome="allow", upstream_error="upstream unavailable",
+                                **record_fields)
+            else:
+                record_decision(outcome="allow", upstream_status=status, **record_fields)
             self._send(status, body_bytes, [("Content-Type", "application/json")])
             return
 
@@ -4642,13 +4725,22 @@ class Pep(BaseHTTPRequestHandler):
             upstream_body = exc.read()
         except Exception as exc:  # noqa: BLE001 -- a transport fault, not a deny
             log.error("wan control upstream error subject=%s: %s", subject, exc)
+            if method == "POST":
+                # An upstream fault is not a policy deny: the change was
+                # allowed, it just did not land. Same shape as the
+                # manual-ask route's upstream_error record.
+                record_decision(outcome="allow", upstream_error="upstream unavailable",
+                                **record_fields)
             self._send(502, json.dumps({"error": "wan control upstream unavailable"}).encode(),
                        [("Content-Type", "application/json")])
             return
 
         if method == "POST":
-            log.info("WAN CONTROL subject=%s proxy=%s enabled=%s upstream_status=%s",
-                     subject, proxy_name, enabled, upstream_status)
+            log.info("WAN CONTROL decision_id=%s subject=%s proxy=%s enabled=%s "
+                     "upstream_status=%s", decision_id, subject, proxy_name, enabled,
+                     upstream_status)
+            record_decision(outcome="allow", upstream_status=upstream_status,
+                            **record_fields)
         self._send(upstream_status, upstream_body, [("Content-Type", "application/json")])
 
     def _send_wan_listing(self, subject: str) -> None:

@@ -2,8 +2,9 @@
 through the real PEP handler.
 
 A link is a child tier's uplink to its parent. A PEP addresses its own
-uplink and its direct children's, any PDP-known subject may read and flip
-them (no role gate), and everything else is a 404. This checks the route
+uplink and its direct children's, any PDP-known subject may read them, a
+change (POST) needs a role in OPENDDIL_WAN_CONTROL_ROLES and is recorded as
+a decision either way, and everything else is a 404. This checks the route
 table for a root and a tier configuration, the gate order (401, 503, 403
 for an unknown subject), the listing's shape, and that an admitted request
 is forwarded verbatim (method, body, User-Agent) with the upstream's own
@@ -34,7 +35,11 @@ import pytest
 # exactly like policy/users.yaml's own default-deny.
 SUBJECT_ROLES = {
     "supervisor.1": "supervisor",
-    "operator.1": "edge-operator",
+    # The admitted subject for the forwarding tests below: a role that
+    # OPENDDIL_WAN_CONTROL_ROLES lists by default, so they keep passing.
+    "operator.1": "link-control",
+    "linkctl.1": "link-control",
+    "observer.1": "observer",
 }
 
 state = {
@@ -639,3 +644,130 @@ def test_tier_uplink_toxics_target_own_proxy(tier_url):
     assert code == 200
     assert _calls() == [("GET", "/proxies/uplink-region-east"),
                         ("POST", "/proxies/uplink-region-east/toxics")]
+
+
+# --- the role gate and the decision record ----------------------------------
+
+def _decisions(caplog) -> list[dict]:
+    out = []
+    for r in caplog.records:
+        msg = r.getMessage()
+        if msg.startswith("DECISION "):
+            out.append(json.loads(msg[len("DECISION "):]))
+    return out
+
+
+def test_observer_get_listing_and_one_link_still_forwarded(tier_url, caplog):
+    state["proxy_map"] = {"uplink-region-east": {"name": "uplink-region-east",
+                                                 "enabled": True}}
+    with caplog.at_level("INFO"):
+        code, _ = _get(tier_url + "/proxies/", "observer.1")
+        code_one, _ = _get(tier_url + "/proxies/uplink", "observer.1")
+    assert code == 200 and code_one == 200
+    assert [c["method"] for c in state["wan_calls"]] == ["GET", "GET"]
+    # Reads are not changes: no new record.
+    assert _decisions(caplog) == []
+
+
+def test_observer_post_sever_is_refused_and_recorded(tier_url, caplog):
+    with caplog.at_level("INFO"):
+        code, body = _post(tier_url + "/proxies/uplink", "observer.1", GOOD_BODY)
+    assert code == 403
+    out = json.loads(body)
+    assert out["error"] == "forbidden"
+    assert out["reason"] == "changing a link needs one of the roles: link-control, supervisor"
+    assert state["wan_calls"] == []
+    recs = _decisions(caplog)
+    assert len(recs) == 1
+    assert recs[0]["outcome"] == "deny"
+    assert recs[0]["cause"] == "role not permitted to change a link"
+    assert recs[0]["action"] == "link.sever"
+    assert recs[0]["role"] == "observer"
+    assert recs[0]["subject"] == "observer.1"
+    assert recs[0]["via"] == "header"
+
+
+def test_supervisor_post_sever_is_forwarded_and_recorded(tier_url, caplog):
+    state["wan_status"] = 207
+    with caplog.at_level("INFO"):
+        code, _ = _post(tier_url + "/proxies/uplink", "supervisor.1", GOOD_BODY)
+    assert code == 207
+    assert len(state["wan_calls"]) == 1
+    recs = _decisions(caplog)
+    assert len(recs) == 1
+    rec = recs[0]
+    assert rec["outcome"] == "allow"
+    assert rec["action"] == "link.sever"
+    assert rec["enabled"] is False
+    assert rec["upstream_status"] == 207
+    assert rec["role"] == "supervisor"
+    assert rec["proxy"] == "uplink-region-east"
+    assert rec["resource"] == "/proxies/uplink"
+    assert rec["policy_version"] == "p1" and rec["corpus_version"] == "c1"
+    # The plain line joins to the record by decision_id.
+    msgs = [r.getMessage() for r in caplog.records if "WAN CONTROL" in r.getMessage()]
+    assert msgs and "decision_id=" + rec["decision_id"] in msgs[0]
+
+
+def test_link_control_role_may_restore(tier_url, caplog):
+    with caplog.at_level("INFO"):
+        code, _ = _post(tier_url + "/proxies/uplink", "linkctl.1", {"enabled": True})
+    assert code == 200
+    recs = _decisions(caplog)
+    assert len(recs) == 1
+    assert recs[0]["outcome"] == "allow" and recs[0]["action"] == "link.restore"
+    assert recs[0]["enabled"] is True and recs[0]["role"] == "link-control"
+
+
+def test_toxics_refused_for_observer_allowed_for_supervisor(tier_url, caplog):
+    state["proxy_map"] = {EDGE_PROXY: _proxy(EDGE_PROXY)}
+    with caplog.at_level("INFO"):
+        code, _ = _toxics_post(tier_url, {"latency_ms": 100}, subject="observer.1")
+        assert code == 403
+        assert state["wan_calls"] == []
+        code, _ = _toxics_post(tier_url, {"latency_ms": 100}, subject="supervisor.1")
+        assert code == 200
+    recs = _decisions(caplog)
+    assert [(r["outcome"], r["action"]) for r in recs] == [
+        ("deny", "link.toxics"), ("allow", "link.toxics")]
+    assert recs[1]["toxics"]["latency_ms"] == 100
+    assert recs[1]["upstream_status"] == 200
+    assert "enabled" not in recs[1]
+    msgs = [r.getMessage() for r in caplog.records if "WAN TOXICS" in r.getMessage()]
+    assert len(msgs) == 1 and "decision_id=" + recs[1]["decision_id"] in msgs[0]
+
+
+def test_upstream_fault_on_allowed_post_is_502_and_recorded(tier_url, caplog, monkeypatch):
+    import pep  # noqa: PLC0415
+    monkeypatch.setattr(pep, "WAN_CONTROL_URL", "http://127.0.0.1:1")
+    with caplog.at_level("INFO"):
+        code, _ = _post(tier_url + "/proxies/uplink", "supervisor.1", GOOD_BODY)
+    assert code == 502
+    recs = _decisions(caplog)
+    assert len(recs) == 1
+    assert recs[0]["outcome"] == "allow"
+    assert recs[0]["upstream_error"] == "upstream unavailable"
+    assert "upstream_status" not in recs[0]
+
+
+def test_post_with_no_subject_is_401_and_recorded(tier_url, caplog):
+    with caplog.at_level("INFO"):
+        code, body = _post(tier_url + "/proxies/uplink", None, GOOD_BODY)
+    assert code == 401
+    assert json.loads(body) == {"error": "no authenticated subject"}
+    recs = _decisions(caplog)
+    assert len(recs) == 1
+    assert recs[0]["outcome"] == "deny" and recs[0]["subject"] is None
+    assert state["wan_calls"] == []
+
+
+def test_wan_control_roles_default_and_override(tier_url, monkeypatch):
+    import pep  # noqa: PLC0415
+    assert pep.WAN_CONTROL_ROLES == frozenset({"supervisor", "link-control"})
+    # The env var is read once at import through the roles parser; an
+    # override is that parser's output.
+    parsed = pep._parse_roles_csv(" edge-operator , supervisor,,")
+    assert parsed == frozenset({"edge-operator", "supervisor"})
+    monkeypatch.setattr(pep, "WAN_CONTROL_ROLES", parsed)
+    assert _post(tier_url + "/proxies/uplink", "operator.1", GOOD_BODY)[0] == 403
+    assert _post(tier_url + "/proxies/uplink", "supervisor.1", GOOD_BODY)[0] == 200
