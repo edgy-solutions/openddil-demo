@@ -611,3 +611,89 @@ def test_the_ignored_line_is_not_logged_for_a_set_the_door_uses(env, monkeypatch
     with caplog.at_level(logging.INFO, logger=pep.log.name):
         pep._load_label_policy_at_start()
     assert not any("set and ignored" in r.getMessage() for r in caplog.records)
+
+
+# --- holder-scoped widening: stewards reach both doors -----------------------
+@pytest.fixture
+def holder_door(door, monkeypatch, tmp_path):
+    """The door under a policy whose holder dimension names `regional-operator` as holder-scoped
+    and `supervisor` as central; the subject `op-reg` is a steward of H1 only."""
+    pol = json.loads((DATA / "policy-first-dimension.json").read_text())
+    dim = pol["policy"]["dimensions"][1]
+    dim["widen_roles"], dim["holder_widen_roles"] = ["supervisor"], ["regional-operator"]
+    (tmp_path / "p.json").write_text(json.dumps(pol))
+    for name in ("policy-nation-only.json", "policy-nation-only-other.json"):
+        (tmp_path / name).write_bytes((DATA / name).read_bytes())
+    (tmp_path / "policy-first-dimension.json").write_text(json.dumps(pol))
+    (tmp_path / "set.json").write_text((DATA / "policy-set-after.json").read_text())
+    pep = state["pep"]
+    monkeypatch.setattr(pep, "DOOR_POLICIES", pep._load_label_policy_set(str(tmp_path / "set.json")))
+    state["stewards"] = {"op-reg": {H: ["H1"]}}
+    state["decl_rows"][0]["dims"] = json.dumps({H: ["H1", "H2"]})
+    yield door
+    state.pop("stewards", None)
+
+
+def test_amend_by_a_steward_removing_their_value_is_holder_authority(holder_door):
+    status, out = _amend(holder_door, "op-reg", dims={H: ["H2"]}, reason="H1 left")
+    assert status == 201, out
+    [rec] = _intake_calls(INTAKE_PATH)
+    assert rec["dims"] == {H: ["H2"]} and rec["authority"] == {H: "holder"}
+    assert out["amended"]["authority"] == {H: "holder"}
+
+
+def test_amend_by_a_steward_removing_another_value_is_refused(holder_door):
+    status, out = _amend(holder_door, "op-reg", dims={H: ["H1"]}, reason="x")
+    assert (status, out["cause"]) == (400, f"value_not_stewarded: {H}"), out
+    assert not _intake_calls(INTAKE_PATH)
+
+
+def test_amend_by_a_central_role_records_central_authority(holder_door):
+    status, out = _amend(holder_door, "sup", dims={H: ["H2"]}, reason="central")
+    assert status == 201, out
+    assert _intake_calls(INTAKE_PATH)[0]["authority"] == {H: "central"}
+
+
+def test_amend_without_a_widening_carries_no_authority(holder_door):
+    state["decl_rows"][0]["dims"] = json.dumps({H: ["H1"]})
+    status, out = _amend(holder_door, "op-reg", dims={H: ["H1", "H2"]})
+    assert status == 201, out
+    assert "authority" not in _intake_calls(INTAKE_PATH)[0]
+    assert "authority" not in out["amended"]
+
+
+def test_declare_passes_stewards_a_first_removal_is_still_refused_for_a_steward(holder_door):
+    # A first declaration has nothing stored to remove from, so a steward has no
+    # holder authority to use; an empty first value is a central widening only.
+    status, out = _declare_dims(holder_door, "op-reg", dims={H: []})
+    assert (status, out["cause"]) == (400, f"value_not_stewarded: {H}"), out
+    assert not _intake_calls(INTAKE_PATH)
+    status, out = _declare_dims(holder_door, "op-reg", dims={H: ["H2"]})
+    assert status == 201, out
+    assert "authority" not in _intake_calls(INTAKE_PATH)[0]
+
+
+def test_declare_by_a_central_role_records_central_authority(holder_door):
+    status, out = _declare_dims(holder_door, "sup", dims={H: []})
+    assert status == 201, out
+    assert _intake_calls(INTAKE_PATH)[0]["authority"] == {H: "central"}
+
+
+def test_the_decision_line_names_authority_and_no_value(holder_door, caplog):
+    with caplog.at_level(logging.DEBUG):
+        assert _amend(holder_door, "op-reg", dims={H: ["H2"]}, reason="H1 left")[0] == 201
+        state["pep"]._amend_pending.clear()
+        assert _declare_dims(holder_door, "sup", dims={H: []})[0] == 201
+    lines = [r.getMessage() for r in caplog.records]
+    assert any(f"widened={H} authority={H}:holder" in m for m in lines), lines
+    assert any(f"widened={H} authority={H}:central" in m for m in lines), lines
+    stewards_line = [m for m in lines if "stewards" in m.lower()]
+    assert not stewards_line, stewards_line
+    assert not [m for m in lines if re.search(r"\bH[12]\b", m)], lines
+
+
+def test_a_decision_with_no_widening_names_no_authority(door, caplog):
+    with caplog.at_level(logging.INFO):
+        assert _declare_dims(door, "op-atl")[0] == 201
+    lines = [r.getMessage() for r in caplog.records if "DECISION" in r.getMessage()]
+    assert any("widened=- authority=-" in m for m in lines), lines
