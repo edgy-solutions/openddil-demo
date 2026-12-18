@@ -82,6 +82,8 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+
+from tls_context import tls_context
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import NamedTuple
@@ -711,7 +713,7 @@ def _delete_handle_upstream(handle: str) -> str:
     and the idle sweep both use it, so their outcome mapping cannot drift."""
     req = urllib.request.Request(_shape_delete_url(handle), method="DELETE")
     try:
-        with urllib.request.urlopen(req, timeout=10):
+        with urllib.request.urlopen(req, timeout=10, context=tls_context()):
             return "deleted"
     except urllib.error.HTTPError as exc:
         return {404: "not_found", 405: "refused"}.get(exc.code, "upstream_error")
@@ -1075,7 +1077,7 @@ def _el_grace_expired(view: tuple) -> None:
             # Handle alone: with a table, Electric matches the whole-table definition, not this view's.
             req = urllib.request.Request(_shape_delete_url(handle), method="DELETE")
             try:
-                with urllib.request.urlopen(req, timeout=10):
+                with urllib.request.urlopen(req, timeout=10, context=tls_context()):
                     outcome = "deleted"
             except Exception as exc:  # noqa: BLE001
                 log.error("element view delete failed: %s", _scrub(exc))
@@ -1339,7 +1341,7 @@ def _screen_collect(path: str, base_params: list, principal: str, view: tuple):
                    else max(SCREEN_MIN_POLL_S, deadline - time.monotonic()))
         url = _electric_url(path, fixed + list(cur.items()))
         try:
-            with urllib.request.urlopen(url, timeout=timeout) as resp:
+            with urllib.request.urlopen(url, timeout=timeout, context=tls_context()) as resp:
                 raw = resp.read()
                 got = [(k, v) for k, v in resp.headers.items()
                        if k.lower().startswith("electric-")]
@@ -1437,7 +1439,7 @@ def ask_topaz(subject: str) -> dict:
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=TOPAZ_TIMEOUT) as resp:
+        with urllib.request.urlopen(req, timeout=TOPAZ_TIMEOUT, context=tls_context()) as resp:
             if resp.status != 200:
                 raise AuthzUnavailable(f"topaz returned HTTP {resp.status}")
             payload = json.load(resp)
@@ -2709,7 +2711,7 @@ def _follow_shape(table: str, where: str, columns: list[str] | None,
         status = 0
         resp_headers = None
         try:
-            with urllib.request.urlopen(url, timeout=min(10, remaining)) as resp:
+            with urllib.request.urlopen(url, timeout=min(10, remaining), context=tls_context()) as resp:
                 status = resp.status
                 resp_headers = resp.headers
                 if status == 200:
@@ -3008,7 +3010,7 @@ def _reports_pane(asset_ids: list[str]) -> tuple[str, dict | None]:
     url = f"{EGRESS_PANE}/reports/states?" + urllib.parse.urlencode(
         [("asset_id", i) for i in asset_ids])
     try:
-        with urllib.request.urlopen(url, timeout=15) as resp:
+        with urllib.request.urlopen(url, timeout=15, context=tls_context()) as resp:
             if resp.status != 200:
                 return reports_view.DOOR_UNREACHABLE, None
             payload = json.loads(resp.read())
@@ -3247,7 +3249,7 @@ def _wan_upstream(method: str, path: str, body: dict | None = None) -> tuple[int
     req = urllib.request.Request(WAN_CONTROL_URL + path, data=data,
                                  headers=headers, method=method)
     try:
-        with urllib.request.urlopen(req, timeout=5) as resp:
+        with urllib.request.urlopen(req, timeout=5, context=tls_context()) as resp:
             return resp.status, resp.read()
     except urllib.error.HTTPError as exc:
         return exc.code, exc.read()
@@ -3868,7 +3870,7 @@ class Pep(BaseHTTPRequestHandler):
             headers={"Content-Type": "application/json"}, method="POST",
         )
         try:
-            with urllib.request.urlopen(req, timeout=15):
+            with urllib.request.urlopen(req, timeout=15, context=tls_context()):
                 pass  # 2xx -- urlopen raises HTTPError for anything else
         except urllib.error.HTTPError as exc:
             self._cm_deny(502, f"cm-intake returned HTTP {exc.code}", subject=subject,
@@ -4025,7 +4027,7 @@ class Pep(BaseHTTPRequestHandler):
             headers={"Content-Type": "application/json"}, method="POST",
         )
         try:
-            with urllib.request.urlopen(req, timeout=15):
+            with urllib.request.urlopen(req, timeout=15, context=tls_context()):
                 pass
         except urllib.error.HTTPError as exc:
             self._cm_deny(502, f"cm-intake returned HTTP {exc.code}", subject=subject,
@@ -4387,7 +4389,7 @@ class Pep(BaseHTTPRequestHandler):
             req = urllib.request.Request(url, data=json.dumps(obj).encode(),
                                          headers={"Content-Type": "application/json"},
                                          method="POST")
-            with urllib.request.urlopen(req, timeout=15):
+            with urllib.request.urlopen(req, timeout=15, context=tls_context()):
                 pass
 
         try:
@@ -4759,7 +4761,7 @@ class Pep(BaseHTTPRequestHandler):
             headers=req_headers, method=method,
         )
         try:
-            with urllib.request.urlopen(req, timeout=5) as resp:
+            with urllib.request.urlopen(req, timeout=5, context=tls_context()) as resp:
                 upstream_status = resp.status
                 upstream_body = resp.read()
         except urllib.error.HTTPError as exc:
@@ -4840,7 +4842,7 @@ class Pep(BaseHTTPRequestHandler):
             headers={"User-Agent": "openddil-pep"}, method="GET",
         )
         try:
-            with urllib.request.urlopen(req, timeout=5) as resp:
+            with urllib.request.urlopen(req, timeout=5, context=tls_context()) as resp:
                 proxies = json.loads(resp.read())
             if not isinstance(proxies, dict):
                 raise ValueError("upstream listing is not an object")
@@ -5014,7 +5016,7 @@ class Pep(BaseHTTPRequestHandler):
         else:
             timeout = EXERCISE_STATUS_TIMEOUT_S
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
+            with urllib.request.urlopen(req, timeout=timeout, context=tls_context()) as resp:
                 upstream_status = resp.status
                 upstream_body = resp.read()
         except urllib.error.HTTPError as exc:
@@ -5574,7 +5576,7 @@ class Pep(BaseHTTPRequestHandler):
                        [("Content-Type", "application/json")])
 
         try:
-            with urllib.request.urlopen(url, timeout=15) as resp:
+            with urllib.request.urlopen(url, timeout=15, context=tls_context()) as resp:
                 status = resp.status
                 raw = resp.read()
         except urllib.error.HTTPError as exc:
@@ -5688,7 +5690,7 @@ class Pep(BaseHTTPRequestHandler):
 
         url = f"{EGRESS_PANE}/cases?" + urllib.parse.urlencode({"asset_id": asset_id})
         try:
-            with urllib.request.urlopen(url, timeout=15) as resp:
+            with urllib.request.urlopen(url, timeout=15, context=tls_context()) as resp:
                 status = resp.status
                 raw = resp.read()
             cases_payload = json.loads(raw)
@@ -5781,7 +5783,7 @@ class Pep(BaseHTTPRequestHandler):
         url = f"{PICTURE_URL}/picture?" + urllib.parse.urlencode(
             {"event_id": event_id, "destination": dest})
         try:
-            with urllib.request.urlopen(url, timeout=15) as resp:
+            with urllib.request.urlopen(url, timeout=15, context=tls_context()) as resp:
                 status, body = resp.status, resp.read()
         except urllib.error.HTTPError as exc:
             status, body = exc.code, exc.read()
@@ -5800,7 +5802,7 @@ class Pep(BaseHTTPRequestHandler):
         no secret: Electric does not check it there and it carries no data."""
         try:
             try:
-                resp = urllib.request.urlopen(ELECTRIC + "/v1/health", timeout=10)
+                resp = urllib.request.urlopen(ELECTRIC + "/v1/health", timeout=10, context=tls_context())
             except urllib.error.HTTPError as herr:
                 resp = herr
             with resp:
@@ -6026,7 +6028,7 @@ class Pep(BaseHTTPRequestHandler):
                     screen_out = got
             if not screen:
                 try:
-                    resp = urllib.request.urlopen(url, timeout=30)
+                    resp = urllib.request.urlopen(url, timeout=30, context=tls_context())
                 except urllib.error.HTTPError as herr:
                     # A 409 is Electric's PROTOCOL answer, not a failure: the
                     # reset restarted Electric, the handle the page holds is

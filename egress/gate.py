@@ -50,6 +50,8 @@ import secrets
 import time
 import urllib.error
 import urllib.request
+
+from tls_context import tls_context
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Mapping
 
@@ -431,7 +433,7 @@ def ask_topaz(subject: str) -> dict[str, Any]:
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=TOPAZ_TIMEOUT) as resp:
+        with urllib.request.urlopen(req, timeout=TOPAZ_TIMEOUT, context=tls_context()) as resp:
             if resp.status != 200:
                 raise AuthzUnavailable(f"topaz returned HTTP {resp.status}")
             payload = json.load(resp)

@@ -24,6 +24,8 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+
+from tls_context import tls_context
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
@@ -39,7 +41,7 @@ _AUTH_FIELDS = ("token_url", "client_id", "client_secret_file")
 def _default_post(url: str, data: bytes, headers: Mapping[str, str]) -> tuple[int, bytes]:
     req = urllib.request.Request(url, data=data, headers=dict(headers), method="POST")
     try:
-        with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT_S) as resp:
+        with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT_S, context=tls_context()) as resp:
             return resp.status, resp.read()
     except urllib.error.HTTPError as exc:
         return exc.code, exc.read()

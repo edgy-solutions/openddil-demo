@@ -84,6 +84,8 @@ import sys
 import time
 import urllib.error
 import urllib.request
+
+from tls_context import tls_context
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
@@ -366,7 +368,7 @@ def _default_read_token(path: str) -> str | None:
 def _default_post(url: str, data: bytes, headers: Mapping[str, str]) -> tuple[int, bytes]:
     req = urllib.request.Request(url, data=data, headers=dict(headers), method="POST")
     try:
-        with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT_S) as resp:
+        with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT_S, context=tls_context()) as resp:
             return resp.status, resp.read()
     except urllib.error.HTTPError as exc:
         return exc.code, exc.read()

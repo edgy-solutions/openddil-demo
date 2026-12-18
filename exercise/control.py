@@ -55,13 +55,14 @@ import os
 import copy
 import posixpath
 import re
-import ssl
 import sys
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+
+from tls_context import tls_context
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -453,7 +454,7 @@ def _scrape_one(url: str, timeout: float = 5.0) -> float | None:
     the two cases this module never tells apart at the per-source level
     (per source: reachable with a rate, or unreachable/absent)."""
     try:
-        with urllib.request.urlopen(url, timeout=timeout) as resp:
+        with urllib.request.urlopen(url, timeout=timeout, context=tls_context()) as resp:
             text = resp.read().decode("utf-8", "replace")
     except Exception:  # noqa: BLE001 -- any failure here is "unreachable"
         return None
@@ -719,7 +720,7 @@ class KubeApi:
                 if ":" in host:
                     host = f"[{host}]"
                 base = f"https://{host}:{port}"
-                ctx = ssl.create_default_context(cafile=str(self.sa_dir / "ca.crt"))
+                ctx = tls_context(cafile=str(self.sa_dir / "ca.crt"))
             headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
             data = None
             if body is not None:
@@ -821,7 +822,7 @@ def count_open(url: str, timeout: float = PREFLIGHT_TIMEOUT_S) -> int:
     req = urllib.request.Request(
         url.rstrip("/") + "/query", data=json.dumps({"query": PREFLIGHT_SQL}).encode("utf-8"),
         method="POST", headers={"content-type": "application/json", "accept": "application/json"})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 -- chart-set URL
+    with urllib.request.urlopen(req, timeout=timeout, context=tls_context()) as resp:  # noqa: S310 -- chart-set URL
         data = json.loads(resp.read(65536))
     n = data["rows"][0]["n"]
     if isinstance(n, bool) or not isinstance(n, int) or n < 0:
@@ -1002,7 +1003,7 @@ class AppState:
         headers = {"Content-Type": "application/json", **(extra_headers or {})}
         req = urllib.request.Request(url, data=data, method=method, headers=headers)
         try:
-            with urllib.request.urlopen(req, timeout=5) as resp:
+            with urllib.request.urlopen(req, timeout=5, context=tls_context()) as resp:
                 resp.read()
                 return resp.status, None
         except urllib.error.HTTPError as exc:
@@ -1348,7 +1349,7 @@ class LoopSampler:
 
     def _fetch(self, url: str, metric: str, label: tuple[str, str]) -> float | None:
         try:
-            with urllib.request.urlopen(url, timeout=self.timeout) as resp:
+            with urllib.request.urlopen(url, timeout=self.timeout, context=tls_context()) as resp:
                 text = resp.read().decode("utf-8", "replace")
         except Exception:  # noqa: BLE001 -- any failure here is "unknown"
             return None
