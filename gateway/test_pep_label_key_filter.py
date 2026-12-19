@@ -706,11 +706,27 @@ def test_refresh_and_max_stale_are_independent(on, clock):
     assert on.row_filter({"nation": ["ATL"]}) == "false"
 
 
-# ---- labelled tables with no key column keep the nation rule ----------------
-KEYLESS = ("region_fleet_summary", "region_top_factors", "region_wear_trends",
-           "asset_registry")
+# ---- region class tables: class key, or the nation rule for a keyless row ----
+REGION = ("region_fleet_summary", "region_top_factors", "region_wear_trends")
 NATION_WHERE = ("(originator_nation IS NOT NULL AND originator_nation IN ('ATL', 'BDR')) "
                 "OR (releasable_to IS NOT NULL AND releasable_to && ARRAY['ATL', 'BDR']::text[])")
+NULL_RULE = "(label_key IS NULL AND (" + NATION_WHERE + "))"
+POLICY_ID = "urn:oid:1.3.6.1.4.1.32473.1"
+
+
+def _class_row(*release):
+    """A registry row for the class of `release` under the nation-only policy."""
+    from openddil_labels import rollup  # noqa: PLC0415
+
+    decl = _nation_only_policy().declaration
+    key, body = rollup.class_key({"nation": {"rollup": True, "release": list(release)}}, decl)
+    return {"label_key": key, "label": json.dumps(body)}, key
+
+
+def _nation_only_policy():
+    import pep  # noqa: PLC0415
+
+    return pep._load_label_policy(str(HERE / "testdata" / "policy-nation-only.json"))
 
 
 def _shape_read(caplog, table, subject="s-atl_bdr", client_where=None):
@@ -730,9 +746,10 @@ def _shape_read(caplog, table, subject="s-atl_bdr", client_where=None):
     return status, sent, (lines[-1] if lines else None)
 
 
-def test_the_keyless_list_is_the_four_tables(rig):
+def test_the_region_class_list_is_the_three_tables(rig):
     pep, _ = rig
-    assert pep.NATION_RULE_TABLES == frozenset(KEYLESS)
+    assert pep.REGION_CLASS_TABLES == frozenset(REGION)
+    assert not hasattr(pep, "NATION_RULE_TABLES")
 
 
 def test_nation_where_is_what_policy_predicate_builds(rig):
@@ -740,8 +757,8 @@ def test_nation_where_is_what_policy_predicate_builds(rig):
     assert pep.policy_predicate(["ATL", "BDR"]) == NATION_WHERE
 
 
-@pytest.mark.parametrize("table", KEYLESS)
-def test_keyless_table_switch_off_is_the_nation_rule(pep_url, caplog, table):
+@pytest.mark.parametrize("table", REGION + ("asset_registry",))
+def test_switch_off_all_four_use_the_nation_rule(pep_url, caplog, table):
     status, sent, d = _shape_read(caplog, table)
     assert status == 200
     assert sent == NATION_WHERE
@@ -749,35 +766,71 @@ def test_keyless_table_switch_off_is_the_nation_rule(pep_url, caplog, table):
     assert d["predicate"] == NATION_WHERE
 
 
-@pytest.mark.parametrize("table", KEYLESS)
-def test_keyless_table_switch_on_keeps_the_nation_rule(on, caplog, table):
+@pytest.mark.parametrize("table", REGION)
+def test_region_table_switch_on_no_class_key_is_the_nation_fallback_only(on, caplog, table):
     status, sent, d = _shape_read(caplog, table)
     assert status == 200
-    assert sent == NATION_WHERE
-    assert "label_key" not in sent
-    assert d["filter"] == "predicate" and "admitted_keys" not in d
-    assert d["predicate"] == NATION_WHERE
+    assert sent == NULL_RULE
+    assert d["filter"] == "class_key_or_predicate" and d["admitted_class_keys"] == 0
+    assert "admitted_keys" not in d
 
 
-@pytest.mark.parametrize("table", KEYLESS)
-def test_keyless_table_switch_on_composes_the_client_where(on, caplog, table):
-    status, sent, d = _shape_read(caplog, table, client_where="region_id = 'reg-1'")
+@pytest.mark.parametrize("table", REGION)
+def test_region_table_switch_on_reads_the_admitted_class_key(on, caplog, table):
+    atl, atl_key = _class_row("ATL")
+    bdr, bdr_key = _class_row("BDR")
+    cyr, cyr_key = _class_row("CRD")
+    state["registry"] = [atl, bdr, cyr]
+    status, sent, d = _shape_read(caplog, table, subject="s-atl")
     assert status == 200
-    assert NATION_WHERE in sent and "region_id = 'reg-1'" in sent
-    assert "label_key" not in sent
-    assert d["predicate"] == sent
+    assert sent == f"(label_key IN ('{atl_key}')) OR (label_key IS NULL AND (" \
+        "(originator_nation IS NOT NULL AND originator_nation IN ('ATL')) "\
+        "OR (releasable_to IS NOT NULL AND releasable_to && ARRAY['ATL']::text[])))"
+    assert bdr_key not in sent and cyr_key not in sent
+    assert d["filter"] == "class_key_or_predicate" and d["admitted_class_keys"] == 1
 
 
-@pytest.mark.parametrize("table", KEYLESS)
-def test_keyless_table_switch_on_ignores_the_registry(on, caplog, table):
-    """No registry row, so no key is admitted and a keyed table reads nothing;
-    these four are not decided by keys."""
-    state["registry"] = []
+@pytest.mark.parametrize("table", REGION)
+def test_region_table_decision_line_and_logs_never_carry_a_key(on, caplog, table):
+    row, key = _class_row("ATL")
+    state["registry"] = [row]
+    status, sent, d = _shape_read(caplog, table, subject="s-atl")
+    assert status == 200 and key in sent
+    assert "lk2:" not in d["predicate"] and "<admitted class keys>" in d["predicate"]
+    assert "label_key IS NULL AND" in d["predicate"]
+    assert key not in json.dumps(d)
+    assert key not in caplog.text
+
+
+def test_region_table_client_where_keeps_precedence(on, caplog):
+    row, key = _class_row("ATL", "BDR")
+    state["registry"] = [row]
+    status, sent, d = _shape_read(caplog, "region_fleet_summary",
+                                  client_where="region_id = 'reg-1'")
+    assert status == 200
+    assert sent == (f"(region_id = 'reg-1') AND ((label_key IN ('{key}')) OR {NULL_RULE})")
+    assert d["predicate"] == ("(region_id = 'reg-1') AND ((label_key IN (<admitted class keys>) "
+                              "OR (label_key IS NULL AND (" + NATION_WHERE + "))))")
+    assert key not in d["predicate"]
+
+
+def test_region_table_registry_unavailable_is_the_nation_fallback_only(on, caplog):
+    state["registry_error"] = True
     on._label_registry_cache = None
-    status, sent, _d = _shape_read(caplog, table)
-    assert status == 200 and sent == NATION_WHERE
+    status, sent, d = _shape_read(caplog, "region_fleet_summary")
+    assert status == 200 and sent == NULL_RULE
+    assert d["admitted_class_keys"] == 0
     status, sent, _d = _shape_read(caplog, "telemetry_latest_state")
     assert status == 200 and sent == "false"
+
+
+def test_asset_registry_is_read_by_the_per_asset_key_filter(on, caplog):
+    status, sent, d = _shape_read(caplog, "asset_registry")
+    assert status == 200
+    assert sent.startswith("label_key IN ('lk1:")
+    assert d["filter"] == "key" and d["admitted_keys"] > 0
+    assert "label_key IN (<admitted keys>)" in d["predicate"]
+    assert sent == on.row_filter({"nation": ["ATL", "BDR"]})
 
 
 def test_a_keyed_table_switch_on_still_filters_by_key(on, caplog):
@@ -788,14 +841,15 @@ def test_a_keyed_table_switch_on_still_filters_by_key(on, caplog):
     assert "label_key IN (<admitted keys>)" in d["predicate"]
 
 
-def test_keyless_table_switch_on_still_refuses_a_viewer_with_no_nation(on, caplog):
+def test_region_table_switch_on_still_refuses_a_viewer_with_no_nation(on, caplog):
     status, sent, _d = _shape_read(caplog, "region_fleet_summary", subject="s-empty")
     assert status == 403 and sent is None
 
 
 def test_row_filter_by_table(on):
     v = {"nation": ["ATL", "BDR"]}
-    for table in KEYLESS:
-        assert on.row_filter(v, table) == NATION_WHERE
-    assert on.row_filter(v, "telemetry_latest_state").startswith("label_key IN (")
-    assert on.row_filter(v).startswith("label_key IN (")
+    for table in REGION:
+        assert on.row_filter(v, table) == NULL_RULE
+    for table in ("telemetry_latest_state", "asset_registry", None):
+        got = on.row_filter(v) if table is None else on.row_filter(v, table)
+        assert got.startswith("label_key IN (")

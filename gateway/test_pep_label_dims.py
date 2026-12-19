@@ -485,7 +485,8 @@ def test_the_six_refuse_a_nation_list(env, fn, bad):
         getattr(env, fn)(*args)
 
 
-@pytest.mark.parametrize("table", ["telemetry_latest_state", "region_fleet_summary"])
+@pytest.mark.parametrize("table", ["telemetry_latest_state", "region_fleet_summary",
+                                   "asset_registry"])
 @pytest.mark.parametrize("bad", [["ATL"], ("ATL",)])
 def test_the_shape_wrapper_refuses_a_nation_list(env, table, bad):
     with pytest.raises(TypeError):
