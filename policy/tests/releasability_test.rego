@@ -15,6 +15,7 @@ users_fixture := {
 	"t_holder": {"nations": ["ATL"], "role": "operator", "holds": {"data_rights_holder": ["H1"]}},
 	"t_plain": {"nations": ["ATL"], "role": "operator"},
 	"t_steward": {"nations": ["ATL"], "role": "operator", "stewards": {"data_rights_holder": ["H1"]}},
+	"t_holder_steward": {"nations": ["ATL"], "role": "holder-steward", "stewards": {"data_rights_holder": ["H1"]}},
 	"t_stewards_list": {"nations": ["ATL"], "role": "operator", "stewards": ["H1"]},
 	"t_holds_list": {"nations": ["ATL"], "role": "operator", "holds": ["H1"]},
 	"t_holds_string": {"nations": ["ATL"], "role": "operator", "holds": "H1"},
@@ -35,6 +36,14 @@ test_no_holds_key_reads_empty if {
 
 test_stewards_pass_through_unchanged if {
 	decision_for("t_steward").stewards == {"data_rights_holder": ["H1"]}
+}
+
+# A steward is not a holder: stewardship reaches the decision, and adds no hold.
+test_a_holder_steward_gets_stewards_and_no_holds if {
+	d := decision_for("t_holder_steward")
+	d.stewards == {"data_rights_holder": ["H1"]}
+	d.holds == {}
+	d.role == "holder-steward"
 }
 
 test_no_stewards_key_reads_empty if {
