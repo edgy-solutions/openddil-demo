@@ -1,14 +1,14 @@
 # Bloblang golden files: sim-dis-mapping.yaml
 
 Characterisation tests. Each case pins what `dynamic-mappings/sim-dis-mapping.yaml`
-(resource `sim_dis_mapping`) produces today under Redpanda Connect 4.91.0, so that a move to
+(resource `sim_dis_mapping`) produces today under Redpanda Connect 4.91.0 (the goldens are unchanged on Bento 1.23.0), so that a move to
 another engine (Bento) can be checked case by case. They record behaviour, not intent: where an
 output looks wrong the case README says so.
 
-    ./run.sh                              # verify, pinned Connect 4.91.0 fetched into .bin/ (sha256-checked)
-    ./run.sh --bless                      # regenerate goldens (Connect only), then READ the diff
+    ./run.sh                              # verify, pinned Bento 1.23.0 fetched into .bin/ (sha256-checked)
+    ./run.sh --bless                      # regenerate goldens (Connect only; the goldens were blessed with it), then READ the diff
     ./run.sh --case es-sparse             # one case
-    ./run.sh --bin /path/to/bento         # same suite on Bento (flavour inferred from the name,
+    ./run.sh --bin /path/to/bento         # same suite on a local binary (flavour inferred from the name,
                                           #   or --flavour connect|bento; env GOLDEN_BIN / GOLDEN_FLAVOUR)
 
 Needs bash, python3 and, the first time, curl and sha256sum (or shasum). The fetched tarball is

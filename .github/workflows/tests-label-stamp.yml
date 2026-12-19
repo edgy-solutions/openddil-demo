@@ -35,17 +35,17 @@ jobs:
           python-version: "3.11"
       - name: Install
         run: pip install pytest "pyyaml>=6.0"
-      # 4.91.0 is the version the chart pins for the ingest, so the stamp is tested on the Bloblang it runs on.
+      # 1.23.0 is the version the chart pins for the ingest, so the stamp is tested on the Bloblang it runs on.
       # The archive must hash to the literal below, or the job fails before anything runs.
-      - name: Fetch redpanda-connect 4.91.0
+      - name: Fetch bento 1.23.0
         run: |
           set -euo pipefail
-          url=https://github.com/redpanda-data/connect/releases/download/v4.91.0/redpanda-connect_4.91.0_linux_amd64.tar.gz
-          curl -fsSL -o rpc.tar.gz "$url"
-          echo "fafd3262fe52848cf7da415ddc891f7abb1ad73f6c929ea28696efaf7c0da2cf  rpc.tar.gz" | sha256sum -c -
-          mkdir rpc
-          tar -xzf rpc.tar.gz -C rpc
-          bin=$(find "$PWD/rpc" -type f -name redpanda-connect | head -n 1)
+          url=https://github.com/warpstreamlabs/bento/releases/download/v1.23.0/bento_1.23.0_linux_amd64.tar.gz
+          curl -fsSL -o bento.tar.gz "$url"
+          echo "b34c10a3f215458a20cfa96c1ef5c639cb6033425e5249ca647a542ec40bbb56  bento.tar.gz" | sha256sum -c -
+          mkdir bento-bin
+          tar -xzf bento.tar.gz -C bento-bin
+          bin=$(find "$PWD/bento-bin" -type f -name bento | head -n 1)
           test -x "$bin"
           echo "OPENDDIL_BLOBL=$bin" >> "$GITHUB_ENV"
       # OPENDDIL_BLOBL_REQUIRED=1: a test that cannot find the binary fails here instead of skipping.
