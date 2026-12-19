@@ -282,6 +282,22 @@ def test_holds_are_sorted_and_deduplicated(env):
     assert list(got) == ["a", "z"] and got["z"] == ["A", "B"]
 
 
+def test_absent_grants_read_as_none(env):
+    state["bindings"] = _bindings()
+    assert env.ask_topaz("anyone")["grants"] == []
+
+
+def test_grants_are_sorted_and_deduplicated(env):
+    state["bindings"] = _bindings(grants=["z", "link_control", "z", 7])
+    assert env.ask_topaz("anyone")["grants"] == ["link_control", "z"]
+
+
+@pytest.mark.parametrize("bad", ["link_control", {"link_control": True}, 5, None])
+def test_malformed_grants_read_as_none_and_are_not_an_outage(env, bad):
+    state["bindings"] = _bindings(grants=bad)
+    assert env.ask_topaz("anyone")["grants"] == []
+
+
 MALFORMED = {
     "not_a_dict": ["SECRETHOLD"],
     "nation_key": {"nation": ["SECRETHOLD"]},
