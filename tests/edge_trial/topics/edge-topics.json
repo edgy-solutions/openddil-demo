@@ -1,0 +1,80 @@
+{
+  "source": "openddil-helm openddil-demo/templates/_helpers.tpl topicInitCreateLoop, read 2026-12-19T04:50:06Z",
+  "helm_commit": "1183490 (last commit touching _helpers.tpl; helm HEAD ff287a4)",
+  "note": "Class is lane 01's retention class. The trial-* topics are classed P1 (an assumption: they stand for refined data). link-heartbeat has no class and gets no size limit.",
+  "topics": {
+    "raw-sensor-stream": {
+      "partitions": 1,
+      "class": "P2",
+      "config": {
+        "retention.ms": "86400000",
+        "compression.type": "lz4"
+      }
+    },
+    "asset-telemetry-windows": {
+      "partitions": 8,
+      "class": "P1",
+      "config": {
+        "retention.ms": "86400000",
+        "cleanup.policy": "delete",
+        "compression.type": "lz4"
+      }
+    },
+    "telemetry-latest-state": {
+      "partitions": 8,
+      "class": "compacted",
+      "config": {
+        "cleanup.policy": "compact",
+        "min.cleanable.dirty.ratio": "0.1",
+        "segment.ms": "60000"
+      }
+    },
+    "ingress-dis-raw": {
+      "partitions": 8,
+      "class": "P2",
+      "config": {
+        "retention.ms": "86400000",
+        "compression.type": "zstd"
+      }
+    },
+    "tactical-events": {
+      "partitions": 4,
+      "class": "P0",
+      "config": {
+        "retention.ms": "2592000000"
+      }
+    },
+    "link-heartbeat": {
+      "partitions": 1,
+      "class": null,
+      "config": {
+        "retention.ms": "3600000",
+        "cleanup.policy": "delete"
+      }
+    },
+    "trial-a": {
+      "partitions": 8,
+      "class": "P1",
+      "config": {
+        "cleanup.policy": "delete",
+        "retention.ms": "604800000"
+      }
+    },
+    "trial-b": {
+      "partitions": 8,
+      "class": "P1",
+      "config": {
+        "cleanup.policy": "delete",
+        "retention.ms": "604800000"
+      }
+    },
+    "trial-c": {
+      "partitions": 8,
+      "class": "P1",
+      "config": {
+        "cleanup.policy": "delete",
+        "retention.ms": "604800000"
+      }
+    }
+  }
+}
