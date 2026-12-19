@@ -820,6 +820,9 @@ def test_region_table_registry_unavailable_is_the_nation_fallback_only(on, caplo
     status, sent, d = _shape_read(caplog, "region_fleet_summary")
     assert status == 200 and sent == NULL_RULE
     assert d["admitted_class_keys"] == 0
+    # No key was admitted, so the logged clause is the clause sent: it must
+    # not claim a key list that the query does not have.
+    assert d["predicate"] == NULL_RULE
     status, sent, _d = _shape_read(caplog, "telemetry_latest_state")
     assert status == 200 and sent == "false"
 

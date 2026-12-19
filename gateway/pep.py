@@ -2611,7 +2611,10 @@ def row_filter(viewer: dict, table: str | None = None) -> str:
 
 def _class_where_logged(policy_clause: str) -> str:
     """The clause row_filter built for a region class table, with the keys
-    named and not printed: the nation fallback part is kept as built."""
+    named and not printed: the nation fallback part is kept as built. With no
+    class key admitted the clause carries no key and is logged as built."""
+    if not policy_clause.startswith("(label_key IN ("):
+        return policy_clause
     return ("(label_key IN (<admitted class keys>) OR "
             + policy_clause[policy_clause.index("(label_key IS NULL AND ("):] + ")")
 
