@@ -37,3 +37,11 @@ diskfull (raw mode goes straight to diskfull). It is written and has not been ru
 Toxiproxy, the sink broker, the Kafka (E1) and Nisshi (E2) compose files, the tail readers, the
 P0-first read order in the bridge, the alarm storm in the scheduler, the unscaled restore comparison,
 bytes-per-topic estimates and the data-volume size, and any run longer than the smoke run.
+
+## Notes on the numbers
+
+- Latency percentiles are the upper bound of a histogram bucket, so p50 and p99 can read slightly
+  above the exact maximum at low load.
+- Alarms (D) and the heartbeat run at their own rates and are not scaled by the phase multiplier.
+- A phase's rates divide by its wall time. The first phase starts when the workers start producing;
+  the last runs until they stop.

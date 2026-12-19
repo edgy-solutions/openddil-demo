@@ -97,6 +97,7 @@ class PhaseAcc:
         self.ph = ph
         self.start = time.time()
         self.end = None
+        self.stopped = None  # when the workers stopped, for the last phase only
         self.lines = 0
         self.streams = {}
         self.hist = {}
@@ -129,7 +130,10 @@ class PhaseAcc:
             self.peak_lag = max(self.peak_lag, lag)
 
     def summary(self):
-        dur = max(self.lines * INTERVAL_S, 1e-9)
+        # Rates divide by wall time. The last phase runs until the workers stop,
+        # so its final (drain) line's counts are covered by its duration.
+        stop = self.stopped or self.end
+        dur = max((stop - self.start) if stop else self.lines * INTERVAL_S, 1e-9)
         streams = {}
         for lab, s in self.streams.items():
             ratio = s["ok_n"] / s["target_n"] if s["target_n"] else None
@@ -138,7 +142,7 @@ class PhaseAcc:
                             "target_bytes": s["target_bytes"], "achieved_bytes": s["ok_bytes"]}
         return {
             "name": self.ph["name"], "start": iso(self.start), "end": iso(self.end) if self.end else None,
-            "duration_s": self.lines * INTERVAL_S, "multiplier": self.ph["mult"], "bridge": self.ph["bridge"],
+            "duration_s": round(dur, 3), "multiplier": self.ph["mult"], "bridge": self.ph["bridge"],
             "ended_by": self.ended_by, "streams": streams,
             "latency_ms": {"p50": hist_percentile(self.hist, 0.50), "p99": hist_percentile(self.hist, 0.99),
                            "max": self.lat_max if self.hist else None},
@@ -244,9 +248,11 @@ def run(a):
                     pending.setdefault(r["k"], {})[r["worker"]] = r
             return list(pending.pop(k).values())
 
-        def enter(i):
+        def enter(i, at=None):
             ph = phases[i]
             acc = PhaseAcc(ph)
+            if at is not None:
+                acc.start = at  # the first phase starts when the workers do (t0), not before
             accs.append(acc)
             mult.value = ph["mult"]
             (bridge.resume if ph["bridge"] else bridge.pause)()
@@ -265,7 +271,7 @@ def run(a):
             metrics.write(json.dumps(out_line) + "\n")
 
         i, k = 0, 0
-        acc = enter(0)
+        acc = enter(0, at=start)
         prev_low = {}
         last_snap_t = None
         while True:
@@ -317,6 +323,7 @@ def run(a):
             k += 1
 
         stop.set()
+        accs[-1].stopped = time.time()
         fin = collect("final", time.time() + 120)
         if fin:
             line = merge(fin, "final", INTERVAL_S)
