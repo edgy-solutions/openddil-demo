@@ -2,10 +2,10 @@
 
 - Repo: openddil-contracts
 - Path: lib/python/openddil_labels/
-- Commit: ee5bd3b on branch `feat/holder-scoped-widening-on-site-door` (not yet pushed;
-  a merge of feat/holder-scoped-widening 3878c8e into lib/site-declaration-door
-  06952d7). Changed from a21d3d1: `__init__.py`, `door.py`, `policy.py`. The rest are
-  byte-equal to both. Every file below is byte-equal to ee5bd3b.
+- Commit: ee5bd3b on branch `feat/holder-scoped-widening-on-site-door` (contracts
+  PR #85, pushed, not yet merged; a merge of feat/holder-scoped-widening 3878c8e into
+  lib/site-declaration-door 06952d7). Changed from a21d3d1: `__init__.py`, `door.py`,
+  `policy.py`. The rest are byte-equal to both. Every file below is byte-equal to ee5bd3b.
 
 Byte copies. Do not edit here; change the library and re-copy.
 
