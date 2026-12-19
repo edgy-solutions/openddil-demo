@@ -1,0 +1,11 @@
+{
+  "name": "as-built",
+  "note": "The edge's topics as topic-init creates them today. D and the heartbeat use the same topic in both modes.",
+  "topics": {
+    "A": {"raw": "raw-sensor-stream", "refined": "asset-telemetry-windows"},
+    "B": {"raw": "telemetry-latest-state", "refined": "telemetry-latest-state"},
+    "C": {"raw": "ingress-dis-raw", "refined": "asset-telemetry-windows"},
+    "D": {"raw": "tactical-events", "refined": "tactical-events"},
+    "H": {"raw": "link-heartbeat", "refined": "link-heartbeat"}
+  }
+}
