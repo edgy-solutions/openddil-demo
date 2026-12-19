@@ -61,5 +61,6 @@ but the values still seed the cluster config; checked in the container's
 would otherwise turn auto-create on. Segments only roll between record batches, so tests
 that need many small segments produce small batches (`batch.num.messages`).
 Auto-create stays off, as in the labs. The broker publishes only the
-Kafka listener, on host port 29092, advertised as `localhost:29092`. The health check is a
+Kafka listener, on 127.0.0.1:29092 only, advertised as `127.0.0.1:29092` (not `localhost`,
+which may resolve to ::1 first, where nothing listens). The health check is a
 bash `/dev/tcp` connect to that port, so it needs no Admin API.

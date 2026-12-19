@@ -1,5 +1,5 @@
 # One Redpanda broker for the Kafka-protocol conformance suite.
-# Kafka listener on host port 29092 only; no Admin API port is published.
+# Kafka listener on 127.0.0.1:29092 only; no Admin API port is published.
 services:
   broker:
     image: docker.redpanda.com/redpandadata/redpanda:v26.1.7
@@ -16,7 +16,7 @@ services:
       - --kafka-addr
       - PLAINTEXT://0.0.0.0:29092
       - --advertise-kafka-addr
-      - PLAINTEXT://localhost:29092
+      - PLAINTEXT://127.0.0.1:29092
       # Shorter housekeeping, so compaction and retention show within minutes.
       - --set
       - redpanda.log_compaction_interval_ms=2000
@@ -26,7 +26,7 @@ services:
       - --set
       - redpanda.auto_create_topics_enabled=false
     ports:
-      - "29092:29092"
+      - "127.0.0.1:29092:29092"
     healthcheck:
       test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/29092"]
       interval: 3s

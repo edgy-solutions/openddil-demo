@@ -28,7 +28,7 @@ trap 'exit 130' INT TERM
 if [ -z "$BOOTSTRAP" ]; then
   OWN_BROKER=1
   "${COMPOSE[@]}" up -d --wait || exit 1
-  BOOTSTRAP="localhost:29092"
+  BOOTSTRAP="127.0.0.1:29092"
 fi
 
 BROKER_CONFORMANCE_BOOTSTRAP="$BOOTSTRAP" \
