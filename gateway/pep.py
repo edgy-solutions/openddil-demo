@@ -4874,7 +4874,8 @@ class Pep(BaseHTTPRequestHandler):
                 record(503, "dimension policies are not loaded", subject)
                 return
             door = check_dims(f.get("dims"), DOOR_POLICIES.policies, DOOR_POLICIES.active,
-                              stored=None, role=decision.get("role"))
+                              stored=None, role=decision.get("role"),
+                              stewards=decision.get("stewards", {}))
             if isinstance(door, DoorRefused):
                 record(_door_status(door), _door_cause(door, DOOR_POLICIES.policies), subject)
                 return
@@ -5023,7 +5024,8 @@ class Pep(BaseHTTPRequestHandler):
             record(403, "originator_nation is not one this subject may declare", subject)
             return
         door = check_dims(f["dims"], DOOR_POLICIES.policies, DOOR_POLICIES.active,
-                          stored=stored["dims"], role=decision.get("role"))
+                          stored=stored["dims"], role=decision.get("role"),
+                          stewards=decision.get("stewards", {}))
         if isinstance(door, DoorRefused):
             record(_door_status(door), _door_cause(door, DOOR_POLICIES.policies), subject)
             return
