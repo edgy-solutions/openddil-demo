@@ -36,15 +36,31 @@ def test_two_consumers_split_and_consume_exactly_once(bootstrap, make_topic, mak
     cs = [consumer(bootstrap, group), consumer(bootstrap, group)]
     seen = []
     try:
+        # Without commits, a rebalance after the first consumer has read
+        # hands its partitions over from the start, and the records are
+        # read again. That is correct at-least-once behaviour, not a broker
+        # fault. So pause every partition as it is assigned, and read only
+        # once both consumers hold a split covering all partitions.
+        def assign_paused(cons, tps):
+            cons.assign(tps)
+            cons.pause(tps)
+
         for c in cs:
-            c.subscribe([topic])
+            c.subscribe([topic], on_assign=assign_paused)
         deadline = time.monotonic() + 60
 
         def assigned():
             return all(c.assignment() for c in cs) and \
                 sum(len(c.assignment()) for c in cs) == PARTS
 
-        while time.monotonic() < deadline and (len(seen) < N or not assigned()):
+        while time.monotonic() < deadline and not assigned():
+            for c in cs:
+                m = c.poll(0.2)
+                assert m is None or m.error(), "a paused partition delivered a record"
+        assert assigned(), "both consumers should hold assignments covering all partitions"
+        for c in cs:
+            c.resume(c.assignment())
+        while time.monotonic() < deadline and len(seen) < N:
             for c in cs:
                 m = c.poll(0.2)
                 if m is not None and not m.error():
