@@ -1455,6 +1455,7 @@ def ask_topaz(subject: str) -> dict:
         bindings = payload["response"]["result"][0]["bindings"]["x"]
         nations = sorted(set(bindings["allowed_nations"]))
         holds = _parse_holds(bindings.get("holds", {}))
+        stewards = _parse_stewards(bindings.get("stewards", {}))
         return {
             "allow": bool(bindings["allow"]),
             "allowed_nations": nations,
@@ -1463,6 +1464,12 @@ def ask_topaz(subject: str) -> dict:
             # policy upgrade cannot look like an outage. A present value of
             # the wrong shape IS an unparseable answer. Never logged.
             "holds": holds,
+            # THE STEWARDS: {dimension: [values]} the subject may remove from
+            # a declaration at the door, under a holder-scoped policy. Absent
+            # in an older bundle, which reads as none, so a policy upgrade
+            # cannot look like an outage. A present value of the wrong shape
+            # IS an unparseable answer. Never logged.
+            "stewards": stewards,
             "policy_version": bindings["policy_version"],
             # WHICH ENTITLEMENTS CORPUS DECIDED. `policy_version` versions the
             # RULES; this versions the DATA, and they move independently — a
@@ -1506,6 +1513,21 @@ def _parse_holds(raw) -> dict:
         if (not isinstance(k, str) or not k or k == "nation"
                 or not isinstance(v, list) or not all(isinstance(m, str) for m in v)):
             raise AuthzUnavailable("unparseable topaz answer: holds")
+        out[k] = sorted(set(v))
+    return {k: out[k] for k in sorted(out)}
+
+
+def _parse_stewards(raw) -> dict:
+    """A subject's stewardship from the PDP's answer: {dimension: [values]},
+    keys sorted, values sorted and de-duplicated. Nation is never stewarded. A
+    value of any other shape raises, and the message never carries the value."""
+    if not isinstance(raw, dict):
+        raise AuthzUnavailable("unparseable topaz answer: stewards")
+    out = {}
+    for k, v in raw.items():
+        if (not isinstance(k, str) or not k or k == "nation"
+                or not isinstance(v, list) or not all(isinstance(m, str) for m in v)):
+            raise AuthzUnavailable("unparseable topaz answer: stewards")
         out[k] = sorted(set(v))
     return {k: out[k] for k in sorted(out)}
 
@@ -3233,7 +3255,8 @@ def _door_cause(refused, policies) -> str:
 
 def _door_note(accepted) -> str:
     return (f"; declared_under={accepted.declared_under} dims={','.join(sorted(accepted.dims))} "
-            f"widened={','.join(sorted(accepted.widened)) or '-'}")
+            f"widened={','.join(sorted(accepted.widened)) or '-'} "
+            f"authority={','.join(f'{k}:{a}' for k, a in sorted(accepted.authority)) or '-'}")
 
 
 def _norm_dims(dims) -> dict:
@@ -4777,7 +4800,8 @@ class Pep(BaseHTTPRequestHandler):
                 record(503, "dimension policies are not loaded", subject)
                 return
             door = check_dims(f.get("dims"), DOOR_POLICIES.policies, DOOR_POLICIES.active,
-                              stored=None, role=decision.get("role"))
+                              stored=None, role=decision.get("role"),
+                              stewards=decision.get("stewards", {}))
             if isinstance(door, DoorRefused):
                 record(_door_status(door), _door_cause(door, DOOR_POLICIES.policies), subject)
                 return
@@ -4795,6 +4819,8 @@ class Pep(BaseHTTPRequestHandler):
         if isinstance(door, DoorAccepted) and "dims" in f:
             declared_rec["dims"] = door.dims
             declared_rec["declared_under"] = door.declared_under
+            if door.authority:
+                declared_rec["authority"] = {k: a for k, a in door.authority}
             door_note = _door_note(door)
 
         def allow_line(note):
@@ -4926,7 +4952,8 @@ class Pep(BaseHTTPRequestHandler):
             record(403, "originator_nation is not one this subject may declare", subject)
             return
         door = check_dims(f["dims"], DOOR_POLICIES.policies, DOOR_POLICIES.active,
-                          stored=stored["dims"], role=decision.get("role"))
+                          stored=stored["dims"], role=decision.get("role"),
+                          stewards=decision.get("stewards", {}))
         if isinstance(door, DoorRefused):
             record(_door_status(door), _door_cause(door, DOOR_POLICIES.policies), subject)
             return
@@ -4944,6 +4971,8 @@ class Pep(BaseHTTPRequestHandler):
             "owning_tier": stored["owning_tier"],
             "dims": door.dims, "declared_under": door.declared_under, "reason": f["reason"],
         }
+        if door.authority:
+            declared_rec["authority"] = {k: a for k, a in door.authority}
         refusal = None
         with _amend_lock:
             # Judged against the row THIS request read. The entry is kept once the
@@ -4971,7 +5000,8 @@ class Pep(BaseHTTPRequestHandler):
                         resource="arrival:amend-dims", reason="amended" + _door_note(door))
         self._send(201, json.dumps({"amended": {
             "asset_id": asset_id, "declared_at": declared_rec["declared_at"],
-            "declared_under": door.declared_under, "dimensions": sorted(door.dims)},
+            "declared_under": door.declared_under, "dimensions": sorted(door.dims),
+            **({"authority": {k: a for k, a in door.authority}} if door.authority else {})},
             "reference": ref}).encode(), [("Content-Type", "application/json")])
 
     # --- site declarations (ADR-0055 section 1a) -----------------------------
