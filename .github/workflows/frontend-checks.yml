@@ -17,8 +17,7 @@ on:
     paths:
       - "frontend/**"
       - ".github/workflows/frontend-checks.yml"
-  pull_request:
-    branches: [ "master" ]
+  pull_request:  # every pull request, whatever its base, so a PR stacked on another branch runs these checks too
     paths:
       - "frontend/**"
       - ".github/workflows/frontend-checks.yml"
@@ -30,7 +29,7 @@ jobs:
       run:
         working-directory: frontend
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -49,7 +48,7 @@ jobs:
       run:
         working-directory: frontend
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -67,7 +66,7 @@ jobs:
     # the output. Failures in tsc + tests are the actual gates.
     continue-on-error: true
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-node@v4
         with:
           node-version: "22"

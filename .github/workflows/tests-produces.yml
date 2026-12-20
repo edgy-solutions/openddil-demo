@@ -14,8 +14,7 @@ on:
       - "produces_manifest.py"
       - "tests/test_produces_manifest.py"
       - ".github/workflows/tests-produces.yml"
-  pull_request:
-    branches: [ "master" ]
+  pull_request:  # every pull request, whatever its base, so a PR stacked on another branch runs these checks too
     paths:
       - "egress/**"
       - "openddil-base-connect.yaml"
@@ -30,8 +29,8 @@ jobs:
   pytest:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
       # The test imports produces_manifest (pyyaml) and the egress modules' config loaders (kinds.py imports
