@@ -300,6 +300,26 @@ def test_malformed_holds_are_an_unavailable_pdp_and_never_quoted(env, case):
     assert "SECRETHOLD" not in str(exc.value)
 
 
+def test_absent_stewards_read_as_none(env):
+    state["bindings"] = _bindings()
+    assert env.ask_topaz("anyone")["stewards"] == {}
+
+
+def test_stewards_are_sorted_and_deduplicated(env):
+    state["bindings"] = _bindings(stewards={"z": ["B", "A", "B"], "a": ["Q"]})
+    got = env.ask_topaz("anyone")["stewards"]
+    assert list(got) == ["a", "z"] and got["z"] == ["A", "B"]
+
+
+@pytest.mark.parametrize("case", sorted(MALFORMED))
+def test_malformed_stewards_are_an_unavailable_pdp_and_never_quoted(env, case):
+    state["bindings"] = _bindings(stewards=MALFORMED[case])
+    with pytest.raises(env.AuthzUnavailable) as exc:
+        env.ask_topaz("anyone")
+    assert str(exc.value) == "unparseable topaz answer: stewards"
+    assert "SECRETHOLD" not in str(exc.value)
+
+
 # ---- 7. _load_label_policy ----------------------------------------------------
 def test_the_good_policy_file_loads(env):
     p = env._load_label_policy(str(POLICY_JSON))
