@@ -3,6 +3,7 @@
 # STORAGE_ENGINE selects the engine by URL scheme; the broker holds no state, Postgres is the store.
 # The broker advertises 127.0.0.1:39092, the published port: its default advertised address is
 # tcp://127.0.0.1:9092, which clients outside the container cannot reach after bootstrap.
+# Auto-create is off, as on the labs and in redpanda.yml and kafka.yml: a produce to a missing topic must fail.
 name: l03-ys-nisshi
 services:
   db:
@@ -31,7 +32,8 @@ services:
         condition: service_healthy
     environment:
       STORAGE_ENGINE: postgres://postgres:postgres@db
-    command: ["broker", "--listener-url", "tcp://0.0.0.0:9092", "--advertised-listener-url", "tcp://127.0.0.1:39092"]
+    command: ["broker", "--listener-url", "tcp://0.0.0.0:9092", "--advertised-listener-url", "tcp://127.0.0.1:39092",
+              "--auto-create-topics-enable", "false"]
     cpus: "4"
     cpuset: "${BROKER_CPUSET:-0,6,7,19}"
     mem_limit: ${MEM_LIMIT:-8g}
