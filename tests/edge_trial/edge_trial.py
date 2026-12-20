@@ -3,6 +3,7 @@
 
   edge_trial.py run --bootstrap H:P --scenario medium --mode refined --mapping as-built --phases smoke --workers 1
   edge_trial.py mix --scenario medium
+  edge_trial.py measure --candidate redpanda --scenario 1 --profile reduced --out DIR
 """
 import argparse
 import json
@@ -38,11 +39,25 @@ def main(argv=None):
     t.add_argument("--fill-max-s", type=int, default=None)
     t.add_argument("--restore-limit-s", type=int, default=14400)
     t.add_argument("--diskfull-limit-s", type=int, default=86400)
+    me = sub.add_parser("measure", help="one yardstick scenario (or one fill step) against one candidate")
+    me.add_argument("--candidate", choices=["redpanda", "kafka", "kafka-native", "nisshi"], required=True)
+    me.add_argument("--scenario", type=int, choices=range(1, 9), metavar="N")
+    me.add_argument("--fill-step", type=float, metavar="GB", help="scenarios 4 and 6: the retained payload mark, GB")
+    me.add_argument("--filler", choices=["random", "text"], default="random", help="scenario 4 filler")
+    me.add_argument("--profile", choices=["full", "reduced"], default="full")
+    me.add_argument("--out", required=True)
+    me.add_argument("--max-hold-s", type=float, default=7000)
+    me.add_argument("--write", action="store_true", help="assemble candidates/<name>.json from measure.json")
+    me.add_argument("--cleanup", action="store_true", help="docker compose down -v for this candidate's project")
     m = sub.add_parser("mix")
     m.add_argument("--scenario", default="medium")
     a = ap.parse_args(argv)
 
     from edge_trial import mix  # the package next to this file
+
+    if a.cmd == "measure":
+        from edge_trial import measure
+        return measure.main(a)
 
     if a.cmd == "mix":
         print(mix.table(mix.load_scenario(a.scenario)))

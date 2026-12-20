@@ -1,0 +1,11 @@
+{
+  "name": "measure",
+  "note": "The yardstick's mapping: A, B and C go to delete topics with long retention (trial-a, trial-b, trial-c, as in edge-topics.json), so storage is not reduced by compaction. D and the heartbeat use the as-built topics.",
+  "topics": {
+    "A": {"raw": "trial-a", "refined": "trial-a"},
+    "B": {"raw": "trial-b", "refined": "trial-b"},
+    "C": {"raw": "trial-c", "refined": "trial-c"},
+    "D": {"raw": "tactical-events", "refined": "tactical-events"},
+    "H": {"raw": "link-heartbeat", "refined": "link-heartbeat"}
+  }
+}

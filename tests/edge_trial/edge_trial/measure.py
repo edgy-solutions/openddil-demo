@@ -1,0 +1,1030 @@
+"""The broker yardstick's meter: one scenario (or one fill step) per invocation, merged into measure.json.
+
+Design: DESIGN-2026-12-19-broker-yardstick-harness.md. Every Docker object this module touches is named
+l03-ys-*; it never prunes. Memory figures come from the broker's own accounting where the image has it,
+and from the container's cgroup v2 files otherwise; both are kept in measure.json.
+"""
+import datetime
+import json
+import math
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import urllib.request
+
+from . import cgroup, fit, load_json
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+BROKERS = ROOT / "brokers"
+BOOTSTRAP = "127.0.0.1:39092"
+METRICS_URL = "http://127.0.0.1:39644/public_metrics"
+MB, GB, MIB = 1e6, 1e9, 1048576.0
+DISK_FLOOR = 50e9
+DISK_FACTOR = 1.2
+DEFAULT_MAX_HOLD_S = 7000
+EDGE_PARTITIONS, EDGE_CONNECTIONS = 120, 40  # yardstick/tiers.json, edge tier
+
+SCHEMA_FIELDS = ("name", "version", "measured", "source", "storage_bytes_per_data_byte", "mem_baseline_mib",
+                 "mem_per_partition_mib", "mem_per_connection_mib", "cpu_cores_per_mb_s", "restart_seconds_base",
+                 "restart_seconds_per_gb", "drain_mb_s")
+OPTIONAL_FIELDS = ("cpu_cores_per_mb_s_write", "cpu_cores_per_mb_s_read", "restart_seconds_clean_base",
+                   "restart_seconds_clean_per_gb", "storage_bytes_per_data_byte_text", "ingest_mb_s_max", "reference")
+BROKER_FIELDS = ("storage_bytes_per_data_byte", "mem_baseline_mib", "mem_per_partition_mib", "mem_per_connection_mib",
+                 "cpu_cores_per_mb_s", "restart_seconds_base", "restart_seconds_per_gb", "drain_mb_s")
+
+PROFILES = {
+    "full": {"idle_s": 300, "idle_window_s": 180, "partitions": [0, 100, 400, 1200], "part_hold_s": 180,
+             "connections": [0, 40, 150, 600], "conn_hold_s": 180, "storage_gb": [1, 5, 20],
+             "cpu_mults": [1, 4, 16, 40], "cpu_hold_s": 600, "cpu_modes": ["combined", "write", "read"],
+             "kill_marks_gb": [0, 10, 40, 80], "clean_mark_gb": 40, "drain_gb": 20,
+             "fit_steady_s": 600, "fit_cut_s": 600, "fit_restore_s": 600, "fill_mult": 40.0},
+    "reduced": {"idle_s": 60, "idle_window_s": 30, "partitions": [0, 20, 60], "part_hold_s": 30,
+                "connections": [0, 10, 30], "conn_hold_s": 30, "storage_gb": [0.2, 0.5, 1],
+                "cpu_mults": [1, 4], "cpu_hold_s": 60, "cpu_modes": ["combined"],
+                "kill_marks_gb": [0, 1], "clean_mark_gb": 1, "drain_gb": 1,
+                "fit_steady_s": 100, "fit_cut_s": 100, "fit_restore_s": 100, "fill_mult": 40.0},
+}
+
+NATIVE_REASON = ("reference row, not a candidate: Apache's docs call apache/kafka-native experimental, intended for "
+                 "local development and testing only and not recommended for production; it supports serial GC, not G1. "
+                 "It shows how much of Kafka's edge cost is the JVM.")
+
+CANDIDATES = {
+    "redpanda": {"name": "Redpanda", "version": "26.1.7", "compose": "redpanda.yml", "reference": False,
+                 "containers": {"broker": "l03-ys-redpanda-broker"}, "start_order": ["broker"],
+                 "data": ("broker", "/var/lib/redpanda/data"), "mem": "redpanda", "min_limit_mib": 2560,
+                 "note": "Redpanda ran in the image's default dev-container mode (--overprovisioned, fsync bypass): "
+                         "dev mode off cannot start at --memory 2G with --smp 4."},
+    "kafka": {"name": "Apache Kafka (JVM, tuned small)", "version": "4.4.0", "compose": "kafka.yml", "reference": False,
+              "containers": {"broker": "l03-ys-kafka-broker"}, "start_order": ["broker"],
+              "data": ("broker", "/var/lib/kafka/data"), "mem": "jcmd"},
+    "kafka-native": {"name": "Apache Kafka native image (reference)", "version": "4.4.0", "compose": "kafka-native.yml",
+                     "reference": True, "containers": {"broker": "l03-ys-kafka-native-broker"},
+                     "start_order": ["broker"], "data": ("broker", "/var/lib/kafka/data"), "mem": "cgroup"},
+    "nisshi": {"name": "Nisshi", "version": "0.9.0", "compose": "nisshi.yml", "reference": False,
+               "containers": {"db": "l03-ys-nisshi-pg", "broker": "l03-ys-nisshi-broker"},
+               "start_order": ["db", "broker"], "data": ("db", "/var/lib/postgresql/data"), "mem": "cgroup"},
+}
+FILL_TOPICS = ("trial-a", "trial-b", "trial-c", "tactical-events", "link-heartbeat")
+READ_TOPICS = ("trial-a", "trial-b", "trial-c")
+
+
+class HoldExceeded(Exception):
+    pass
+
+
+class DiskStop(Exception):
+    pass
+
+
+# ---- guards (pure) -----------------------------------------------------------
+
+def disk_ok(free_bytes, step_bytes, floor=DISK_FLOOR, factor=DISK_FACTOR):
+    """True when free space less factor x the step's bytes stays at or above the floor."""
+    return free_bytes - factor * step_bytes >= floor
+
+
+def check_disk(step_bytes, usage=shutil.disk_usage, path="/var/lib/docker"):
+    free = usage(path if os.path.exists(path) else "/").free
+    if not disk_ok(free, step_bytes):
+        raise DiskStop(f"disk guard: free {free / GB:.1f} GB less {DISK_FACTOR} x {step_bytes / GB:.2f} GB for this step "
+                       f"would be under the {DISK_FLOOR / GB:.0f} GB floor; nothing written")
+    return free
+
+
+class HoldGuard:
+    """Stops a scenario that has held the lock too long. The clock is injectable."""
+
+    def __init__(self, max_s=DEFAULT_MAX_HOLD_S, clock=time.monotonic, sleeper=time.sleep):
+        self.max_s, self.clock, self.sleeper = max_s, clock, sleeper
+        self.t0 = clock()
+
+    def elapsed(self):
+        return self.clock() - self.t0
+
+    def exceeded(self):
+        return self.elapsed() >= self.max_s
+
+    def check(self):
+        if self.exceeded():
+            raise HoldExceeded(f"hold guard: {self.elapsed():.0f} s reached the {self.max_s:.0f} s limit")
+
+    def sleep(self, s, chunk=1.0):
+        end = self.clock() + s
+        while True:
+            self.check()
+            left = end - self.clock()
+            if left <= 0:
+                return
+            self.sleeper(min(chunk, left))
+
+
+# ---- small helpers -----------------------------------------------------------
+
+def iso(t=None):
+    d = datetime.datetime.fromtimestamp(t, datetime.timezone.utc) if t else datetime.datetime.now(datetime.timezone.utc)
+    return d.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def sh(cmd, check=True, timeout=600, env=None, cwd=None):
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env, cwd=cwd)
+    if check and r.returncode != 0:
+        raise RuntimeError(f"{' '.join(cmd[:4])}... rc {r.returncode}: {(r.stderr or r.stdout).strip()[-400:]}")
+    return r
+
+
+def dk(*args, **kw):
+    """docker, for l03-ys- objects only. kill, start, stop, exec, rm and inspect must name one."""
+    if args and args[0] in ("kill", "start", "stop", "exec", "rm", "inspect", "cp"):
+        if not any(a.startswith("l03-ys-") for a in args[1:]):
+            raise RuntimeError(f"refusing docker {args[0]} on an object that is not l03-ys-*")
+    return sh(["docker", *args], **kw)
+
+
+def parse_cpulist(s):
+    out = []
+    for part in s.replace(" ", "").split(","):
+        if not part:
+            continue
+        if "-" in part:
+            a, b = part.split("-")
+            out.extend(range(int(a), int(b) + 1))
+        else:
+            out.append(int(part))
+    return out
+
+
+def fmt_cpulist(cpus):
+    return ",".join(str(c) for c in cpus)
+
+
+def plan_cpus(affinity, docker_avail=None, n=4):
+    """Broker cores (n, allowed by both this process and Docker) and harness cores (the rest, top n)."""
+    aff = sorted(affinity)
+    ok = [c for c in aff if docker_avail is None or c in docker_avail]
+    broker = ok[:n] if len(ok) >= n else sorted(docker_avail or aff)[:n]
+    rest = [c for c in aff if c not in broker]
+    shared = len(rest) == 0
+    harness = rest[-n:] if rest else aff
+    return {"broker": broker, "harness": harness, "shared": shared or any(c in broker for c in harness)}
+
+
+def docker_available_cpus():
+    """Docker names the cores it can give when it refuses an impossible request."""
+    r = sh(["docker", "run", "--rm", "--name", "l03-ys-cpuprobe", "--cpuset-cpus", "8000", "--entrypoint", "true",
+            "docker.redpanda.com/redpandadata/redpanda:v26.1.7"], check=False, timeout=60)
+    m = re.search(r"available:\s*([0-9,\-]+)", r.stderr)
+    return parse_cpulist(m.group(1)) if m else None
+
+
+def host_info():
+    mem = {}
+    for line in pathlib.Path("/proc/meminfo").read_text().splitlines()[:3]:
+        k, v = line.split(":")
+        mem[k] = int(v.split()[0]) * 1024
+    return {"nproc": os.cpu_count(), "affinity": sorted(os.sched_getaffinity(0)), "meminfo_bytes": mem,
+            "platform": "LXC container 311 (not a VM)"}
+
+
+# ---- the broker under test ---------------------------------------------------
+
+class Ctx:
+    def __init__(self, a, cand, prof, guard, cpus):
+        self.a, self.cand, self.prof, self.guard, self.cpus = a, cand, prof, guard, cpus
+        self.out = pathlib.Path(a.out)
+        self.cname = a.candidate
+        self.mem_limit = None
+        self.m = {}
+
+    def compose(self, *args, mem_limit=None, timeout=900):
+        env = dict(os.environ, BROKER_CPUSET=fmt_cpulist(self.cpus["broker"]))
+        env["MEM_LIMIT"] = mem_limit or self.mem_limit or "8g"
+        return sh(["docker", "compose", "-f", str(BROKERS / self.cand["compose"]), *args], env=env, timeout=timeout)
+
+    def running(self):
+        for name in self.cand["containers"].values():
+            r = dk("inspect", "-f", "{{.State.Running}}", name, check=False)
+            if r.returncode != 0 or r.stdout.strip() != "true":
+                return False
+        return True
+
+    def up(self, mem_limit=None):
+        self.compose("up", "-d", "--wait", mem_limit=mem_limit)
+        self.record_images()
+
+    def down(self):
+        self.compose("down", "-v", "--remove-orphans")
+
+    def fresh(self, mem_limit=None):
+        self.down()
+        self.up(mem_limit)
+
+    def record_images(self):
+        imgs = self.m.setdefault("images", {})
+        for name in self.cand["containers"].values():
+            ref = dk("inspect", "-f", "{{.Config.Image}}", name).stdout.strip()
+            r = sh(["docker", "image", "inspect", "-f", "{{.Id}} {{json .RepoDigests}}", ref], check=False)
+            imgs[ref] = r.stdout.strip()
+
+    def exec(self, role, script, timeout=300, check=True):
+        return dk("exec", self.cand["containers"][role], "sh", "-c", script, timeout=timeout, check=check)
+
+
+def broker_mem(ctx):
+    """(bytes or None, source). The broker's own figure; None means fall back to the cgroup."""
+    kind = ctx.cand["mem"]
+    try:
+        if kind == "redpanda":
+            text = urllib.request.urlopen(METRICS_URL, timeout=5).read().decode()
+            tot, hit = 0.0, False
+            for line in text.splitlines():
+                if line.startswith("redpanda_memory_allocated_memory"):
+                    tot += float(line.rsplit(" ", 1)[1])
+                    hit = True
+            return (tot, "redpanda_memory_allocated_memory") if hit else (None, "metric not found")
+        if kind == "jcmd":
+            script = ('command -v jcmd >/dev/null || { echo NOJCMD; exit 0; }; P=$(jcmd | awk "NR==1{print \\$1}"); '
+                      'jcmd $P GC.run >/dev/null; jcmd $P GC.heap_info')
+            out = ctx.exec("broker", script, timeout=60).stdout
+            if "NOJCMD" in out:
+                return None, "not available: jcmd is not in the image"
+            m = re.search(r"used\s+(\d+)([KMG])", out)
+            if not m:
+                return None, "not available: heap_info not parsed"
+            return float(m.group(1)) * {"K": 1024, "M": MIB, "G": MIB * 1024}[m.group(2)], "jcmd GC.heap_info used"
+    except Exception as e:
+        return None, f"error {type(e).__name__}"
+    return None, "cgroup only"
+
+
+def snapshot(ctx):
+    cg = {role: cgroup.read(name) for role, name in ctx.cand["containers"].items()}
+    bb, src = broker_mem(ctx)
+    return {"t": time.time(), "cg": cg, "broker_bytes": bb, "broker_src": src}
+
+
+def mem_value(snap):
+    """The figure the slopes use: the broker's own, else the sum of the containers' anonymous memory."""
+    if snap["broker_bytes"] is not None:
+        return snap["broker_bytes"], snap["broker_src"]
+    return float(sum(c["anon"] for c in snap["cg"].values())), "cgroup anon" + (
+        " (sum of containers)" if len(snap["cg"]) > 1 else "")
+
+
+def hold(ctx, seconds, tick=None, every=5.0):
+    """Wait, sampling memory every few seconds. Returns [(t, mem_bytes)] and the last snapshot."""
+    samples, last = [], None
+    end = time.time() + seconds
+    while True:
+        ctx.guard.check()
+        last = snapshot(ctx)
+        samples.append((last["t"], mem_value(last)[0]))
+        if tick:
+            tick()
+        left = end - time.time()
+        if left <= 0:
+            return samples, last
+        ctx.guard.sleep(min(every, left))
+
+
+def window_mem(ctx, samples, window_s):
+    return fit.window_median(samples, window_s)
+
+
+def stored_bytes(ctx):
+    role, path = ctx.cand["data"]
+    out = ctx.exec(role, f"du -sb {path}").stdout.split()
+    total = int(out[0])
+    parts = {"data_dir": total}
+    if ctx.cname == "nisshi":
+        db = ctx.exec("db", "psql -U postgres -Atc 'select pg_database_size(current_database())'").stdout.strip()
+        wal = ctx.exec("db", f"du -sb {path}/pg_wal").stdout.split()[0]
+        parts.update(pg_database_size=int(db), wal=int(wal))
+        total = int(db) + int(wal)
+    return total, parts
+
+
+# ---- Kafka clients ----------------------------------------------------------
+
+def make_admin():
+    from confluent_kafka.admin import AdminClient
+    return AdminClient({"bootstrap.servers": BOOTSTRAP})
+
+
+def create_topics(topics):
+    """topics: [(name, partitions, config)]. Waits for them to be visible."""
+    from confluent_kafka.admin import NewTopic
+    admin = make_admin()
+    futs = admin.create_topics([NewTopic(n, p, 1, config=c) for n, p, c in topics], operation_timeout=60)
+    for f in futs.values():
+        f.result(timeout=180)
+    want = {n: p for n, p, _ in topics}
+    end = time.time() + 60
+    while time.time() < end:
+        md = admin.list_topics(timeout=15)
+        if all(n in md.topics and len(md.topics[n].partitions) == p for n, p in want.items()):
+            return
+        time.sleep(0.5)
+    raise RuntimeError("topics not visible after 60 s")
+
+
+def probe_ack(timeout_s=900, interval=0.1, clock=time.monotonic, t0=None):
+    """Seconds from t0 to the first produce acknowledged with acks=all, trying every 100 ms."""
+    from confluent_kafka import Producer
+    t0 = clock() if t0 is None else t0
+    while clock() - t0 < timeout_s:
+        t_try = clock()
+        res = []
+        p = Producer({"bootstrap.servers": BOOTSTRAP, "acks": "all", "message.timeout.ms": 1000,
+                      "socket.connection.setup.timeout.ms": 1000, "reconnect.backoff.ms": 50,
+                      "reconnect.backoff.max.ms": 100})  # a bad setting raises here, on purpose
+        try:
+            p.produce("ys-probe", value=b"p", on_delivery=lambda e, m: res.append(e))
+            p.flush(1.0)
+        except Exception:
+            res = []
+        if res and res[0] is None:
+            return clock() - t0
+        time.sleep(max(0.0, interval - (clock() - t_try)))
+    raise RuntimeError("no acknowledged produce within the timeout")
+
+
+class Gen:
+    """The existing load generator (loadgen.start_workers) with its reports collected on a thread."""
+
+    def __init__(self, ctx, mult, filler="random", interval_s=2.0, workers=None):
+        from .loadgen import start_workers
+        from .mix import load_scenario
+        self.interval = interval_s
+        if workers is None:
+            workers = 1 if mult <= 4 else 2 if mult <= 16 else 3
+        cfg = {"bootstrap": BOOTSTRAP, "scenario": load_scenario("medium"), "mapping": load_json("mappings", "measure"),
+               "mode": "refined", "filler": filler, "producer_conf": {}, "interval_s": interval_s}
+        self.procs, self.mult, self.t0, self.stopev, self.q = start_workers(cfg, workers)
+        self.mult.value = mult
+        self.workers = workers
+        self.reports = []  # (t, ok_bytes, target_bytes)
+        self.errors = {}
+        self.stalls = 0
+        self.ok_bytes = 0
+        self._lock = threading.Lock()
+        self._done = False
+        ready, end = 0, time.time() + 90
+        import queue
+        while ready < workers:
+            if time.time() > end or not all(p.is_alive() for p in self.procs):
+                self.kill()
+                raise RuntimeError("a generator worker did not become ready")
+            try:
+                r = self.q.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            ready += 1 if "ready" in r else 0
+        self.t0.value = time.time() + 1.0
+        self._th = threading.Thread(target=self._collect, daemon=True)
+        self._th.start()
+
+    def _collect(self):
+        import queue
+        while True:
+            try:
+                r = self.q.get(timeout=0.3)
+            except queue.Empty:
+                if self._done:
+                    return
+                continue
+            if "ready" in r:
+                continue
+            ok = sum(s["ok_bytes"] for s in r["streams"].values())
+            tg = sum(s["target_bytes"] for s in r["streams"].values())
+            with self._lock:
+                self.reports.append((r["t"], ok, tg))
+                self.ok_bytes += ok
+                self.stalls += r["stalls"]
+                for e, n in r["errors"].items():
+                    self.errors[e] = self.errors.get(e, 0) + n
+
+    def total(self):
+        with self._lock:
+            return self.ok_bytes
+
+    def rate(self, t_from, t_to):
+        """(ok bytes/s, target bytes/s) over the reports that end inside (t_from, t_to]."""
+        with self._lock:
+            rs = [(ok, tg) for t, ok, tg in self.reports if t_from < t <= t_to]
+        if not rs:
+            return 0.0, 0.0
+        span = len(rs) * self.interval
+        return sum(o for o, _ in rs) / span, sum(t for _, t in rs) / span
+
+    def stop(self):
+        self.stopev.set()
+        for p in self.procs:
+            p.join(90)
+            if p.is_alive():
+                p.terminate()
+        time.sleep(0.5)
+        self._done = True
+        self._th.join(30)
+
+    def kill(self):
+        self.stopev.set()
+        for p in self.procs:
+            p.terminate()
+
+
+class Reader(threading.Thread):
+    """One consumer on a thread. rate_bps holds it to a link rate; until_end stops it at the end offsets it saw at start."""
+
+    def __init__(self, topics, group, earliest, rate_bps=None, until_end=False):
+        super().__init__(daemon=True)
+        from confluent_kafka import Consumer
+        from .bridge import TokenBucket
+        self.c = Consumer({"bootstrap.servers": BOOTSTRAP, "group.id": group, "enable.auto.commit": False,
+                           "auto.offset.reset": "earliest" if earliest else "latest",
+                           "fetch.max.bytes": 52428800, "max.partition.fetch.bytes": 8388608})
+        self.topics, self.bucket = list(topics), TokenBucket(rate_bps) if rate_bps else None
+        self.until_end = until_end
+        self.bytes = 0
+        self.msgs = 0
+        self.target = None
+        self.error = None
+        self.stop_ev = threading.Event()
+        self.t_first = None
+        self.t_last = None
+        if until_end:
+            from confluent_kafka import TopicPartition
+            n = 0
+            md = self.c.list_topics(timeout=15)
+            for t in self.topics:
+                for p in md.topics[t].partitions:
+                    lo, hi = self.c.get_watermark_offsets(TopicPartition(t, p), timeout=10, cached=False)
+                    n += hi - lo
+            self.target = n
+
+    def run(self):
+        try:
+            self.c.subscribe(self.topics)
+            while not self.stop_ev.is_set():
+                msgs = self.c.consume(500, 0.5)
+                nb = 0
+                for m in msgs:
+                    if m.error() is None:
+                        nb += len(m.value())
+                        self.msgs += 1
+                if nb:
+                    now = time.time()
+                    self.t_first = self.t_first or now
+                    self.t_last = now
+                    self.bytes += nb
+                    if self.bucket:
+                        self.bucket.take(nb)
+                if self.target is not None and self.msgs >= self.target:
+                    break
+        except Exception as e:
+            self.error = f"{type(e).__name__}: {e}"
+        finally:
+            try:
+                self.c.close()
+            except Exception:
+                pass
+
+    def stop(self):
+        self.stop_ev.set()
+        self.join(30)
+
+
+# ---- measure.json -----------------------------------------------------------
+
+def load_m(out):
+    p = pathlib.Path(out) / "measure.json"
+    return json.loads(p.read_text()) if p.exists() else {}
+
+
+def save_m(out, m):
+    p = pathlib.Path(out) / "measure.json"
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps(m, indent=2, default=str) + "\n")
+    os.replace(tmp, p)
+
+
+def fit_point(xs, ys, label):
+    try:
+        f = fit.linear_fit(xs, ys)
+    except ValueError as e:
+        return {"error": str(e), "label": label}
+    f["label"] = label
+    f["flag_r2_below_0.9"] = f["r2"] < 0.9
+    return f
+
+
+# ---- fill state (shared by scenarios 4, 5, 6, 7) -------------------------------
+
+def fill_state(ctx, filler, init=True):
+    st = ctx.m.setdefault("fill", {})
+    if filler in st and ctx.running() and not ctx.m.get("fill_volume_wiped"):
+        return st[filler]
+    if not init:
+        return None
+    ctx.m["fill"] = {}  # a fresh volume wipes every earlier fill state
+    ctx.m.pop("fill_volume_wiped", None)
+    ctx.fresh()
+    topics = load_json("topics", "edge-topics")["topics"]
+    create_topics([(n, topics[n]["partitions"], topics[n]["config"]) for n in FILL_TOPICS] + [("ys-probe", 1, {})])
+    base, parts = stored_bytes(ctx)
+    ctx.m["fill"][filler] = {"payload_bytes": 0, "baseline_stored_bytes": base, "baseline_parts": parts,
+                             "points": [], "restarts": [], "writes": [], "filler": filler}
+    return ctx.m["fill"][filler]
+
+
+def write_payload(ctx, st, add_bytes, filler, mult):
+    """Write add_bytes more of the medium mix at the multiplier; stop clean on the hold or disk guards."""
+    check_disk(add_bytes)
+    gen = Gen(ctx, mult, filler, interval_s=2.0)
+    t_start = time.time()
+    last_disk = time.time()
+    try:
+        while gen.total() < add_bytes:
+            ctx.guard.check()
+            if time.time() - last_disk > 10:
+                last_disk = time.time()
+                check_disk(0)
+            time.sleep(0.5)
+    finally:
+        gen.stop()
+        st["payload_bytes"] += gen.total()
+        st["writes"].append({"added_bytes": gen.total(), "mult": mult, "seconds": round(time.time() - t_start, 1),
+                             "errors": gen.errors, "stalls": gen.stalls})
+    return gen
+
+
+# ---- scenarios -----------------------------------------------------------------
+
+def s1_idle(ctx, res):
+    p = ctx.prof
+    ctx.fresh()
+    samples, last = hold(ctx, p["idle_s"])
+    base = window_mem(ctx, samples, p["idle_window_s"])
+    res.update(baseline_bytes=base, mem_source=mem_value(last)[1], window_s=p["idle_window_s"], hold_s=p["idle_s"],
+               last_snapshot=last)
+
+
+def s2_partitions(ctx, res):
+    p = ctx.prof
+    ctx.fresh()
+    from confluent_kafka import Producer
+    pts, have, k = [], 0, 0
+    res["points"] = pts
+    for n in p["partitions"]:
+        ctx.guard.check()
+        while have < n:
+            take = min(400, n - have)
+            create_topics([(f"ys-p-{k}", take, {})])
+            pr = Producer({"bootstrap.servers": BOOTSTRAP, "acks": "all"})
+            for i in range(take):
+                pr.produce(f"ys-p-{k}", value=b"x", partition=i)
+            pr.flush(60)
+            have += take
+            k += 1
+        samples, last = hold(ctx, p["part_hold_s"])
+        v = window_mem(ctx, samples, max(10, p["part_hold_s"] // 2))
+        pts.append({"partitions": n, "mem_bytes": v, "mem_source": mem_value(last)[1],
+                    "cgroup_anon": sum(c["anon"] for c in last["cg"].values())})
+    res["fit"] = fit_point([q["partitions"] for q in pts], [q["mem_bytes"] for q in pts], "mem vs partitions, bytes")
+
+
+def s3_connections(ctx, res):
+    from confluent_kafka import Consumer, Producer
+    p = ctx.prof
+    ctx.fresh()
+    create_topics([("ys-conn", 1, {})])
+    clients, consumers, pts = [], [], []
+    res["points"] = pts
+
+    def tick():
+        for c in consumers:
+            c.poll(0)
+
+    try:
+        for n in p["connections"]:
+            ctx.guard.check()
+            while len(clients) < n:
+                i = len(clients)
+                if i % 2 == 0:
+                    c = Consumer({"bootstrap.servers": BOOTSTRAP, "group.id": f"ys-g-{i}", "auto.offset.reset": "latest"})
+                    c.subscribe(["ys-conn"])
+                    consumers.append(c)
+                    clients.append(c)
+                else:
+                    pr = Producer({"bootstrap.servers": BOOTSTRAP})
+                    pr.list_topics(timeout=15)
+                    clients.append(pr)
+            end = time.time() + 30
+            while time.time() < end and consumers and not all(c.assignment() for c in consumers):
+                tick()
+                time.sleep(0.2)
+            samples, last = hold(ctx, p["conn_hold_s"], tick=tick)
+            v = window_mem(ctx, samples, max(10, p["conn_hold_s"] // 2))
+            pts.append({"clients": n, "consumers_with_assignment": sum(1 for c in consumers if c.assignment()),
+                        "mem_bytes": v, "mem_source": mem_value(last)[1]})
+    finally:
+        for c in consumers:
+            try:
+                c.close()
+            except Exception:
+                pass
+    res["fit"] = fit_point([q["clients"] for q in pts], [q["mem_bytes"] for q in pts], "mem vs clients, bytes")
+
+
+def s4_storage(ctx, res):
+    a = ctx.a
+    filler = a.filler
+    st = fill_state(ctx, filler)
+    target = a.fill_step * GB
+    add = target - st["payload_bytes"]
+    if add > 0:
+        write_payload(ctx, st, add, filler, ctx.prof["fill_mult"])
+    ctx.guard.sleep(15)  # let the segments settle before du
+    stored, parts = stored_bytes(ctx)
+    pt = {"fill_step_gb": a.fill_step, "payload_bytes": st["payload_bytes"], "stored_bytes_net": stored - st["baseline_stored_bytes"],
+          "stored_parts": parts, "filler": filler}
+    st["points"].append(pt)
+    res.update(point=pt)
+
+
+def restart_once(ctx, kind):
+    names = ctx.cand["containers"]
+    order = ctx.cand["start_order"]
+    if kind == "kill":
+        for role in reversed(order):
+            dk("kill", "-s", "KILL", names[role])
+        stop_s = None
+    else:
+        t = time.monotonic()
+        for role in reversed(order):
+            dk("stop", "-t", "120", names[role], timeout=180)
+        stop_s = time.monotonic() - t
+    t0 = time.monotonic()
+    for role in order:
+        dk("start", names[role])
+        if role != order[-1]:  # the store first: wait until it accepts connections
+            end = time.time() + 120
+            while time.time() < end and ctx.exec(role, "pg_isready -U postgres", timeout=20, check=False).returncode != 0:
+                time.sleep(0.2)
+    secs = probe_ack(t0=t0)
+    return {"kind": kind, "seconds": secs, "stop_seconds": stop_s}
+
+
+def s6_restart(ctx, res):
+    a = ctx.a
+    st = fill_state(ctx, "random")
+    target = a.fill_step * GB
+    if st["payload_bytes"] < 0.98 * target:
+        raise RuntimeError(f"fill is at {st['payload_bytes'] / GB:.2f} GB, not at {a.fill_step} GB; run scenario 4 to this step first")
+    r = restart_once(ctx, "kill")
+    r.update(gb_target=a.fill_step, gb_retained=st["payload_bytes"] / GB)
+    st["restarts"].append(r)
+    res["restarts"] = [r]
+    if ctx.prof["clean_mark_gb"] == a.fill_step and not ctx.cand["reference"]:
+        c = restart_once(ctx, "clean")
+        c.update(gb_target=a.fill_step, gb_retained=st["payload_bytes"] / GB)
+        st["restarts"].append(c)
+        res["restarts"].append(c)
+
+
+def cpu_cores(a_snaps, b_snaps):
+    dt = b_snaps["t"] - a_snaps["t"]
+    used = sum(b_snaps["cg"][r]["usage_usec"] - a_snaps["cg"][r]["usage_usec"] for r in b_snaps["cg"])
+    return used / 1e6 / dt
+
+
+def s5_cpu(ctx, res):
+    from .mix import load_scenario, totals
+    p = ctx.prof
+    st = fill_state(ctx, "random")
+    mix_bps = totals(load_scenario("medium"), "refined")["total"]["bytes_s"]
+    modes = {}
+    res["modes"] = modes
+    for mode in p["cpu_modes"]:
+        pts = modes.setdefault(mode, {"points": []})["points"]
+        for mult in p["cpu_mults"]:
+            ctx.guard.check()
+            rate = mix_bps * mult
+            if mode != "read":
+                check_disk(rate * p["cpu_hold_s"])
+            gen = Gen(ctx, mult, "random", interval_s=2.0) if mode != "read" else None
+            rd = None
+            if mode == "combined":
+                rd = Reader(READ_TOPICS, f"ys-tail-{mode}-{mult}-{int(time.time())}", earliest=False)
+            elif mode == "read":
+                rd = Reader(READ_TOPICS, f"ys-read-{mult}-{int(time.time())}", earliest=True, rate_bps=rate * 8)
+            if rd:
+                rd.start()
+            try:
+                warm = min(30, p["cpu_hold_s"] / 4)
+                ctx.guard.sleep(warm)
+                a0, rb0 = snapshot_cpu(ctx), (rd.bytes if rd else 0)
+                ctx.guard.sleep(p["cpu_hold_s"] - warm)
+                a1, rb1 = snapshot_cpu(ctx), (rd.bytes if rd else 0)
+                dt = a1["t"] - a0["t"]
+                w_ok, w_tg = gen.rate(a0["t"], a1["t"]) if gen else (0.0, 0.0)
+                r_mb = (rb1 - rb0) / dt / MB
+                cores = cpu_cores(a0, a1)
+                pts.append({"mult": mult, "cores": cores, "write_mb_s": w_ok / MB, "write_target_mb_s": w_tg / MB,
+                            "read_mb_s": r_mb, "moved_mb_s": w_ok / MB + r_mb, "window_s": dt,
+                            "errors": gen.errors if gen else {}, "stalls": gen.stalls if gen else 0})
+            finally:
+                if gen:
+                    gen.stop()
+                    st["payload_bytes"] += gen.total()
+                if rd:
+                    rd.stop()
+    for mode, key in (("combined", "moved_mb_s"), ("write", "write_mb_s"), ("read", "read_mb_s")):
+        if mode in modes and len(modes[mode]["points"]) >= 2:
+            pts = modes[mode]["points"]
+            modes[mode]["fit"] = fit_point([q[key] for q in pts], [q["cores"] for q in pts], f"cores vs {key}")
+    held = [q["write_mb_s"] for mode in ("combined", "write") if mode in modes for q in modes[mode]["points"]
+            if q["write_target_mb_s"] and q["write_mb_s"] >= 0.95 * q["write_target_mb_s"] and not q["errors"]]
+    res["ingest_max_mb_s"] = max(held) if held else None
+
+
+def snapshot_cpu(ctx):
+    return {"t": time.time(), "cg": {r: cgroup.read(n) for r, n in ctx.cand["containers"].items()}}
+
+
+def raw_disk_rate(ctx):
+    """One sequential read of a large segment file inside the data container, in MB/s (best effort)."""
+    role, path = ctx.cand["data"]
+    try:
+        f = ctx.exec(role, f"find {path} -type f -size +20M | head -1").stdout.strip()
+        if not f:
+            return None
+        t = time.monotonic()
+        ctx.exec(role, f"dd if={f} of=/dev/null bs=1M count=256 iflag=direct 2>/dev/null || dd if={f} of=/dev/null bs=1M count=256 2>/dev/null")
+        return 256 * 1048576 / (time.monotonic() - t) / MB
+    except Exception:
+        return None
+
+
+def s7_drain(ctx, res):
+    st = fill_state(ctx, "random")
+    target = ctx.prof["drain_gb"] * GB
+    if st["payload_bytes"] < target:
+        write_payload(ctx, st, target - st["payload_bytes"], "random", ctx.prof["fill_mult"])
+    res["backlog_bytes"] = st["payload_bytes"]
+    res["container_mem_limit_bytes"] = cgroup.read(ctx.cand["containers"][ctx.cand["data"][0]])["memory_max"]
+    res["raw_disk_mb_s"] = raw_disk_rate(ctx)
+    out = {}
+    for label, with_writes in (("alone", False), ("with_writes", True)):
+        gen = Gen(ctx, 1.0, "random", interval_s=2.0) if with_writes else None
+        rd = Reader(READ_TOPICS + ("tactical-events", "link-heartbeat"), f"ys-drain-{label}-{int(time.time())}",
+                    earliest=True, until_end=True)
+        t0 = time.time()
+        rd.start()
+        try:
+            while rd.is_alive():
+                ctx.guard.check()
+                time.sleep(1)
+        finally:
+            rd.stop()
+            if gen:
+                gen.stop()
+                st["payload_bytes"] += gen.total()
+        dur = (rd.t_last or time.time()) - t0
+        out[label] = {"bytes": rd.bytes, "seconds": dur, "mb_s": rd.bytes / dur / MB if dur > 0 else None,
+                      "error": rd.error, "reader_note": "one python consumer; may be client-bound"}
+    res.update(out)
+    res["drain_mb_s"] = out["with_writes"]["mb_s"]
+
+
+def fit_ram_mib(m):
+    """The RAM the calculator gives the edge tier from the fitted values (yardstick.py ram(), edge partitions and connections)."""
+    p = derive(m, {"reference": False})
+    if None in (p["mem_baseline_mib"], p["mem_per_partition_mib"], p["mem_per_connection_mib"]):
+        return None
+    return p["mem_baseline_mib"] + p["mem_per_partition_mib"] * EDGE_PARTITIONS + p["mem_per_connection_mib"] * EDGE_CONNECTIONS
+
+
+def s8_fitcheck(ctx, res):
+    from . import run as runner
+    p = ctx.prof
+    mib = fit_ram_mib(ctx.m)
+    if mib is None:
+        raise RuntimeError("scenario 8 needs scenarios 1, 2 and 3 first (memory baseline, per partition, per connection)")
+    limit = f"{max(64, ctx.cand.get('min_limit_mib', 0), math.ceil(mib))}m"  # Seastar needs --memory free at start
+    ctx.m["fill_volume_wiped"] = True  # keep the fill results for the writer; the volume is gone
+    ctx.fresh(mem_limit=limit)
+    ctx.mem_limit = limit
+    phases = [{"name": "steady", "mult": 1.0, "bridge": True, "max_s": p["fit_steady_s"]},
+              {"name": "cut", "mult": 1.0, "bridge": False, "max_s": p["fit_cut_s"]},
+              {"name": "restore", "mult": 1.0, "bridge": True, "max_s": p["fit_restore_s"], "until": "caught_up"}]
+    runner.PHASE_LISTS["fitcheck"] = lambda a: phases
+    ns = type("A", (), dict(bootstrap=BOOTSTRAP, scenario="medium", mode="refined", mapping="as-built", phases="fitcheck",
+                            workers=2, retention="today", disk_bytes=None, container=ctx.cand["containers"]["broker"],
+                            out=str(ctx.out / "fitcheck"), reuse=False, keep=False, filler="random", producer_conf=None,
+                            link_mbit=10.0))()
+    res.update(mem_limit=limit, computed_ram_mib=mib)
+    summary = None
+    try:
+        summary = runner.run(ns)
+    except BaseException as e:
+        res["run_error"] = f"{type(e).__name__}: {e}"
+    inspect = {}
+    for role, name in ctx.cand["containers"].items():
+        r = dk("inspect", "-f", "{{.State.OOMKilled}} {{.RestartCount}}", name, check=False)
+        inspect[role] = r.stdout.strip()
+    oom = any(v.split()[0] == "true" for v in inspect.values() if v)
+    errors = summary["produce_errors"] if summary else None
+    stalls = sum(ph["stalls"] for ph in summary["phases"]) if summary else None
+    res.update(oom_and_restarts=inspect, produce_errors=errors, stalls=stalls,
+               passed=bool(summary) and not oom and errors == 0 and stalls == 0)
+    if not res["passed"]:
+        res["why"] = [w for w, bad in (("OOM kill", oom), ("produce errors", bool(errors)), ("stall", bool(stalls)),
+                                       ("run failed", summary is None)) if bad]
+
+
+SCENARIOS = {1: s1_idle, 2: s2_partitions, 3: s3_connections, 4: s4_storage, 5: s5_cpu, 6: s6_restart,
+             7: s7_drain, 8: s8_fitcheck}
+
+
+# ---- the writer -----------------------------------------------------------------
+
+def _mib(x):
+    return None if x is None else x / MIB
+
+
+def _slope(fitd):
+    return fitd["slope"] if fitd and "slope" in fitd else None
+
+
+def derive(m, cand):
+    """Broker parameters from the raw results in measure.json. A field not measured is None."""
+    sc = m.get("scenarios", {})
+    fill = m.get("fill", {})
+    out = dict.fromkeys(BROKER_FIELDS + OPTIONAL_FIELDS[:-1])
+    out["mem_baseline_mib"] = _mib(sc.get("1", {}).get("baseline_bytes"))
+    out["mem_per_partition_mib"] = _mib(_slope(sc.get("2", {}).get("fit")))
+    out["mem_per_connection_mib"] = _mib(_slope(sc.get("3", {}).get("fit")))
+    for filler, key in (("random", "storage_bytes_per_data_byte"), ("text", "storage_bytes_per_data_byte_text")):
+        pts = fill.get(filler, {}).get("points", [])
+        if len({q["payload_bytes"] for q in pts}) >= 2:
+            f = fit_point([q["payload_bytes"] for q in pts], [q["stored_bytes_net"] for q in pts], key)
+            out[key] = _slope(f)
+    modes = sc.get("5", {}).get("modes", {})
+    out["cpu_cores_per_mb_s"] = _slope(modes.get("combined", {}).get("fit"))
+    out["cpu_cores_per_mb_s_write"] = _slope(modes.get("write", {}).get("fit"))
+    out["cpu_cores_per_mb_s_read"] = _slope(modes.get("read", {}).get("fit"))
+    out["ingest_mb_s_max"] = sc.get("5", {}).get("ingest_max_mb_s")
+    rs = fill.get("random", {}).get("restarts", [])
+    kills = [(r["gb_retained"], r["seconds"]) for r in rs if r["kind"] == "kill"]
+    if len({g for g, _ in kills}) >= 2:
+        f = fit_point([g for g, _ in kills], [s for _, s in kills], "restart kill")
+        out["restart_seconds_base"], out["restart_seconds_per_gb"] = f.get("intercept"), f.get("slope")
+    cleans = [r for r in rs if r["kind"] == "clean"]
+    empty = [s for g, s in kills if g < 0.01]
+    if cleans and empty and cleans[-1]["gb_retained"] > 0.01:
+        # one clean point: the empty-log restart is the same either way, so it is the base
+        c = cleans[-1]
+        out["restart_seconds_clean_base"] = empty[0]
+        out["restart_seconds_clean_per_gb"] = (c["seconds"] - empty[0]) / c["gb_retained"]
+    out["drain_mb_s"] = sc.get("7", {}).get("drain_mb_s")
+    return out
+
+
+def all_fits(m):
+    sc = m.get("scenarios", {})
+    fits = {"mem vs partitions": sc.get("2", {}).get("fit"), "mem vs clients": sc.get("3", {}).get("fit")}
+    for mode, d in sc.get("5", {}).get("modes", {}).items():
+        fits[f"cpu {mode}"] = d.get("fit")
+    return fits
+
+
+def build_candidate(m, cand, profile, run_folder, date, commit):
+    p = derive(m, cand)
+    reference = bool(cand["reference"])
+    fit_passed = bool(m.get("scenarios", {}).get("8", {}).get("passed"))
+    complete = all(p[k] is not None for k in BROKER_FIELDS)
+    measured = complete and fit_passed and not reference and profile == "full"
+    src = []
+    if profile == "reduced":
+        src.append("SMOKE RUN, reduced steps, not a measurement.")
+    src.append(f"Run folder {run_folder}; {date}; harness commit {commit}; profile {profile}; "
+               f"box 4 cores, 8 GiB, load generator on separate cores.")
+    if cand.get("note"):
+        src.append(cand["note"])
+    if reference:
+        src.append(NATIVE_REASON)
+    if complete and not fit_passed:
+        src.append("Fit check (scenario 8) did not pass or has not run.")
+    low = [f"{k} (R2 {v['r2']:.2f})" for k, v in all_fits(m).items() if v and "r2" in v and v["r2"] < 0.9]
+    if low:
+        src.append("WARNING: fit with R2 below 0.9: " + "; ".join(low) + ".")
+    src.append("CPU and ingest_mb_s_max carried over from H1 for region and HQ.")
+    mems = {v.get("mem_source") for k, v in m.get("scenarios", {}).items() if k in ("1", "2", "3") and v.get("mem_source")}
+    if mems:
+        src.append("Memory figure: " + "; ".join(sorted(mems)) + ".")
+    if p["restart_seconds_clean_base"] is not None:
+        src.append("Clean-restart base taken from the empty-log kill restart; per-GB from the single clean point.")
+    doc = {"name": cand["name"], "version": cand["version"], "measured": measured, "source": " ".join(src)}
+    for k in BROKER_FIELDS:
+        doc[k] = p[k]
+    for k in OPTIONAL_FIELDS[:-1]:
+        doc[k] = p[k]
+    doc["reference"] = reference
+    return doc
+
+
+def write_candidate(ctx):
+    m = load_m(ctx.out)
+    date = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
+    r = sh(["git", "-C", str(ROOT), "rev-parse", "--short", "HEAD"], check=False)
+    commit = r.stdout.strip() or "unknown"
+    doc = build_candidate(m, ctx.cand, ctx.a.profile, str(ctx.out), date, commit)
+    d = ctx.out / "candidates"
+    d.mkdir(exist_ok=True)
+    f = d / f"{ctx.cname}.json"
+    f.write_text(json.dumps(doc, indent=2) + "\n")
+    (ctx.out / "images.json").write_text(json.dumps(m.get("images", {}), indent=2) + "\n")
+    print(f"wrote {f}")
+    return 0
+
+
+# ---- entry ------------------------------------------------------------------------
+
+def profile_for(cand, pname):
+    p = dict(PROFILES[pname])
+    if cand["reference"] and pname == "full":
+        p["kill_marks_gb"], p["clean_mark_gb"] = [0, 10], None
+    return p
+
+
+def main(a):
+    cand = CANDIDATES[a.candidate]
+    n = a.scenario
+    if not (a.cleanup or a.write):
+        if n is None:
+            print("measure needs --scenario, --write or --cleanup", file=sys.stderr)
+            return 2
+        if n in (4, 6) and a.fill_step is None:
+            print("scenarios 4 and 6 need --fill-step GB", file=sys.stderr)
+            return 2
+    out = pathlib.Path(a.out)
+    out.mkdir(parents=True, exist_ok=True)
+    aff = os.sched_getaffinity(0)
+    name = cand["containers"]["broker"]
+    insp = sh(["docker", "inspect", "-f", "{{.HostConfig.CpusetCpus}}", name], check=False)
+    if insp.returncode == 0 and insp.stdout.strip():
+        have = parse_cpulist(insp.stdout.strip())
+        rest = [c for c in sorted(aff) if c not in have]
+        cpus = {"broker": have, "harness": rest[-4:] if rest else sorted(aff), "shared": not rest}
+    else:
+        cpus = plan_cpus(aff, docker_available_cpus())
+    os.sched_setaffinity(0, cpus["harness"])
+    ctx = Ctx(a, cand, profile_for(cand, a.profile), HoldGuard(a.max_hold_s), cpus)
+    ctx.m = load_m(out)
+    if a.cleanup:
+        ctx.down()
+        print(f"{cand['compose']}: down -v done")
+        return 0
+    if a.write:
+        return write_candidate(ctx)
+    runj = out / "run.json"
+    run = json.loads(runj.read_text()) if runj.exists() else {}
+    run.update(candidate=a.candidate, profile=a.profile, harness_cpus=cpus["harness"], broker_cpus=cpus["broker"],
+               cpus_shared=cpus["shared"], taskset_equivalent=f"taskset -c {fmt_cpulist(cpus['harness'])}",
+               host=host_info(), max_hold_s=a.max_hold_s, mem_limit_default="8g", cpus_limit=4)
+    run.setdefault("invocations", []).append({"scenario": n, "fill_step": a.fill_step, "filler": a.filler, "started": iso()})
+    runj.write_text(json.dumps(run, indent=2, default=str) + "\n")
+    res = {"started": iso(), "profile": a.profile}
+    t0 = time.time()
+    rc = 0
+    try:
+        SCENARIOS[n](ctx, res)
+        res["status"] = "ok"
+    except HoldExceeded as e:
+        res.update(status="partial", stopped_by=str(e))
+        print(str(e), file=sys.stderr)
+        rc = 3
+    except DiskStop as e:
+        res.update(status="stopped", stopped_by=str(e))
+        print(str(e), file=sys.stderr)
+        rc = 4
+    except Exception as e:
+        res.update(status="error", error=f"{type(e).__name__}: {e}")
+        print(res["error"], file=sys.stderr)
+        rc = 2
+    res.update(ended=iso(), wall_s=round(time.time() - t0, 1))
+    m = ctx.m
+    if n in (4, 6):
+        key = f"{n}@{a.fill_step}" + (f"/{a.filler}" if n == 4 else "")
+        m.setdefault("scenario_runs", {})[key] = res
+    else:
+        m.setdefault("scenarios", {})[str(n)] = res
+    save_m(out, m)
+    print(f"scenario {n}: {res['status']} in {res['wall_s']} s")
+    return rc
