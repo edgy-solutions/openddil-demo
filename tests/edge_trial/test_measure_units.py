@@ -188,12 +188,45 @@ def test_writer_keys_match_schema():
     assert set(doc) <= set(measure.SCHEMA_FIELDS) | set(measure.OPTIONAL_FIELDS)
     assert set(measure.SCHEMA_FIELDS) <= set(doc)
     assert "measured_on" not in doc
-    assert len(measure.SCHEMA_FIELDS) == 12 and len(measure.OPTIONAL_FIELDS) == 7
+    assert len(measure.SCHEMA_FIELDS) == 12 and len(measure.OPTIONAL_FIELDS) == 8
     req, opt = schema_fields()
     if req:  # lane 02's file, when present on this machine
         assert set(req) == set(measure.SCHEMA_FIELDS)
         assert set(opt) - {"measured_on"} == set(measure.OPTIONAL_FIELDS)
     json.dumps(doc)
+
+
+# Lane 02's names, written out here so the check does not depend on a copy of SCHEMA.md being on the
+# machine (in CI it is not). Values are what full_m() gives.
+LANE02_OPTIONAL = {
+    "cpu_cores_per_mb_s_write": 0.15,
+    "cpu_cores_per_mb_s_read": 0.05,
+    "restart_seconds_clean_base": 5.0,
+    "restart_seconds_clean_per_gb": 0.3,
+    "storage_bytes_per_data_byte_text": 0.5,
+    "ingest_mb_s_max": 12.5,
+    "restart_max_measured_gb": 10.0,
+}
+
+
+def test_writer_writes_lane02_optional_names():
+    doc = measure.build_candidate(full_m(), CAND, "full", "/run", "2026-12-19", "abc1234")
+    assert set(measure.OPTIONAL_FIELDS) == set(LANE02_OPTIONAL) | {"reference"}
+    for name, want in LANE02_OPTIONAL.items():
+        assert name in doc, name
+        assert doc[name] == pytest.approx(want), (name, doc[name])
+    assert doc["reference"] is False
+    assert doc["cpu_cores_per_mb_s"] is not None  # the single figure is still written
+
+
+def test_lane02_optional_names_null_when_not_measured():
+    m = full_m()
+    del m["scenarios"]["5"]
+    m["fill"]["random"]["restarts"] = []
+    m["fill"]["text"]["points"] = []
+    doc = measure.build_candidate(m, CAND, "full", "/run", "2026-12-19", "abc1234")
+    for name in LANE02_OPTIONAL:
+        assert name in doc and doc[name] is None, (name, doc.get(name))
 
 
 def test_measured_true_only_when_everything_holds():

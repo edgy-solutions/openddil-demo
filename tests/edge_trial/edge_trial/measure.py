@@ -32,8 +32,10 @@ EDGE_PARTITIONS, EDGE_CONNECTIONS = 120, 40  # yardstick/tiers.json, edge tier
 SCHEMA_FIELDS = ("name", "version", "measured", "source", "storage_bytes_per_data_byte", "mem_baseline_mib",
                  "mem_per_partition_mib", "mem_per_connection_mib", "cpu_cores_per_mb_s", "restart_seconds_base",
                  "restart_seconds_per_gb", "drain_mb_s")
+# Lane 02's yardstick/SCHEMA.md optional fields, by name. measured_on is left out: it is not set for H1 runs.
 OPTIONAL_FIELDS = ("cpu_cores_per_mb_s_write", "cpu_cores_per_mb_s_read", "restart_seconds_clean_base",
-                   "restart_seconds_clean_per_gb", "storage_bytes_per_data_byte_text", "ingest_mb_s_max", "reference")
+                   "restart_seconds_clean_per_gb", "storage_bytes_per_data_byte_text", "ingest_mb_s_max",
+                   "restart_max_measured_gb", "reference")
 BROKER_FIELDS = ("storage_bytes_per_data_byte", "mem_baseline_mib", "mem_per_partition_mib", "mem_per_connection_mib",
                  "cpu_cores_per_mb_s", "restart_seconds_base", "restart_seconds_per_gb", "drain_mb_s")
 
@@ -866,7 +868,7 @@ def derive(m, cand):
     """Broker parameters from the raw results in measure.json. A field not measured is None."""
     sc = m.get("scenarios", {})
     fill = m.get("fill", {})
-    out = dict.fromkeys(BROKER_FIELDS + OPTIONAL_FIELDS[:-1])
+    out = dict.fromkeys(BROKER_FIELDS + tuple(k for k in OPTIONAL_FIELDS if k != "reference"))
     out["mem_baseline_mib"] = _mib(sc.get("1", {}).get("baseline_bytes"))
     out["mem_per_partition_mib"] = _mib(_slope(sc.get("2", {}).get("fit")))
     out["mem_per_connection_mib"] = _mib(_slope(sc.get("3", {}).get("fit")))
@@ -885,6 +887,7 @@ def derive(m, cand):
     if len({g for g, _ in kills}) >= 2:
         f = fit_point([g for g, _ in kills], [s for _, s in kills], "restart kill")
         out["restart_seconds_base"], out["restart_seconds_per_gb"] = f.get("intercept"), f.get("slope")
+        out["restart_max_measured_gb"] = max(g for g, _ in kills)  # the kill restart's largest point, GB of 1e9
     cleans = [r for r in rs if r["kind"] == "clean"]
     empty = [s for g, s in kills if g < 0.01]
     if cleans and empty and cleans[-1]["gb_retained"] > 0.01:
