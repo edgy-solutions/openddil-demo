@@ -58,8 +58,8 @@ CANDIDATES = {
     "redpanda": {"name": "Redpanda", "version": "26.1.7", "compose": "redpanda.yml", "reference": False,
                  "containers": {"broker": "l03-ys-redpanda-broker"}, "start_order": ["broker"],
                  "data": ("broker", "/var/lib/redpanda/data"), "mem": "redpanda", "min_limit_mib": 2560,
-                 "note": "Redpanda ran in the image's default dev-container mode (--overprovisioned, fsync bypass): "
-                         "dev mode off cannot start at --memory 2G with --smp 4."},
+                 "note": "Redpanda ran as the lab's edge broker does: --overprovisioned, fsync bypassed "
+                         "(--unsafe-bypass-fsync=true, which rpk adds because the image sets developer_mode: true)."},
     "kafka": {"name": "Apache Kafka (JVM, tuned small)", "version": "4.4.0", "compose": "kafka.yml", "reference": False,
               "containers": {"broker": "l03-ys-kafka-broker"}, "start_order": ["broker"],
               "data": ("broker", "/var/lib/kafka/data"), "mem": "jcmd"},

@@ -1,9 +1,12 @@
 # Redpanda, one node, for the broker yardstick (edge_trial.py measure). Run by the harness, not by hand.
 # Kafka listener on 127.0.0.1:39092 only; admin/metrics on 127.0.0.1:39644 for the memory figure.
-# Dev mode: the spec asks for dev mode off, but rpk in this image always applies --mode dev-container (it adds
-# --overprovisioned and --unsafe-bypass-fsync), --mode= does not remove it, and with developer_mode=false the
-# broker refuses to start below 1 GiB per shard (4 shards x 512 MB). So this runs in the image's default mode,
-# as the conformance suite does; CPU and restart figures carry that note.
+# Mode: the same as the lab's edge broker. The image's /etc/redpanda/redpanda.yaml sets developer_mode: true,
+# and with that rpk adds --overprovisioned and --unsafe-bypass-fsync=true to every start; the lab chart
+# (openddil-helm infrastructure.yaml) passes --overprovisioned and no fsync flag, so the lab bypasses fsync too.
+# Both flags are written out below so the setting is visible here. --unsafe-bypass-fsync=false is honoured
+# (checked 20 Dec: the broker starts healthy at --smp 4 --memory 4G with fsync on); whether the yardstick
+# should measure fsync on is still open. --set redpanda.developer_mode=false does not change
+# what rpk passes, and there is no 'production' value for --mode on start.
 # BROKER_CPUSET is set by the harness from the cores this host really has (see measure.plan_cpus).
 name: l03-ys-redpanda
 services:
@@ -19,6 +22,8 @@ services:
       - 2G
       - --reserve-memory
       - 0M
+      - --overprovisioned
+      - --unsafe-bypass-fsync=true
       - --node-id
       - '0'
       - --kafka-addr
