@@ -29,6 +29,17 @@ from .downgrade import (
     Downgrade,
     record_downgrade,
 )
+from .door import (
+    DIMS_MALFORMED,
+    DIMS_NOT_CARRIED,
+    ROLE_NOT_NAMED_FOR_DIMENSION,
+    VALUE_NOT_STEWARDED,
+    DoorAccepted,
+    DoorRefused,
+    check_dims,
+    check_site_dims,
+    check_site_withdrawal,
+)
 from .lk1 import NATION_RE, POLICY_RE, canonical_lk1, compile_lk1, generate_vectors, verify
 from .lk2 import (
     AUTHOR_EMPTY,
@@ -66,6 +77,15 @@ from .model import (
 from .rollup import NO_LABEL, RollupClass, Split, admits_class, class_key, class_label, split_by_audience
 
 __all__ = [
+    "DIMS_MALFORMED",
+    "DIMS_NOT_CARRIED",
+    "ROLE_NOT_NAMED_FOR_DIMENSION",
+    "VALUE_NOT_STEWARDED",
+    "DoorAccepted",
+    "DoorRefused",
+    "check_dims",
+    "check_site_dims",
+    "check_site_withdrawal",
     "AUTHOR_EMPTY",
     "DECLARATION_NOT_LK2",
     "FORM_IS_LK1",

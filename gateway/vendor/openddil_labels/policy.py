@@ -9,7 +9,7 @@ Usage: python -m openddil_labels.policy check <path>
 import datetime
 import re
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from .lk1 import NATION_RE
 from .lk2 import (
@@ -20,7 +20,7 @@ from .lk2 import (
     check_policy_id,
     declaration_from_data,
 )
-from .model import EXCLUSIONARY, HIERARCHICAL, PERMISSIVE, TYPES, Declaration, normalise_name
+from .model import EXCLUSIONARY, HIERARCHICAL, PERMISSIVE, RESTRICTIVE, TYPES, Declaration, normalise_name
 
 FILE_MALFORMED = "file_malformed"
 MEMBER_MISSING = "member_missing"
@@ -45,7 +45,9 @@ _POLICY_MEMBERS = (
     "reason",
     "dimensions",
 )
-_DIM_MEMBERS = ("name", "type", "author", "vocabulary", "owner")
+_DIM_MEMBERS = ("name", "type", "author", "vocabulary", "owner", "widen_roles")
+_DIM_OPTIONAL = ("holder_widen_roles",)
+_ROLE_RE = re.compile(r"[a-z][a-z0-9_-]{0,62}")
 _REVIEW_RE = re.compile(r"P[1-9][0-9]*D")
 _AT_RE = re.compile(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(\.\d+)?Z")
 
@@ -77,6 +79,8 @@ class Policy:
     declared_by: str
     declared_at: str
     reason: str
+    widen_roles: dict = field(default_factory=dict)
+    holder_widen_roles: dict = field(default_factory=dict)
 
     @property
     def policy_id(self):
@@ -117,7 +121,7 @@ def _member_path(base, k):
 def _check_dimension(i, d, probs):
     base = "policy.dimensions[%d]" % i
     for k in d:
-        if k not in _DIM_MEMBERS:
+        if k not in _DIM_MEMBERS and k not in _DIM_OPTIONAL:
             probs.append(Problem(_member_path(base, k), MEMBER_UNKNOWN, "unknown dimension member"))
     for k in _DIM_MEMBERS:
         if k not in d:
@@ -134,6 +138,33 @@ def _check_dimension(i, d, probs):
         probs.append(Problem(base + ".author", MEMBER_MALFORMED, "author must be true or false"))
     if "owner" in d and not _nonempty_str(d["owner"]):
         probs.append(Problem(base + ".owner", DECLARATION_UNOWNED, "owner must be a non-empty string"))
+    if "widen_roles" in d:
+        r = d["widen_roles"]
+        if not isinstance(r, list):
+            probs.append(Problem(base + ".widen_roles", MEMBER_MALFORMED, "widen_roles must be a list"))
+        elif len(set(x for x in r if isinstance(x, str))) != len(r) or not all(
+            isinstance(x, str) and _ROLE_RE.fullmatch(x) for x in r
+        ):
+            probs.append(
+                Problem(base + ".widen_roles", MEMBER_MALFORMED, "widen_roles must be distinct roles in the role format")
+            )
+        elif name == "nation" and r:
+            probs.append(Problem(base + ".widen_roles", MEMBER_MALFORMED, "nation must name no widening role"))
+    if "holder_widen_roles" in d:
+        h = d["holder_widen_roles"]
+        hp = base + ".holder_widen_roles"
+        if not isinstance(h, list):
+            probs.append(Problem(hp, MEMBER_MALFORMED, "holder_widen_roles must be a list"))
+        elif len(set(x for x in h if isinstance(x, str))) != len(h) or not all(
+            isinstance(x, str) and _ROLE_RE.fullmatch(x) for x in h
+        ):
+            probs.append(Problem(hp, MEMBER_MALFORMED, "holder_widen_roles must be distinct roles in the role format"))
+        elif d.get("type") not in (RESTRICTIVE, EXCLUSIONARY):
+            probs.append(
+                Problem(hp, MEMBER_MALFORMED, "holder_widen_roles is allowed only on restrictive and exclusionary dimensions")
+            )
+        elif isinstance(d.get("widen_roles"), list) and set(h) & set(x for x in d["widen_roles"] if isinstance(x, str)):
+            probs.append(Problem(hp, MEMBER_MALFORMED, "a role may not be in both widen_roles and holder_widen_roles"))
     if "vocabulary" in d:
         v = d["vocabulary"]
         if not isinstance(v, list) or not v:
@@ -295,6 +326,10 @@ def _policy_from_data(data):
         declared_by=p["declared_by"],
         declared_at=p["declared_at"],
         reason=p["reason"],
+        widen_roles={normalise_name(d["name"]): tuple(d["widen_roles"]) for d in p["dimensions"]},
+        holder_widen_roles={
+            normalise_name(d["name"]): tuple(d.get("holder_widen_roles", ())) for d in p["dimensions"]
+        },
     )
 
 
