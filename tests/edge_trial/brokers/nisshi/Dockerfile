@@ -7,10 +7,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends build-essential
 WORKDIR /src
 COPY . .
 RUN cargo build --release --locked
-# SBOM from Cargo.lock, CycloneDX. The cargo-cyclonedx version is pinned.
+# SBOM from Cargo.lock, CycloneDX. The cargo-cyclonedx version is pinned. It writes one SBOM per workspace crate;
+# the one kept is the nisshi crate's (nisshi/Cargo.toml), which builds the nisshi binary. cp fails if it is missing.
 RUN cargo install --locked cargo-cyclonedx --version 0.5.7 \
     && cargo cyclonedx --format json --spec-version 1.5 --override-filename nisshi-0.9.0.cdx \
-    && find . -name 'nisshi-0.9.0.cdx.json' -not -path './target/*' | head -1 | xargs -I{} cp {} /nisshi-0.9.0.cdx.json
+    && cp nisshi/nisshi-0.9.0.cdx.json /nisshi-0.9.0.cdx.json
 RUN cp target/release/nisshi /nisshi
 
 FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
