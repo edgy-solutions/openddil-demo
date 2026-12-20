@@ -613,3 +613,15 @@ def test_s6_does_not_run_on_a_closed_random_state(fake_fill):
     measure.fill_state(ctx, "text")  # closes random
     with pytest.raises(RuntimeError, match="run scenario 4"):
         measure.s6_restart(ctx, {})
+
+
+def test_redpanda_min_limit_covers_its_memory_flag():
+    # Scenario 8 starts the broker under max(min_limit_mib, the computed RAM). Seastar needs the whole
+    # --memory free at start, so a min_limit_mib below --memory plus headroom makes the broker exit.
+    import yaml
+    compose = yaml.safe_load((HERE / "brokers" / measure.CANDIDATES["redpanda"]["compose"]).read_text())
+    cmd = [str(a) for a in compose["services"]["broker"]["command"]]
+    mem = cmd[cmd.index("--memory") + 1]
+    assert mem[-1] in "GM"
+    mib = int(mem[:-1]) * (1024 if mem[-1] == "G" else 1)
+    assert measure.CANDIDATES["redpanda"]["min_limit_mib"] >= mib + 512

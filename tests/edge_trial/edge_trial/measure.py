@@ -61,7 +61,7 @@ KAFKA_NOTE = "Kafka with log.flush.interval.messages=1: each append is fsynced b
 CANDIDATES = {
     "redpanda": {"name": "Redpanda", "version": "26.1.7", "compose": "redpanda.yml", "reference": False,
                  "containers": {"broker": "l03-ys-redpanda-broker"}, "start_order": ["broker"],
-                 "data": ("broker", "/var/lib/redpanda/data"), "mem": "redpanda", "min_limit_mib": 2560,
+                 "data": ("broker", "/var/lib/redpanda/data"), "mem": "redpanda", "min_limit_mib": 4608,  # --memory 4G plus 512 MiB
                  "note": "Redpanda with developer mode off, fsync on, --memory 4G (1 GiB per shard minimum), --overprovisioned, "
                          "write_caching_default false (write caching off). Start arguments in run.json."},
     "kafka": {"name": "Apache Kafka (JVM, tuned small)", "version": "4.4.0", "compose": "kafka.yml", "reference": False,
