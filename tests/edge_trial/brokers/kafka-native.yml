@@ -1,0 +1,39 @@
+# REFERENCE ROW, not a candidate: Apache calls this image experimental, for local development and testing only. Same KRaft settings, no heap options.
+# Kafka listener on 127.0.0.1:39092 only. BROKER_CPUSET is set by the harness.
+name: l03-ys-kafka-native
+services:
+  broker:
+    container_name: l03-ys-kafka-native-broker
+    image: apache/kafka-native:4.4.0@sha256:11fde816adf384402de9f3e57aeaf2c3722ba0671610247817688d07441714b4
+    environment:
+      KAFKA_NODE_ID: "1"
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://127.0.0.1:39092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: "1"
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: "0"
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_NUM_NETWORK_THREADS: "2"
+      KAFKA_NUM_IO_THREADS: "4"
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+    cpus: "4"
+    cpuset: "${BROKER_CPUSET:-0,6,7,19}"
+    mem_limit: ${MEM_LIMIT:-8g}
+    memswap_limit: ${MEM_LIMIT:-8g}
+    ports:
+      - "127.0.0.1:39092:9092"
+    volumes:
+      - data:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9092"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+volumes:
+  data:
