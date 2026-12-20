@@ -56,21 +56,26 @@ NATIVE_REASON = ("reference row, not a candidate: Apache's docs call apache/kafk
                  "local development and testing only and not recommended for production; it supports serial GC, not G1. "
                  "It shows how much of Kafka's edge cost is the JVM.")
 
+KAFKA_NOTE = "Kafka with log.flush.interval.messages=1: each append is fsynced before the produce response."
+
 CANDIDATES = {
     "redpanda": {"name": "Redpanda", "version": "26.1.7", "compose": "redpanda.yml", "reference": False,
                  "containers": {"broker": "l03-ys-redpanda-broker"}, "start_order": ["broker"],
                  "data": ("broker", "/var/lib/redpanda/data"), "mem": "redpanda", "min_limit_mib": 2560,
-                 "note": "Redpanda ran as the lab's edge broker does: --overprovisioned, fsync bypassed "
-                         "(--unsafe-bypass-fsync=true, which rpk adds because the image sets developer_mode: true)."},
+                 "note": "Redpanda with fsync on (--unsafe-bypass-fsync=false; the image's developer_mode would otherwise "
+                         "bypass it), --overprovisioned, write_caching_default false. Start arguments in run.json."},
     "kafka": {"name": "Apache Kafka (JVM, tuned small)", "version": "4.4.0", "compose": "kafka.yml", "reference": False,
               "containers": {"broker": "l03-ys-kafka-broker"}, "start_order": ["broker"],
-              "data": ("broker", "/var/lib/kafka/data"), "mem": "jcmd"},
+              "data": ("broker", "/var/lib/kafka/data"), "mem": "jcmd",
+              "note": KAFKA_NOTE},
     "kafka-native": {"name": "Apache Kafka native image (reference)", "version": "4.4.0", "compose": "kafka-native.yml",
                      "reference": True, "containers": {"broker": "l03-ys-kafka-native-broker"},
-                     "start_order": ["broker"], "data": ("broker", "/var/lib/kafka/data"), "mem": "cgroup"},
+                     "start_order": ["broker"], "data": ("broker", "/var/lib/kafka/data"), "mem": "cgroup",
+                     "note": KAFKA_NOTE},
     "nisshi": {"name": "Nisshi", "version": "0.9.0", "compose": "nisshi.yml", "reference": False,
                "containers": {"db": "l03-ys-nisshi-pg", "broker": "l03-ys-nisshi-broker"},
-               "start_order": ["db", "broker"], "data": ("db", "/var/lib/postgresql/data"), "mem": "cgroup"},
+               "start_order": ["db", "broker"], "data": ("db", "/var/lib/postgresql/data"), "mem": "cgroup",
+               "note": "Nisshi on Postgres 17 with fsync=on and synchronous_commit=on (Postgres defaults)."},
 }
 FILL_TOPICS = ("trial-a", "trial-b", "trial-c", "tactical-events", "link-heartbeat")
 READ_TOPICS = ("trial-a", "trial-b", "trial-c")
@@ -202,6 +207,7 @@ class Ctx:
         self.cname = a.candidate
         self.mem_limit = None
         self.m = {}
+        self.settings = None
 
     def compose(self, *args, mem_limit=None, timeout=900):
         env = dict(os.environ, BROKER_CPUSET=fmt_cpulist(self.cpus["broker"]))
@@ -218,6 +224,7 @@ class Ctx:
     def up(self, mem_limit=None):
         self.compose("up", "-d", "--wait", mem_limit=mem_limit)
         self.record_images()
+        self.record_settings()
 
     def down(self):
         self.compose("down", "-v", "--remove-orphans")
@@ -233,8 +240,49 @@ class Ctx:
             r = sh(["docker", "image", "inspect", "-f", "{{.Id}} {{json .RepoDigests}}", ref], check=False)
             imgs[ref] = r.stdout.strip()
 
+    def record_settings(self):
+        """What each broker really runs with, kept in ctx.settings and written to run.json by main."""
+        bs = {}
+        cfg = json.loads(self.compose("config", "--format", "json").stdout)
+        bs["compose"] = {svc: {"command": d.get("command"), "environment": d.get("environment")}
+                         for svc, d in cfg.get("services", {}).items()}
+        if self.cname == "redpanda":
+            log = dk("logs", self.cand["containers"]["broker"]).stdout
+            bs["running_line"] = parse_running_line(log)
+            bs.update(ensure_write_caching_off(self))
+        elif self.cname in ("kafka", "kafka-native"):
+            bs.update(kafka_flush_setting(self))
+        elif self.cname == "nisshi":
+            bs["postgres"] = {k: self.exec("db", f"psql -U postgres -Atc 'SHOW {k}'").stdout.strip()
+                              for k in ("fsync", "synchronous_commit")}
+        self.settings = bs
+
     def exec(self, role, script, timeout=300, check=True):
         return dk("exec", self.cand["containers"][role], "sh", "-c", script, timeout=timeout, check=check)
+
+
+def kafka_flush_setting(ctx):
+    """Effective log.flush.interval.messages from the running broker; the environment value if the tool is missing."""
+    env = ((json.loads(ctx.compose("config", "--format", "json").stdout).get("services", {}).get("broker") or {})
+           .get("environment") or {})
+    out = {"log_flush_interval_messages_env": env.get("KAFKA_LOG_FLUSH_INTERVAL_MESSAGES")}
+    for tool in ("/opt/kafka/bin/kafka-configs.sh", "kafka-configs.sh"):
+        r = ctx.exec("broker", f"{tool} --bootstrap-server localhost:9092 --entity-type brokers --entity-name 1 "
+                               "--describe --all", check=False)
+        if r.returncode == 0:
+            out["log_flush_interval_messages"] = parse_kafka_config(r.stdout, "log.flush.interval.messages")
+            return out
+    out["log_flush_interval_messages"] = None
+    out["note"] = "kafka-configs.sh not found in the image; only the environment value is recorded."
+    return out
+
+
+def parse_kafka_config(text, key):
+    for ln in text.splitlines():
+        ln = ln.strip()
+        if ln.startswith(key + "="):
+            return ln.split("=", 1)[1].split()[0]
+    return None
 
 
 def broker_mem(ctx):
@@ -316,6 +364,65 @@ def stored_bytes(ctx):
 def make_admin():
     from confluent_kafka.admin import AdminClient
     return AdminClient({"bootstrap.servers": BOOTSTRAP})
+
+
+def parse_running_line(log):
+    """The command line rpk prints after 'Running:' in the container log (same line if text follows)."""
+    lines = log.splitlines()
+    for i, ln in enumerate(lines):
+        if "Running:" in ln:
+            tail = ln.split("Running:", 1)[1].strip()
+            if tail:
+                return tail
+            for nxt in lines[i + 1:]:
+                if nxt.strip():
+                    return nxt.strip()
+    return None
+
+
+def parse_config_value(text, key):
+    """Value of `key` in the KEY VALUE SOURCE table rpk prints, or a bare value when the text is one word."""
+    words = text.split()
+    if len(words) == 1:
+        return words[0].strip('"')
+    for ln in text.splitlines():
+        parts = ln.split()
+        if len(parts) >= 2 and parts[0] == key:
+            return parts[1].strip('"')
+    return None
+
+
+def ensure_write_caching_off(ctx):
+    """Redpanda only: with write caching on, acks=all can return before fsync. Read, set if needed, record."""
+    r = ctx.exec("broker", "rpk cluster config get write_caching_default")
+    val = parse_config_value(r.stdout, "write_caching_default")
+    info = {"write_caching_default": val, "set_by_harness": False}
+    if val != "false":
+        ctx.exec("broker", "rpk cluster config set write_caching_default false")
+        info["set_by_harness"] = True
+        info["write_caching_default_after"] = parse_config_value(
+            ctx.exec("broker", "rpk cluster config get write_caching_default").stdout, "write_caching_default")
+    return info
+
+
+def check_topics_write_caching(ctx, names):
+    """Redpanda only: fail if any named topic has write.caching on. Returns {topic: value}."""
+    if ctx.cname != "redpanda":
+        return {}
+    seen = {}
+    for n in names:
+        r = ctx.exec("broker", f"rpk topic describe -c {n}")
+        seen[n] = parse_config_value(r.stdout, "write.caching")
+    bad = {n: v for n, v in seen.items() if v not in ("false", None)}
+    ctx.m.setdefault("topic_write_caching", {}).update(seen)
+    if bad:
+        raise RuntimeError(f"write.caching is on for {bad}; durability is not the same as the other brokers")
+    return seen
+
+
+def make_topics(ctx, topics):
+    create_topics(topics)
+    check_topics_write_caching(ctx, [t[0] for t in topics])
 
 
 def create_topics(topics):
@@ -537,7 +644,7 @@ def fill_state(ctx, filler, init=True):
     ctx.m.pop("fill_volume_wiped", None)
     ctx.fresh()
     topics = load_json("topics", "edge-topics")["topics"]
-    create_topics([(n, topics[n]["partitions"], topics[n]["config"]) for n in FILL_TOPICS] + [("ys-probe", 1, {})])
+    make_topics(ctx, [(n, topics[n]["partitions"], topics[n]["config"]) for n in FILL_TOPICS] + [("ys-probe", 1, {})])
     base, parts = stored_bytes(ctx)
     ctx.m["fill"][filler] = {"payload_bytes": 0, "baseline_stored_bytes": base, "baseline_parts": parts,
                              "points": [], "restarts": [], "writes": [], "filler": filler}
@@ -586,7 +693,7 @@ def s2_partitions(ctx, res):
         ctx.guard.check()
         while have < n:
             take = min(400, n - have)
-            create_topics([(f"ys-p-{k}", take, {})])
+            make_topics(ctx, [(f"ys-p-{k}", take, {})])
             pr = Producer({"bootstrap.servers": BOOTSTRAP, "acks": "all"})
             for i in range(take):
                 pr.produce(f"ys-p-{k}", value=b"x", partition=i)
@@ -604,7 +711,7 @@ def s3_connections(ctx, res):
     from confluent_kafka import Consumer, Producer
     p = ctx.prof
     ctx.fresh()
-    create_topics([("ys-conn", 1, {})])
+    make_topics(ctx, [("ys-conn", 1, {})])
     clients, consumers, pts = [], [], []
     res["points"] = pts
 
@@ -660,6 +767,7 @@ def s4_storage(ctx, res):
 
 
 def restart_once(ctx, kind):
+    """kind 'kill' sends SIGKILL. SIGKILL is a process crash; the page cache survives it. This measures restart time only."""
     names = ctx.cand["containers"]
     order = ctx.cand["start_order"]
     if kind == "kill":
@@ -683,6 +791,7 @@ def restart_once(ctx, kind):
 
 
 def s6_restart(ctx, res):
+    """Restart time after SIGKILL. SIGKILL is a process crash; the page cache survives it. This measures restart time only."""
     a = ctx.a
     st = fill_state(ctx, "random")
     target = a.fill_step * GB
@@ -1005,6 +1114,12 @@ def main(a):
     runj.write_text(json.dumps(run, indent=2, default=str) + "\n")
     res = {"started": iso(), "profile": a.profile}
     t0 = time.time()
+    inv = run["invocations"][-1]
+    if ctx.running():
+        try:
+            ctx.record_settings()
+        except Exception as e:
+            print(f"recording broker settings failed: {e}", file=sys.stderr)
     rc = 0
     try:
         SCENARIOS[n](ctx, res)
@@ -1022,6 +1137,8 @@ def main(a):
         print(res["error"], file=sys.stderr)
         rc = 2
     res.update(ended=iso(), wall_s=round(time.time() - t0, 1))
+    inv["broker_settings"] = ctx.settings
+    runj.write_text(json.dumps(run, indent=2, default=str) + "\n")
     m = ctx.m
     if n in (4, 6):
         key = f"{n}@{a.fill_step}" + (f"/{a.filler}" if n == 4 else "")

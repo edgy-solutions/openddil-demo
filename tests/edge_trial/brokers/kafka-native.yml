@@ -7,6 +7,8 @@ services:
     image: apache/kafka-native:4.4.0@sha256:11fde816adf384402de9f3e57aeaf2c3722ba0671610247817688d07441714b4
     environment:
       KAFKA_NODE_ID: "1"
+      # Flush before the ack: UnifiedLog.append fsyncs when unflushed messages reach log.flush.interval.messages, inside the produce request, before the response (Kafka 4.4.0 source; see the yardstick design, question 6).
+      KAFKA_LOG_FLUSH_INTERVAL_MESSAGES: "1"
       KAFKA_PROCESS_ROLES: broker,controller
       KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
       KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://127.0.0.1:39092

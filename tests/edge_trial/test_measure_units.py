@@ -302,3 +302,101 @@ def test_fit_ram_uses_edge_tier():
 def test_docker_wrapper_refuses_foreign_objects():
     with pytest.raises(RuntimeError):
         measure.dk("kill", "-s", "KILL", "some-other-container")
+
+
+# ---- durability settings ---------------------------------------------------------
+
+BROKER_DIR = HERE / "brokers"
+
+
+def _compose(name):
+    import yaml
+    return yaml.safe_load((BROKER_DIR / name).read_text())
+
+
+def test_redpanda_compose_fsync_on():
+    cmd = _compose("redpanda.yml")["services"]["broker"]["command"]
+    assert "--unsafe-bypass-fsync=false" in cmd
+    assert "--unsafe-bypass-fsync=true" not in cmd
+    assert "--overprovisioned" in cmd
+
+
+@pytest.mark.parametrize("f", ["kafka.yml", "kafka-native.yml"])
+def test_kafka_compose_flushes_every_message(f):
+    assert _compose(f)["services"]["broker"]["environment"]["KAFKA_LOG_FLUSH_INTERVAL_MESSAGES"] == "1"
+
+
+@pytest.mark.parametrize("cand,words", [("redpanda", ["fsync on", "write_caching_default false"]),
+                                        ("kafka", ["log.flush.interval.messages=1"]),
+                                        ("kafka-native", ["log.flush.interval.messages=1"]),
+                                        ("nisshi", ["fsync=on", "synchronous_commit=on"])])
+def test_candidate_note_names_durability(cand, words):
+    for w in words:
+        assert w in measure.CANDIDATES[cand]["note"]
+    doc = measure.build_candidate({}, measure.CANDIDATES[cand], "reduced", "x", "2026-12-19", "abc")
+    assert words[0] in doc["source"] and "SMOKE RUN" in doc["source"]
+
+
+def test_no_power_cut_wording_for_sigkill():
+    for fn in (measure.restart_once, measure.s6_restart):
+        assert "process crash" in fn.__doc__ and "page cache survives" in fn.__doc__
+    assert "power" not in pathlib.Path(measure.__file__).read_text().lower()
+
+
+def test_running_line_parser_on_recorded_log():
+    log = (HERE / "testdata" / "redpanda" / "container-log.txt").read_text()
+    cmd = measure.parse_running_line(log)
+    assert cmd.startswith("/opt/redpanda/bin/redpanda redpanda ")
+    assert "--unsafe-bypass-fsync=false" in cmd
+    assert measure.parse_running_line("nothing here\n") is None
+
+
+def test_parse_config_value():
+    assert measure.parse_config_value("false\n", "write_caching_default") == "false"
+    assert measure.parse_config_value('"true"\n', "write_caching_default") == "true"
+    assert measure.parse_config_value("KEY VALUE SOURCE\nwrite.caching false DEFAULT_CONFIG\n", "write.caching") == "false"
+
+
+class FakeCtx:
+    cname = "redpanda"
+
+    def __init__(self, cluster, topics):
+        self.cluster, self.topics, self.calls, self.m = cluster, topics, [], {}
+
+    def exec(self, role, script, timeout=300, check=True):
+        import types
+        self.calls.append(script)
+        if script == "rpk cluster config get write_caching_default":
+            return types.SimpleNamespace(stdout=self.cluster + "\n", returncode=0)
+        if script.startswith("rpk cluster config set write_caching_default false"):
+            self.cluster = "false"
+            return types.SimpleNamespace(stdout="", returncode=0)
+        name = script.split()[-1]
+        return types.SimpleNamespace(stdout=f"KEY VALUE SOURCE\nwrite.caching {self.topics[name]} DEFAULT_CONFIG\n", returncode=0)
+
+
+def test_write_caching_false_is_left_alone():
+    c = FakeCtx("false", {})
+    info = measure.ensure_write_caching_off(c)
+    assert info == {"write_caching_default": "false", "set_by_harness": False}
+    assert not any("config set" in x for x in c.calls)
+
+
+def test_write_caching_true_leads_to_set_call():
+    c = FakeCtx("true", {})
+    info = measure.ensure_write_caching_off(c)
+    assert info["set_by_harness"] is True and info["write_caching_default"] == "true"
+    assert info["write_caching_default_after"] == "false"
+    assert any("config set write_caching_default false" in x for x in c.calls)
+
+
+def test_topic_with_write_caching_on_fails():
+    assert measure.check_topics_write_caching(FakeCtx("false", {"a": "false"}), ["a"]) == {"a": "false"}
+    with pytest.raises(RuntimeError, match="write.caching is on"):
+        measure.check_topics_write_caching(FakeCtx("false", {"a": "false", "b": "true"}), ["a", "b"])
+
+
+def test_kafka_config_parser():
+    assert measure.parse_kafka_config("  log.flush.interval.messages=1 sensitive=false synonyms={}\n",
+                                      "log.flush.interval.messages") == "1"
+    assert measure.parse_kafka_config("x=1\n", "log.flush.interval.messages") is None
