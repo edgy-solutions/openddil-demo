@@ -1,0 +1,271 @@
+"""Unit tests for the yardstick meter. No broker, no Docker."""
+import json
+import pathlib
+
+import pytest
+
+from edge_trial import cgroup, fit, measure
+
+HERE = pathlib.Path(__file__).parent
+CG = HERE / "testdata" / "cgroup"
+SCHEMA_MD = pathlib.Path.home() / "packets" / "review" / "yardstick" / "SCHEMA.md"
+
+
+# ---- fit ---------------------------------------------------------------------
+
+def test_fit_exact_line():
+    f = fit.linear_fit([0, 1, 2, 3], [1, 3, 5, 7])
+    assert f["slope"] == pytest.approx(2.0)
+    assert f["intercept"] == pytest.approx(1.0)
+    assert f["r2"] == pytest.approx(1.0)
+
+
+def test_fit_noisy_slope_within_tolerance():
+    xs = list(range(0, 100, 5))
+    noise = [0.3, -0.2, 0.1, -0.4, 0.25, -0.1, 0.0, 0.35, -0.3, 0.2] * 2
+    ys = [3.0 * x + 10 + e for x, e in zip(xs, noise)]
+    f = fit.linear_fit(xs, ys)
+    assert f["slope"] == pytest.approx(3.0, abs=0.01)
+    assert 0.99 < f["r2"] <= 1.0
+
+
+def test_fit_poor_r2():
+    f = fit.linear_fit([0, 1, 2, 3, 4], [5, 0, 9, 1, 6])
+    assert f["r2"] < 0.9
+
+
+def test_fit_errors():
+    with pytest.raises(ValueError):
+        fit.linear_fit([1], [2])
+    with pytest.raises(ValueError):
+        fit.linear_fit([4, 4, 4], [1, 2, 3])
+    with pytest.raises(ValueError):
+        fit.linear_fit([], [])
+
+
+def test_window_median():
+    s = [(t, 100.0 if t < 5 else 10.0 + t) for t in range(10)]
+    assert fit.window_median(s, 3) == 18.0  # t = 7, 8, 9
+    assert fit.median([3, 1, 2]) == 2
+    assert fit.median([1, 2, 3, 4]) == 2.5
+    with pytest.raises(ValueError):
+        fit.window_median([], 3)
+
+
+# ---- cgroup parsers on recorded files ----------------------------------------------
+
+def test_cgroup_recorded_files():
+    assert cgroup.parse_proc_cgroup((CG / "proc-cgroup.txt").read_text()).startswith("/system.slice/docker-")
+    ms = cgroup.parse_memory_stat((CG / "memory.stat").read_text())
+    assert ms["anon"] is not None and ms["file"] is not None
+    assert ms["anon"] != ms["file"] or ms["anon"] == 0
+    assert cgroup.parse_cpu_stat((CG / "cpu.stat").read_text()) > 0
+    assert cgroup.parse_cpu_max((CG / "cpu.max").read_text()) == (400000, 100000)
+    assert cgroup.parse_memory_max((CG / "memory.max").read_text()) == 8589934592
+    assert cgroup.parse_int((CG / "memory.current").read_text()) > 0
+
+
+def test_cgroup_text_parsers():
+    assert cgroup.parse_memory_max("max\n") is None
+    assert cgroup.parse_cpu_max("max 100000\n") == (None, 100000)
+    assert cgroup.parse_memory_stat("anon 10\nfile 20\nkernel 5\n") == {"anon": 10, "file": 20, "all": {"anon": 10, "file": 20, "kernel": 5}}
+    with pytest.raises(ValueError):
+        cgroup.parse_proc_cgroup("12:memory:/x\n")
+
+
+# ---- guards ------------------------------------------------------------------------
+
+def test_disk_guard_both_sides_of_the_line():
+    floor = 50e9
+    step = 10e9  # needs 12e9 of room
+    assert measure.disk_ok(floor + 1.2 * step, step)  # exactly on the line
+    assert measure.disk_ok(floor + 1.2 * step + 1, step)
+    assert not measure.disk_ok(floor + 1.2 * step - 1, step)
+    assert measure.disk_ok(floor, 0)
+    assert not measure.disk_ok(floor - 1, 0)
+
+
+def test_check_disk_stops_before_writing():
+    class U:
+        free = 60e9
+    with pytest.raises(measure.DiskStop) as e:
+        measure.check_disk(10e9, usage=lambda p: U)
+    assert "50 GB" in str(e.value)
+    assert measure.check_disk(5e9, usage=lambda p: U) == 60e9
+
+
+def test_hold_guard_with_injected_clock():
+    now = [0.0]
+    g = measure.HoldGuard(100, clock=lambda: now[0], sleeper=lambda s: now.__setitem__(0, now[0] + s))
+    g.check()
+    now[0] = 99.9
+    assert not g.exceeded()
+    g.check()
+    now[0] = 100.0
+    assert g.exceeded()
+    with pytest.raises(measure.HoldExceeded):
+        g.check()
+
+
+def test_hold_guard_sleep_stops_a_long_wait():
+    now = [0.0]
+    g = measure.HoldGuard(10, clock=lambda: now[0], sleeper=lambda s: now.__setitem__(0, now[0] + s))
+    with pytest.raises(measure.HoldExceeded):
+        g.sleep(60)
+    assert 10 <= now[0] <= 11
+
+
+def test_plan_cpus_keeps_broker_and_harness_apart():
+    p = measure.plan_cpus([0, 6, 7, 9, 11, 13, 30, 31], [0, 6, 7, 19, 20, 28, 30, 31])
+    assert p["broker"] == [0, 6, 7, 30]
+    assert p["harness"] == [9, 11, 13, 31]
+    assert not p["shared"]
+    assert measure.parse_cpulist("0,6-7") == [0, 6, 7]
+
+
+# ---- the writer --------------------------------------------------------------------
+
+def full_m():
+    """A complete set of raw results, as the scenarios leave them."""
+    mib = measure.MIB
+    return {
+        "scenarios": {
+            "1": {"baseline_bytes": 300 * mib, "mem_source": "x"},
+            "2": {"fit": {"slope": 0.5 * mib, "intercept": 1, "r2": 0.99, "n": 4}, "mem_source": "x"},
+            "3": {"fit": {"slope": 0.1 * mib, "intercept": 1, "r2": 0.95, "n": 4}},
+            "5": {"modes": {"combined": {"fit": {"slope": 0.2, "intercept": 0, "r2": 0.99, "n": 4}},
+                            "write": {"fit": {"slope": 0.15, "intercept": 0, "r2": 0.99, "n": 4}},
+                            "read": {"fit": {"slope": 0.05, "intercept": 0, "r2": 0.99, "n": 4}}},
+                  "ingest_max_mb_s": 12.5},
+            "7": {"drain_mb_s": 90.0},
+            "8": {"passed": True},
+        },
+        "fill": {
+            "random": {"points": [{"payload_bytes": 1e9, "stored_bytes_net": 1.1e9},
+                                  {"payload_bytes": 5e9, "stored_bytes_net": 5.5e9}],
+                       "restarts": [{"kind": "kill", "gb_retained": 0.0, "seconds": 5.0},
+                                    {"kind": "kill", "gb_retained": 10.0, "seconds": 15.0},
+                                    {"kind": "clean", "gb_retained": 10.0, "seconds": 8.0}]},
+            "text": {"points": [{"payload_bytes": 1e9, "stored_bytes_net": 0.5e9},
+                                {"payload_bytes": 5e9, "stored_bytes_net": 2.5e9}], "restarts": []},
+        },
+    }
+
+
+CAND = {"name": "T", "version": "1", "reference": False}
+
+
+def test_units_are_decimal():
+    d = measure.derive(full_m(), CAND)
+    assert d["storage_bytes_per_data_byte"] == pytest.approx(1.1)
+    assert d["storage_bytes_per_data_byte_text"] == pytest.approx(0.5)
+    assert d["mem_baseline_mib"] == pytest.approx(300.0)
+    assert d["mem_per_partition_mib"] == pytest.approx(0.5)
+    assert d["restart_seconds_base"] == pytest.approx(5.0)
+    assert d["restart_seconds_per_gb"] == pytest.approx(1.0)  # seconds per 1e9 bytes
+    assert d["restart_seconds_clean_per_gb"] == pytest.approx(0.3)
+    assert d["drain_mb_s"] == 90.0
+
+
+def schema_fields():
+    text = SCHEMA_MD.read_text() if SCHEMA_MD.exists() else None
+    if text is None:
+        return None, None
+    import re
+    req, opt = [], []
+    cur = req
+    for line in text.splitlines():
+        if line.startswith("## Optional"):
+            cur = opt
+        m = re.match(r"\| ([a-z_, ]+?) \|", line)
+        if m and m.group(1) not in ("Field",):
+            cur.extend(x.strip() for x in m.group(1).split(","))
+    return req, opt
+
+
+def test_writer_keys_match_schema():
+    doc = measure.build_candidate(full_m(), CAND, "full", "/run", "2026-12-19", "abc1234")
+    assert set(doc) <= set(measure.SCHEMA_FIELDS) | set(measure.OPTIONAL_FIELDS)
+    assert set(measure.SCHEMA_FIELDS) <= set(doc)
+    assert "measured_on" not in doc
+    assert len(measure.SCHEMA_FIELDS) == 12 and len(measure.OPTIONAL_FIELDS) == 7
+    req, opt = schema_fields()
+    if req:  # lane 02's file, when present on this machine
+        assert set(req) == set(measure.SCHEMA_FIELDS)
+        assert set(opt) - {"measured_on"} == set(measure.OPTIONAL_FIELDS)
+    json.dumps(doc)
+
+
+def test_measured_true_only_when_everything_holds():
+    assert measure.build_candidate(full_m(), CAND, "full", "/r", "d", "c")["measured"] is True
+
+
+@pytest.mark.parametrize("field", measure.BROKER_FIELDS)
+def test_measured_false_when_a_broker_field_is_null(field):
+    m = full_m()
+    sc = m["scenarios"]
+    if field == "mem_baseline_mib":
+        del sc["1"]
+    elif field == "mem_per_partition_mib":
+        del sc["2"]
+    elif field == "mem_per_connection_mib":
+        del sc["3"]
+    elif field == "cpu_cores_per_mb_s":
+        del sc["5"]["modes"]["combined"]
+    elif field == "drain_mb_s":
+        del sc["7"]
+    elif field == "storage_bytes_per_data_byte":
+        del m["fill"]["random"]["points"][1]
+    else:
+        m["fill"]["random"]["restarts"] = [r for r in m["fill"]["random"]["restarts"] if r["gb_retained"] == 0.0]
+    doc = measure.build_candidate(m, CAND, "full", "/r", "d", "c")
+    assert doc[field] is None
+    assert doc["measured"] is False
+
+
+def test_measured_false_on_failed_fit_reference_or_reduced():
+    m = full_m()
+    m["scenarios"]["8"]["passed"] = False
+    assert measure.build_candidate(m, CAND, "full", "/r", "d", "c")["measured"] is False
+    del m["scenarios"]["8"]
+    assert measure.build_candidate(m, CAND, "full", "/r", "d", "c")["measured"] is False
+    ref = dict(CAND, reference=True)
+    d = measure.build_candidate(full_m(), ref, "full", "/r", "d", "c")
+    assert d["measured"] is False and d["reference"] is True
+    assert "experimental" in d["source"] and "not recommended for production" in d["source"]
+    assert measure.build_candidate(full_m(), CAND, "reduced", "/r", "d", "c")["measured"] is False
+
+
+def test_reduced_source_starts_with_smoke_text():
+    d = measure.build_candidate(full_m(), CAND, "reduced", "/r", "d", "c")
+    assert d["source"].startswith("SMOKE RUN, reduced steps, not a measurement")
+    assert not measure.build_candidate(full_m(), CAND, "full", "/r", "d", "c")["source"].startswith("SMOKE")
+
+
+def test_source_names_folder_date_commit_profile_and_carry_over():
+    s = measure.build_candidate(full_m(), CAND, "full", "/the/run", "2026-12-19", "abc1234")["source"]
+    for want in ("/the/run", "2026-12-19", "abc1234", "full", "carried over from H1 for region and HQ"):
+        assert want in s
+
+
+def test_low_r2_adds_warning():
+    m = full_m()
+    m["scenarios"]["2"]["fit"]["r2"] = 0.5
+    assert "WARNING" in measure.build_candidate(m, CAND, "full", "/r", "d", "c")["source"]
+
+
+def test_empty_results_are_all_null():
+    d = measure.build_candidate({}, CAND, "full", "/r", "d", "c")
+    assert d["measured"] is False
+    assert all(d[k] is None for k in measure.BROKER_FIELDS)
+
+
+def test_fit_ram_uses_edge_tier():
+    m = full_m()
+    want = 300 + 0.5 * 120 + 0.1 * 40
+    assert measure.fit_ram_mib(m) == pytest.approx(want)
+
+
+def test_docker_wrapper_refuses_foreign_objects():
+    with pytest.raises(RuntimeError):
+        measure.dk("kill", "-s", "KILL", "some-other-container")
