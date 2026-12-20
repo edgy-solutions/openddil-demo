@@ -16,6 +16,12 @@ services:
     cpuset: "${BROKER_CPUSET:-0,6,7,19}"
     mem_limit: ${MEM_LIMIT:-8g}
     memswap_limit: ${MEM_LIMIT:-8g}
+    # The images start with a soft open-file limit of 1024. Redpanda budgets
+    # topic_fds_per_partition (default 5) descriptors per partition replica, so
+    # 1024 allows about 200 in all and scenario 2 failed going to 400. Production
+    # nodes run with a high limit; every broker gets the same one here.
+    ulimits:
+      nofile: { soft: 65536, hard: 65536 }
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -38,6 +44,12 @@ services:
     cpuset: "${BROKER_CPUSET:-0,6,7,19}"
     mem_limit: ${MEM_LIMIT:-8g}
     memswap_limit: ${MEM_LIMIT:-8g}
+    # The images start with a soft open-file limit of 1024. Redpanda budgets
+    # topic_fds_per_partition (default 5) descriptors per partition replica, so
+    # 1024 allows about 200 in all and scenario 2 failed going to 400. Production
+    # nodes run with a high limit; every broker gets the same one here.
+    ulimits:
+      nofile: { soft: 65536, hard: 65536 }
     ports:
       - "127.0.0.1:39092:9092"
 volumes:
