@@ -62,8 +62,8 @@ CANDIDATES = {
     "redpanda": {"name": "Redpanda", "version": "26.1.7", "compose": "redpanda.yml", "reference": False,
                  "containers": {"broker": "l03-ys-redpanda-broker"}, "start_order": ["broker"],
                  "data": ("broker", "/var/lib/redpanda/data"), "mem": "redpanda", "min_limit_mib": 2560,
-                 "note": "Redpanda with fsync on (--unsafe-bypass-fsync=false; the image's developer_mode would otherwise "
-                         "bypass it), --overprovisioned, write_caching_default false. Start arguments in run.json."},
+                 "note": "Redpanda with developer mode off, fsync on, --memory 4G (1 GiB per shard minimum), --overprovisioned, "
+                         "write_caching_default false (write caching off). Start arguments in run.json."},
     "kafka": {"name": "Apache Kafka (JVM, tuned small)", "version": "4.4.0", "compose": "kafka.yml", "reference": False,
               "containers": {"broker": "l03-ys-kafka-broker"}, "start_order": ["broker"],
               "data": ("broker", "/var/lib/kafka/data"), "mem": "jcmd",
@@ -249,6 +249,7 @@ class Ctx:
         if self.cname == "redpanda":
             log = dk("logs", self.cand["containers"]["broker"]).stdout
             bs["running_line"] = parse_running_line(log)
+            bs.update(record_redpanda_mode(self, bs["running_line"]))
             bs.update(ensure_write_caching_off(self))
         elif self.cname in ("kafka", "kafka-native"):
             bs.update(kafka_flush_setting(self))
@@ -390,6 +391,43 @@ def parse_config_value(text, key):
         if len(parts) >= 2 and parts[0] == key:
             return parts[1].strip('"')
     return None
+
+
+REDPANDA_CLUSTER_KEYS = ("write_caching_default", "topic_partitions_per_shard", "storage_min_free_bytes",
+                         "raft_replica_max_flush_delay_ms", "raft_replica_max_pending_flush_bytes",
+                         "auto_create_topics_enabled")
+
+
+def parse_developer_mode(count_out, lines_out):
+    """'false (key absent)' when grep -c reads 0, else the value on the developer_mode line ('true' or 'false')."""
+    if count_out.strip().splitlines()[:1] in (["0"], []):
+        return "false (key absent)"
+    for ln in lines_out.splitlines():
+        if "developer_mode" in ln:
+            val = ln.split("developer_mode", 1)[1].lstrip(" :").strip().strip("\"'").lower()
+            if val in ("true", "false"):
+                return val
+    raise RuntimeError(f"cannot read developer_mode from: {lines_out.strip()[:200]}")
+
+
+def check_redpanda_mode(running_line, developer_mode):
+    """Fail the invocation when the broker runs without fsync or in developer mode; nothing is measured then."""
+    if running_line and "--unsafe-bypass-fsync=true" in running_line:
+        raise RuntimeError("redpanda runs with --unsafe-bypass-fsync=true; fsync must be on, not measuring")
+    if developer_mode == "true":
+        raise RuntimeError("redpanda runs with developer_mode true; it must be off, not measuring")
+
+
+def record_redpanda_mode(ctx, running_line):
+    """Redpanda only: developer mode as the broker really has it, and the cluster properties that depend on it."""
+    path = "/etc/redpanda/redpanda.yaml"
+    cnt = ctx.exec("broker", f"grep -c developer_mode {path}", check=False)
+    lines = ctx.exec("broker", f"grep -n developer_mode {path}", check=False)
+    mode = parse_developer_mode(cnt.stdout, lines.stdout)
+    check_redpanda_mode(running_line, mode)
+    cluster = {k: parse_config_value(ctx.exec("broker", f"rpk cluster config get {k}").stdout, k)
+               for k in REDPANDA_CLUSTER_KEYS}
+    return {"developer_mode": mode, "cluster": cluster}
 
 
 def ensure_write_caching_off(ctx):

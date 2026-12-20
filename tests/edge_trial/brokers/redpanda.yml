@@ -1,7 +1,14 @@
 # Redpanda, one node, for the broker yardstick (edge_trial.py measure). Run by the harness, not by hand.
 # Kafka listener on 127.0.0.1:39092 only; admin/metrics on 127.0.0.1:39644 for the memory figure.
-# Mode: the broker runs with fsync on. The image's /etc/redpanda/redpanda.yaml sets developer_mode: true,
-# so rpk would add --unsafe-bypass-fsync=true unless told otherwise; the explicit =false below is honoured.
+# Mode: developer mode off, fsync on, as a production edge would run it. The image's /etc/redpanda/redpanda.yaml
+# sets developer_mode: true, and a read-only bind mount of a changed file fails (rpk rewrites its config at start),
+# so the entrypoint runs `rpk redpanda config set redpanda.developer_mode false` and then the image's /entrypoint.sh.
+# rpk then rewrites the file without a developer_mode key (false is the default) and without the image's
+# `rpk: overprovisioned: true`.
+# fsync: with developer mode off rpk adds no --unsafe-bypass-fsync; the explicit =false below documents it.
+# --memory 4G: with developer mode off Seastar needs 1 GiB per shard; at --smp 4 with 2 GiB it fails with
+# "Memory: '536870912' below recommended: '1073741824'". The cgroup limit stays 8g.
+# --overprovisioned is kept: without it Seastar busy-polls its cores and the CPU figures would measure polling, not work.
 # The start arguments rpk actually passes are recorded in each run's run.json (broker_settings).
 # BROKER_CPUSET is set by the harness from the cores this host really has (see measure.plan_cpus).
 name: l03-ys-redpanda
@@ -9,13 +16,18 @@ services:
   broker:
     container_name: l03-ys-redpanda-broker
     image: docker.redpanda.com/redpandadata/redpanda:v26.1.7@sha256:70e28c21d23e222efbe45eb862b65792507c1928675d52ed1aa72ac642ef12da
+    entrypoint:
+      - bash
+      - -c
+      - rpk redpanda config set redpanda.developer_mode false && exec /entrypoint.sh "$$@"
+      - rp
     command:
       - redpanda
       - start
       - --smp
       - '4'
       - --memory
-      - 2G
+      - 4G
       - --reserve-memory
       - 0M
       - --overprovisioned

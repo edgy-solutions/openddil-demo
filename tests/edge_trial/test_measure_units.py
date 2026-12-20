@@ -321,6 +321,51 @@ def test_redpanda_compose_fsync_on():
     assert "--overprovisioned" in cmd
 
 
+def test_redpanda_compose_developer_mode_off_and_memory():
+    svc = _compose("redpanda.yml")["services"]["broker"]
+    ep = svc["entrypoint"]
+    assert ep[:2] == ["bash", "-c"] and ep[-1] == "rp"
+    assert "rpk redpanda config set redpanda.developer_mode false" in ep[2] and "exec /entrypoint.sh" in ep[2]
+    cmd = svc["command"]
+    assert cmd[cmd.index("--memory") + 1] == "4G"
+    assert "2G" not in cmd and "--smp" in cmd and "--reserve-memory" in cmd
+
+
+def test_developer_mode_parse_three_cases():
+    assert measure.parse_developer_mode("0\n", "") == "false (key absent)"
+    assert measure.parse_developer_mode("1\n", "12:  developer_mode: false\n") == "false"
+    assert measure.parse_developer_mode("1\n", "12:  developer_mode: true\n") == "true"
+
+
+def test_redpanda_mode_fail_fast():
+    ok = "/opt/redpanda/bin/redpanda redpanda --unsafe-bypass-fsync=false --smp 4"
+    measure.check_redpanda_mode(ok, "false (key absent)")
+    with pytest.raises(RuntimeError, match="unsafe-bypass-fsync=true"):
+        measure.check_redpanda_mode(ok.replace("=false", "=true"), "false")
+    with pytest.raises(RuntimeError, match="developer_mode true"):
+        measure.check_redpanda_mode(ok, "true")
+
+
+def test_cluster_properties_parse_and_record():
+    import types
+    vals = {"write_caching_default": '"false"', "topic_partitions_per_shard": "5000",
+            "storage_min_free_bytes": "5368709120", "raft_replica_max_flush_delay_ms": "100",
+            "raft_replica_max_pending_flush_bytes": "262144", "auto_create_topics_enabled": "false"}
+
+    class C:
+        def exec(self, role, script, timeout=300, check=True):
+            if script.startswith("grep -c"):
+                return types.SimpleNamespace(stdout="0\n", returncode=1)
+            if script.startswith("grep -n"):
+                return types.SimpleNamespace(stdout="", returncode=1)
+            return types.SimpleNamespace(stdout=vals[script.split()[-1]] + "\n", returncode=0)
+
+    info = measure.record_redpanda_mode(C(), "redpanda --unsafe-bypass-fsync=false")
+    assert info["developer_mode"] == "false (key absent)"
+    assert info["cluster"] == {k: v.strip('"') for k, v in vals.items()}
+    assert info["cluster"]["storage_min_free_bytes"] == "5368709120"
+
+
 @pytest.mark.parametrize("f", ["kafka.yml", "kafka-native.yml"])
 def test_kafka_compose_flushes_every_message(f):
     assert _compose(f)["services"]["broker"]["environment"]["KAFKA_LOG_FLUSH_INTERVAL_MESSAGES"] == "1"
