@@ -1,0 +1,4 @@
+# Used by BuildKit in place of the clone's own .dockerignore, which allows only dist/
+# (the project's Dockerfile packages a prebuilt binary). This build compiles from source, so it needs the tree.
+.git
+target
