@@ -673,20 +673,32 @@ def fit_point(xs, ys, label):
 # ---- fill state (shared by scenarios 4, 5, 6, 7) -------------------------------
 
 def fill_state(ctx, filler, init=True):
+    """The live fill state of one filler, starting it on a fresh volume when it is not live.
+
+    A fresh volume wipes the data, so another filler's running state cannot be continued. Its recorded points,
+    restarts and writes stay in m["fill"][name], marked closed. Resuming a closed filler starts it over (the old
+    record moves to m["fill_history"]). Each filler's block must therefore be run contiguously to be fitted.
+    """
     st = ctx.m.setdefault("fill", {})
-    if filler in st and ctx.running() and not ctx.m.get("fill_volume_wiped"):
-        return st[filler]
+    cur = st.get(filler)
+    if cur and not cur.get("closed") and ctx.running() and not ctx.m.get("fill_volume_wiped"):
+        return cur
     if not init:
         return None
-    ctx.m["fill"] = {}  # a fresh volume wipes every earlier fill state
+    now = iso()
+    for d in st.values():  # the volume is about to go: close every state that was still running
+        if not d.get("closed"):
+            d.update(closed=True, closed_at=now)
+    if cur:
+        ctx.m.setdefault("fill_history", []).append(st.pop(filler))
     ctx.m.pop("fill_volume_wiped", None)
     ctx.fresh()
     topics = load_json("topics", "edge-topics")["topics"]
     make_topics(ctx, [(n, topics[n]["partitions"], topics[n]["config"]) for n in FILL_TOPICS] + [("ys-probe", 1, {})])
     base, parts = stored_bytes(ctx)
-    ctx.m["fill"][filler] = {"payload_bytes": 0, "baseline_stored_bytes": base, "baseline_parts": parts,
-                             "points": [], "restarts": [], "writes": [], "filler": filler}
-    return ctx.m["fill"][filler]
+    st[filler] = {"payload_bytes": 0, "baseline_stored_bytes": base, "baseline_parts": parts,
+                  "points": [], "restarts": [], "writes": [], "filler": filler}
+    return st[filler]
 
 
 def write_payload(ctx, st, add_bytes, filler, mult):
@@ -852,6 +864,44 @@ def cpu_cores(a_snaps, b_snaps):
     return used / 1e6 / dt
 
 
+def filter_cpu_modes(profile_modes, wanted):
+    """The profile's modes, in the profile's order, limited to those wanted (None keeps all)."""
+    return [m for m in profile_modes if wanted is None or m in wanted]
+
+
+_STATUS_RANK = {"ok": 0, "partial": 1, "stopped": 2, "error": 3}
+
+
+def merge_s5(old, new, modes):
+    """Fold one --cpu-modes run of scenario 5 into the earlier result. Without modes, the new run replaces."""
+    if not modes:
+        return new
+    old = old or {}
+
+    def part(r, ms):
+        d = {"cpu_modes": ms, **{k: r.get(k) for k in ("started", "ended", "wall_s", "status")}}
+        d.update({k: r[k] for k in ("stopped_by", "error") if k in r})
+        return d
+
+    parts = list(old.get("parts") or ([part(old, old.get("cpu_modes") or list(old.get("modes", {})))] if old else []))
+    parts.append(part(new, list(modes)))
+    merged = {**old, **new}
+    merged["modes"] = {**old.get("modes", {}), **new.get("modes", {})}
+    ings = [x for x in (old.get("ingest_max_mb_s"), new.get("ingest_max_mb_s")) if x is not None]
+    merged["ingest_max_mb_s"] = max(ings) if ings else None
+    worst = max((p_["status"] for p_ in parts), key=lambda s_: _STATUS_RANK.get(s_, 3))
+    merged["status"] = worst
+    merged["parts"] = parts
+    merged["started"] = parts[0]["started"]
+    merged["ended"] = parts[-1]["ended"]
+    for k in ("stopped_by", "error"):
+        merged.pop(k, None)
+        for p_ in parts:
+            if k in p_:
+                merged[k] = p_[k]
+    return merged
+
+
 def s5_cpu(ctx, res):
     from .mix import load_scenario, totals
     p = ctx.prof
@@ -859,7 +909,7 @@ def s5_cpu(ctx, res):
     mix_bps = totals(load_scenario("medium"), "refined")["total"]["bytes_s"]
     modes = {}
     res["modes"] = modes
-    for mode in p["cpu_modes"]:
+    for mode in filter_cpu_modes(p["cpu_modes"], getattr(ctx.a, "cpu_modes", None)):
         pts = modes.setdefault(mode, {"points": []})["points"]
         for mult in p["cpu_mults"]:
             ctx.guard.check()
@@ -1059,6 +1109,8 @@ def build_candidate(m, cand, profile, run_folder, date, commit):
     reference = bool(cand["reference"])
     fit_passed = bool(m.get("scenarios", {}).get("8", {}).get("passed"))
     complete = all(p[k] is not None for k in BROKER_FIELDS)
+    have = m.get("scenarios", {}).get("5", {}).get("modes", {})
+    complete = complete and all(have.get(x, {}).get("fit") for x in PROFILES[profile]["cpu_modes"])
     measured = complete and fit_passed and not reference and profile == "full"
     src = []
     if profile == "reduced":
@@ -1181,6 +1233,9 @@ def main(a):
     if n in (4, 6):
         key = f"{n}@{a.fill_step}" + (f"/{a.filler}" if n == 4 else "")
         m.setdefault("scenario_runs", {})[key] = res
+    elif n == 5 and getattr(a, "cpu_modes", None):
+        sc = m.setdefault("scenarios", {})
+        sc["5"] = merge_s5(sc.get("5"), res, a.cpu_modes)
     else:
         m.setdefault("scenarios", {})[str(n)] = res
     save_m(out, m)

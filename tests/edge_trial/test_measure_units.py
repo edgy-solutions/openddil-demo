@@ -445,3 +445,171 @@ def test_kafka_config_parser():
     assert measure.parse_kafka_config("  log.flush.interval.messages=1 sensitive=false synonyms={}\n",
                                       "log.flush.interval.messages") == "1"
     assert measure.parse_kafka_config("x=1\n", "log.flush.interval.messages") is None
+
+
+# ---- scenario 5 in parts (--cpu-modes) ---------------------------------------------
+
+def _measure_args(*extra):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("edge_trial_cli", pathlib.Path(__file__).parent / "edge_trial.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    cap = {}
+    mod.measure = None
+    import edge_trial.measure as mm
+    orig = mm.main
+    mm.main = lambda a: cap.setdefault("a", a) and 0
+    try:
+        mod.main(["measure", "--candidate", "redpanda", "--scenario", "5", "--out", "/x", *extra])
+    finally:
+        mm.main = orig
+    return cap["a"]
+
+
+def test_cpu_modes_cli_accepts_lists():
+    assert _measure_args("--cpu-modes", "combined,write").cpu_modes == ["combined", "write"]
+    assert _measure_args("--cpu-modes", "read").cpu_modes == ["read"]
+    assert _measure_args().cpu_modes is None
+
+
+@pytest.mark.parametrize("bad", ["fast", "", "write,fast"])
+def test_cpu_modes_cli_rejects(bad):
+    with pytest.raises(SystemExit) as e:
+        _measure_args("--cpu-modes", bad)
+    assert e.value.code == 2
+
+
+def test_filter_cpu_modes_keeps_profile_order():
+    prof = ["combined", "write", "read"]
+    assert measure.filter_cpu_modes(prof, ["read", "combined"]) == ["combined", "read"]
+    assert measure.filter_cpu_modes(prof, None) == prof
+    assert measure.filter_cpu_modes(["combined"], ["read"]) == []
+
+
+def _s5(modes, status="ok", ingest=None, t0="t0", t1="t1", **kw):
+    return {"started": t0, "ended": t1, "wall_s": 10, "status": status, "ingest_max_mb_s": ingest,
+            "modes": {m: {"points": [{"mult": 1, "tag": tag}]} for m, tag in modes.items()}, **kw}
+
+
+def test_merge_s5_two_parts_make_all_modes():
+    a = _s5({"combined": "a", "write": "a"}, ingest=5.0, t0="a0", t1="a1")
+    b = _s5({"read": "b"}, ingest=None, t0="b0", t1="b1")
+    r = measure.merge_s5(a, b, ["read"])
+    assert set(r["modes"]) == {"combined", "write", "read"}
+    assert r["status"] == "ok" and r["ingest_max_mb_s"] == 5.0
+    assert (r["started"], r["ended"]) == ("a0", "b1")
+    assert len(r["parts"]) == 2 and r["parts"][1]["cpu_modes"] == ["read"]
+
+
+def test_merge_s5_rerun_replaces_points_and_max_ingest():
+    a = _s5({"combined": "old", "write": "keep"}, ingest=5.0)
+    b = _s5({"combined": "new"}, ingest=7.0)
+    r = measure.merge_s5(a, b, ["combined"])
+    assert r["modes"]["combined"]["points"][0]["tag"] == "new"
+    assert r["modes"]["write"]["points"][0]["tag"] == "keep"
+    assert r["ingest_max_mb_s"] == 7.0
+
+
+def test_merge_s5_status_is_worst_of():
+    a = _s5({"combined": "a"}, status="partial", stopped_by="hold")
+    b = _s5({"read": "b"}, status="ok")
+    r = measure.merge_s5(a, b, ["read"])
+    assert r["status"] == "partial" and r["stopped_by"] == "hold"
+    c = _s5({"write": "c"}, status="error", error="E: x")
+    r = measure.merge_s5(r, c, ["write"])
+    assert r["status"] == "error" and len(r["parts"]) == 3 and r["parts"][0]["stopped_by"] == "hold"
+    d = measure.merge_s5(r, _s5({"write": "d"}), ["write"])
+    assert d["status"] == "error"  # an earlier failed part is not forgotten
+
+
+def test_merge_s5_without_cpu_modes_replaces():
+    a = _s5({"combined": "a", "write": "a"})
+    b = _s5({"combined": "b"})
+    assert measure.merge_s5(a, b, None) is b
+
+
+def test_build_candidate_missing_cpu_mode_is_incomplete():
+    m = full_m()
+    sc5 = m["scenarios"]["5"]
+    assert set(sc5["modes"]) >= {"combined"}
+    sc5["modes"].pop("read", None)
+    doc = measure.build_candidate(m, CAND, "full", "/run", "2026-12-19", "abc1234")
+    assert doc["measured"] is False
+
+
+# ---- fill state across a fresh volume ----------------------------------------------
+
+class FillCtx:
+    def __init__(self, m=None, running=True):
+        self.m = m if m is not None else {}
+        self._running = running
+        self.fresh_calls = 0
+
+    def running(self):
+        return self._running
+
+    def fresh(self):
+        self.fresh_calls += 1
+
+
+@pytest.fixture
+def fake_fill(monkeypatch):
+    monkeypatch.setattr(measure, "load_json", lambda *a: {"topics": {n: {"partitions": 1, "config": {}}
+                                                                      for n in measure.FILL_TOPICS}})
+    monkeypatch.setattr(measure, "make_topics", lambda *a, **k: None)
+    monkeypatch.setattr(measure, "stored_bytes", lambda ctx: (7, 1))
+
+
+def test_fill_state_keeps_other_fillers_points(fake_fill):
+    ctx = FillCtx()
+    r = measure.fill_state(ctx, "random")
+    r["points"].append({"payload_bytes": 1e9, "stored_bytes_net": 1.1e9})
+    assert measure.fill_state(ctx, "random") is r  # live: continued
+    t = measure.fill_state(ctx, "text")
+    assert ctx.fresh_calls == 2 and t["points"] == []
+    assert ctx.m["fill"]["random"]["points"] and ctx.m["fill"]["random"]["closed"] is True
+    assert "closed_at" in ctx.m["fill"]["random"] and not t.get("closed")
+    measure.fill_state(ctx, "random")  # and the reverse: text keeps its record, closed
+    assert ctx.m["fill"]["text"]["closed"] is True
+
+
+def test_fill_state_resume_closed_starts_over(fake_fill):
+    ctx = FillCtx()
+    r = measure.fill_state(ctx, "random")
+    r["points"].append({"payload_bytes": 1e9, "stored_bytes_net": 1.1e9})
+    r["payload_bytes"] = 5
+    measure.fill_state(ctx, "text")
+    again = measure.fill_state(ctx, "random")
+    assert again["payload_bytes"] == 0 and again["points"] == [] and not again.get("closed")
+    hist = ctx.m["fill_history"]
+    assert len(hist) == 1 and hist[0]["points"] and hist[0]["closed"] and hist[0]["payload_bytes"] == 5
+    assert measure.fill_state(ctx, "text", init=False) is None  # closed is not live
+
+
+def test_fill_state_wiped_volume_closes_and_restarts(fake_fill):
+    ctx = FillCtx()
+    r = measure.fill_state(ctx, "random")
+    r["points"].append({"x": 1})
+    ctx.m["fill_volume_wiped"] = True
+    n = measure.fill_state(ctx, "random")
+    assert n is not r and "fill_volume_wiped" not in ctx.m
+    assert ctx.m["fill_history"][0]["points"] == [{"x": 1}]
+
+
+def test_derive_reads_closed_and_live_fill():
+    m = full_m()
+    m["fill"]["random"]["closed"] = True
+    m["fill"]["random"]["closed_at"] = "t"
+    d = measure.derive(m, CAND)
+    assert d["storage_bytes_per_data_byte"] == pytest.approx(1.1)
+    assert d["storage_bytes_per_data_byte_text"] == pytest.approx(0.5)
+
+
+def test_s6_does_not_run_on_a_closed_random_state(fake_fill):
+    ctx = FillCtx()
+    ctx.a = type("A", (), {"fill_step": 40.0})()
+    r = measure.fill_state(ctx, "random")
+    r["payload_bytes"] = 40 * measure.GB
+    measure.fill_state(ctx, "text")  # closes random
+    with pytest.raises(RuntimeError, match="run scenario 4"):
+        measure.s6_restart(ctx, {})

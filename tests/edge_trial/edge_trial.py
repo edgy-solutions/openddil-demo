@@ -10,6 +10,15 @@ import json
 import sys
 
 
+def _cpu_modes(text):
+    modes = [x.strip() for x in text.split(",")]
+    bad = [x for x in modes if x not in ("combined", "write", "read")]
+    if not text.strip() or bad:
+        raise argparse.ArgumentTypeError(
+            f"expected a comma-separated list drawn from combined,write,read; got {text!r}")
+    return modes
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="edge_trial.py")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -46,6 +55,9 @@ def main(argv=None):
     me.add_argument("--filler", choices=["random", "text"], default="random", help="scenario 4 filler")
     me.add_argument("--profile", choices=["full", "reduced"], default="full")
     me.add_argument("--out", required=True)
+    me.add_argument("--cpu-modes", type=_cpu_modes, default=None, metavar="LIST",
+                    help="scenario 5 only; runs only these modes (comma-separated from combined,write,read); "
+                         "default is every mode in the profile")
     me.add_argument("--max-hold-s", type=float, default=7000)
     me.add_argument("--write", action="store_true", help="assemble candidates/<name>.json from measure.json")
     me.add_argument("--cleanup", action="store_true", help="docker compose down -v for this candidate's project")
