@@ -2524,10 +2524,23 @@ def admitted_key_count(viewer: dict) -> int:
     return len(_admitted_keys(viewer))
 
 
-def row_filter(viewer: dict) -> str:
-    """The one place a labelled read's row filter is built."""
+# Labelled tables with no `label_key` column. Three are regional rollups, one
+# row per releasability class and not per asset; the fourth is the asset
+# registry. With the key filter on, a read of one of them filtered by key would
+# name a column the table does not have, so these keep the nation rule, by
+# name. A table that gains the column comes off this list in the same change.
+NATION_RULE_TABLES = frozenset({
+    "region_fleet_summary", "region_top_factors", "region_wear_trends",
+    "asset_registry",
+})
+
+
+def row_filter(viewer: dict, table: str | None = None) -> str:
+    """The one place a labelled read's row filter is built. `table` is given
+    by a caller that serves any labelled table by name; a table in
+    NATION_RULE_TABLES keeps the nation rule whatever the switch says."""
     viewer = _need_viewer(viewer)
-    if not LABEL_KEY_FILTER:
+    if not LABEL_KEY_FILTER or table in NATION_RULE_TABLES:
         return policy_predicate(viewer["nation"])
     keys = _admitted_keys(viewer)
     if not keys:
@@ -2540,6 +2553,16 @@ def _key_fields(viewer: dict) -> dict:
     viewer was admitted, never which."""
     viewer = _need_viewer(viewer)
     return {"admitted_keys": admitted_key_count(viewer)} if LABEL_KEY_FILTER else {}
+
+
+def _shape_filter_fields(table: str, viewer: dict) -> dict:
+    """The same, for the shape route, which serves any labelled table. A table
+    that keeps the nation rule is recorded as filtered by predicate, with no
+    key count, because no key was used."""
+    viewer = _need_viewer(viewer)
+    if table in NATION_RULE_TABLES:
+        return {"filter": "predicate"}
+    return _key_fields(viewer)
 
 
 # --- the CM write path's own visibility check --------------------------------
@@ -2572,7 +2595,7 @@ def read_visible_row(table: str, asset_id: str, viewer: dict) -> dict | None:
     delete in order, so the row returned reflects what Electric has actually
     replicated rather than a point-in-time snapshot that may be hours stale.
     """
-    where = compose(f"asset_id = {_sql_str(asset_id)}", row_filter(viewer))
+    where = compose(f"asset_id = {_sql_str(asset_id)}", row_filter(viewer, table))
     rows = _follow_shape(table, where, None, asset_id)
     return rows[0] if rows else None
 
@@ -6697,7 +6720,7 @@ class Pep(BaseHTTPRequestHandler):
             else:
                 policy_clause = f"{col} = {_sql_str(subject)}"
         else:
-            policy_clause = row_filter(_viewer(decision))
+            policy_clause = row_filter(_viewer(decision), table)
 
         client_where = (params.get("where") or [None])[0]
         where = compose(client_where, policy_clause) if policy_clause else client_where
@@ -6705,7 +6728,8 @@ class Pep(BaseHTTPRequestHandler):
         # policy clause is a list of label keys, and the line never carries
         # keys, so the clause is named, not printed.
         logged_where = where
-        if LABEL_KEY_FILTER and cls == "nation" and policy_clause:
+        if (LABEL_KEY_FILTER and cls == "nation" and policy_clause
+                and table not in NATION_RULE_TABLES):
             logged_where = compose(client_where, "label_key IN (<admitted keys>)")
 
         # Handle binding, checked BEFORE the request is forwarded, and only
@@ -6847,7 +6871,7 @@ class Pep(BaseHTTPRequestHandler):
                             policy_version=decision["policy_version"],
                             corpus_version=decision["corpus_version"],
                             allowed_nations=decision["allowed_nations"],
-                            **(_key_fields(_viewer(decision))
+                            **(_shape_filter_fields(table, _viewer(decision))
                                if cls == "nation" else {}),
                             upstream_error=_scrub(exc))
             self.send_response(502)
@@ -6866,7 +6890,7 @@ class Pep(BaseHTTPRequestHandler):
                         corpus_version=decision["corpus_version"],
                         role=decision["role"],
                         allowed_nations=decision["allowed_nations"],
-                        **(_key_fields(_viewer(decision))
+                        **(_shape_filter_fields(table, _viewer(decision))
                            if cls == "nation" else {}),
                         predicate=logged_where, shape_handle=new_handle or None)
 
