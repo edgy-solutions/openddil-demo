@@ -45,3 +45,35 @@ bytes-per-topic estimates and the data-volume size, and any run longer than the 
 - Alarms (D) and the heartbeat run at their own rates and are not scaled by the phase multiplier.
 - A phase's rates divide by its wall time. The first phase starts when the workers start producing;
   the last runs until they stop.
+
+## Yardstick scenarios 9 and 10 (draft)
+
+`edge_trial.py measure --candidate NAME --scenario 9|10 --profile full|reduced --out DIR` adds two scenarios to
+the yardstick. Both write to `measure.json` under the scenario number. Both need a broker, so neither runs in the
+unit tests; `test_round2_units.py` covers the decisions and arithmetic without one.
+
+- **10, saturation (maximum intake).** Scenario 5's mix and generator, write only, random filler. The write
+  multiplier rises through 40, 60, 90, 135, 200, 300, 450, 675 and 1000 (reduced: 4 and 6), each with a warm-up
+  (30 s, reduced 10 s) and a hold (300 s, reduced 30 s). The generator takes one worker per harness core.
+- **9, large records.** One producer, not the mix. Three keys (`asset-0`..`asset-2`, in turn), 3,086,218-byte text
+  records on `ys-large-records` (1 partition, compacted, 16 MiB ceiling), at acks=1 with no idempotence,
+  compression or linger. The base rate is 0.094 records/s; the multipliers are 1, 4, 16, then x1.5 rounded: 24,
+  36, 54, 81, 122, 182, 273, 410, 615 (reduced: 1 and 4). After the steps it watches compaction (data size over
+  3 x record size, every 60 s for up to 900 s, stopping at 4 or under), reads the topic back from the beginning
+  with 16 MiB fetches (`latest_per_key_ok`), and records the memory peak against scenario 1's baseline. It adds
+  no candidate-file field.
+- **Held.** A step is held when all four hold over the hold window: write at least 0.95 of target, no errors, no
+  stalls (the producer's queue never fills), and produce-ack p99 at most 1000 ms (`step_held`). Latency is taken
+  from the workers' histogram over the hold only.
+- **Saturated.** The first step that is not held and is not held again when repeated once; the run stops there.
+  A repeat that holds lets the run go on; both attempts are recorded. `ingest_max_mb_s` is the achieved rate of
+  the last held step. If the top multiplier holds, `not_saturated_below_mb_s` is recorded and the figure is a floor.
+- **Generator-bound.** Each step records generator busy: the Gen workers' utime + stime from /proc over the hold,
+  over hold seconds x harness cores. At 0.80 or more the run stops and records `generator_bound_mb_s`. That step
+  is never counted as the broker's limit.
+- **Candidate file.** `ingest_mb_s_max` comes from scenario 10 when it is in measure.json; otherwise from
+  scenario 5, and the source text says it is a floor.
+- **The simulator's numbers** (openddil-logistics-sim 688b8e3): key is the asset id (publisher.py:299); producer
+  acks=1, no idempotence, compression and linger unset, 16 MiB request size (publisher.py:190-201); 30 s tick
+  (values.yaml:1155); 23,712 elements per asset (element_gen.py:369-384, 676); mean record 3,086,218 bytes. The
+  topic is as charted in openddil-helm openddil-demo/templates/_helpers.tpl:2462.

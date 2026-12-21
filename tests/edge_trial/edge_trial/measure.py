@@ -45,13 +45,22 @@ PROFILES = {
              "connections": [0, 40, 150, 600], "conn_hold_s": 180, "storage_gb": [1, 5, 20],
              "cpu_mults": [1, 4, 16, 40], "cpu_hold_s": 600, "cpu_modes": ["combined", "write", "read"],
              "kill_marks_gb": [0, 10, 40, 80], "clean_mark_gb": 40, "drain_gb": 20,
-             "fit_steady_s": 600, "fit_cut_s": 600, "fit_restore_s": 600, "fill_mult": 40.0},
+             "fit_steady_s": 600, "fit_cut_s": 600, "fit_restore_s": 600, "fill_mult": 40.0,
+             "sat_mults": [40, 60, 90, 135, 200, 300, 450, 675, 1000], "sat_warm_s": 30, "sat_hold_s": 300,
+             "large_mults": [1, 4, 16, 24, 36, 54, 81, 122, 182, 273, 410, 615], "large_warm_s": 30,
+             "large_hold_s": 300},
     "reduced": {"idle_s": 60, "idle_window_s": 30, "partitions": [0, 20, 60], "part_hold_s": 30,
                 "connections": [0, 10, 30], "conn_hold_s": 30, "storage_gb": [0.2, 0.5, 1],
                 "cpu_mults": [1, 4], "cpu_hold_s": 60, "cpu_modes": ["combined"],
                 "kill_marks_gb": [0, 1], "clean_mark_gb": 1, "drain_gb": 1,
-                "fit_steady_s": 100, "fit_cut_s": 100, "fit_restore_s": 100, "fill_mult": 40.0},
+                "fit_steady_s": 100, "fit_cut_s": 100, "fit_restore_s": 100, "fill_mult": 40.0,
+                "sat_mults": [4, 6], "sat_warm_s": 10, "sat_hold_s": 30,
+                "large_mults": [1, 4], "large_warm_s": 10, "large_hold_s": 30},
 }
+
+# Scenarios 9 and 10: a step is held when all four conditions hold; the generator is the limit above this busy share.
+HELD_FRACTION, HELD_P99_MS, GEN_BUSY_LIMIT = 0.95, 1000.0, 0.80
+COMPACTION_EVERY_S, COMPACTION_MAX_S, COMPACTION_RATIO_STOP = 60, 900, 4.0
 
 NATIVE_REASON = ("reference row, not a candidate: Apache's docs call apache/kafka-native experimental, intended for "
                  "local development and testing only and not recommended for production; it supports serial GC, not G1. "
@@ -514,17 +523,19 @@ class Gen:
     """The existing load generator (loadgen.start_workers) with its reports collected on a thread."""
 
     def __init__(self, ctx, mult, filler="random", interval_s=2.0, workers=None):
-        from .loadgen import start_workers
         from .mix import load_scenario
         self.interval = interval_s
         if workers is None:
             workers = 1 if mult <= 4 else 2 if mult <= 16 else 3
         cfg = {"bootstrap": BOOTSTRAP, "scenario": load_scenario("medium"), "mapping": load_json("mappings", "measure"),
                "mode": "refined", "filler": filler, "producer_conf": {}, "interval_s": interval_s}
-        self.procs, self.mult, self.t0, self.stopev, self.q = start_workers(cfg, workers)
+        self.procs, self.mult, self.t0, self.stopev, self.q = self._spawn(cfg, workers)
         self.mult.value = mult
-        self.workers = workers
+        self.workers = len(self.procs)
+        workers = self.workers
         self.reports = []  # (t, ok_bytes, target_bytes)
+        self.windows = []  # one dict per worker report, for window_stats
+        self.sent_total = 0
         self.errors = {}
         self.stalls = 0
         self.ok_bytes = 0
@@ -545,6 +556,10 @@ class Gen:
         self._th = threading.Thread(target=self._collect, daemon=True)
         self._th.start()
 
+    def _spawn(self, cfg, workers):
+        from .loadgen import start_workers
+        return start_workers(cfg, workers)
+
     def _collect(self):
         import queue
         while True:
@@ -560,6 +575,8 @@ class Gen:
             tg = sum(s["target_bytes"] for s in r["streams"].values())
             with self._lock:
                 self.reports.append((r["t"], ok, tg))
+                self.windows.append(report_window(r))
+                self.sent_total = max(self.sent_total, r.get("sent_total", 0))
                 self.ok_bytes += ok
                 self.stalls += r["stalls"]
                 for e, n in r["errors"].items():
@@ -578,6 +595,15 @@ class Gen:
         span = len(rs) * self.interval
         return sum(o for o, _ in rs) / span, sum(t for _, t in rs) / span
 
+    def window(self, t_from, t_to):
+        """window_stats over the reports that end inside (t_from, t_to]."""
+        with self._lock:
+            ws = list(self.windows)
+        return window_stats(ws, t_from, t_to, self.workers, self.interval)
+
+    def pids(self):
+        return [p.pid for p in self.procs]
+
     def stop(self):
         self.stopev.set()
         for p in self.procs:
@@ -592,6 +618,235 @@ class Gen:
         self.stopev.set()
         for p in self.procs:
             p.terminate()
+
+
+class LargeGen(Gen):
+    """Scenario 9's producer (large.worker_main), one worker, collected the way Gen collects its reports."""
+
+    def __init__(self, ctx, mult, sent_start=0, interval_s=2.0):
+        self._sent_start = sent_start
+        super().__init__(ctx, mult, "text", interval_s=interval_s, workers=1)
+
+    def _spawn(self, cfg, workers):
+        from .large import start_worker
+        return start_worker({"bootstrap": BOOTSTRAP, "interval_s": cfg["interval_s"], "sent_start": self._sent_start})
+
+
+# ---- scenarios 9 and 10: pure decisions and measures ---------------------------
+
+def _count(x):
+    return sum(x.values()) if isinstance(x, dict) else int(x or 0)
+
+
+def step_held(point):
+    """(held, failed conditions). Held needs all four: write at least 95% of target, no errors, no stalls, p99 at most 1 s."""
+    failed = []
+    tg = point.get("write_target_mb_s") or 0
+    if not tg or (point.get("write_mb_s") or 0) < HELD_FRACTION * tg:
+        failed.append("write_below_95pct_of_target")
+    if _count(point.get("errors")):
+        failed.append("errors")
+    if _count(point.get("stalls")):
+        failed.append("stalls")
+    p99 = point.get("p99_ms")
+    if p99 is None or p99 > HELD_P99_MS:
+        failed.append("p99_over_1000ms")
+    return not failed, failed
+
+
+def saturation_outcome(points, top_mult=None):
+    """The run's result from its points (each with mult, attempt 1 or 2, and the step_held fields plus gen_busy).
+
+    action says what the driver does next: "next" (go on), "repeat" (the last step failed once), "stop".
+    A generator-bound step (gen_busy at or over 0.80) ends the run and is never the broker's limit.
+    """
+    out = {"ingest_max_mb_s": None, "saturated_at": None, "generator_bound_mb_s": None,
+           "not_saturated_below_mb_s": None, "action": "next"}
+    for pt in points:
+        held, failed = step_held(pt)
+        if held:
+            out["ingest_max_mb_s"] = pt["write_mb_s"]
+        if (pt.get("gen_busy") or 0.0) >= GEN_BUSY_LIMIT:
+            out["generator_bound_mb_s"] = pt["write_mb_s"]
+            out["action"] = "stop"
+            return out
+        if held:
+            out["action"] = "next"
+            if top_mult is not None and pt["mult"] == top_mult:
+                out["not_saturated_below_mb_s"] = pt["write_mb_s"]
+                out["action"] = "stop"
+                return out
+        elif pt.get("attempt", 1) < 2:
+            out["action"] = "repeat"
+        else:
+            out["saturated_at"] = {"mult": pt["mult"], "achieved_mb_s": pt["write_mb_s"], "failed": failed}
+            out["action"] = "stop"
+            return out
+    return out
+
+
+def report_window(r):
+    """One worker report reduced to what window_stats sums."""
+    ss = r["streams"].values()
+    return {"t": r["t"], "hist": r["hist"], "errors": r["errors"], "stalls": r["stalls"],
+            "ok_bytes": sum(x["ok_bytes"] for x in ss), "target_bytes": sum(x["target_bytes"] for x in ss),
+            "ok_n": sum(x["ok_n"] for x in ss), "target_n": sum(x["target_n"] for x in ss)}
+
+
+def window_stats(ws, t_from, t_to, workers, interval):
+    """Rates, latency percentiles, errors and stalls over the reports ending in (t_from, t_to]."""
+    from .loadgen import hist_percentile
+    rs = [w for w in ws if t_from < w["t"] <= t_to]
+    hist, errors = {}, {}
+    for w in rs:
+        for b, n in w["hist"].items():
+            hist[b] = hist.get(b, 0) + n
+        for e, n in w["errors"].items():
+            errors[e] = errors.get(e, 0) + n
+    span = (len(rs) / workers) * interval if rs else 0.0
+    per = (lambda k: sum(w[k] for w in rs) / span) if span else (lambda k: 0.0)
+    return {"reports": len(rs), "span_s": span, "ok_bytes_s": per("ok_bytes"), "target_bytes_s": per("target_bytes"),
+            "ok_n_s": per("ok_n"), "target_n_s": per("target_n"), "p50_ms": hist_percentile(hist, 0.5),
+            "p99_ms": hist_percentile(hist, 0.99), "errors": errors, "stalls": sum(w["stalls"] for w in rs)}
+
+
+def proc_cpu_seconds(stat_text, clk_tck):
+    """utime + stime of one process, in seconds, from the text of /proc/<pid>/stat (the name may hold spaces)."""
+    f = stat_text.rsplit(")", 1)[1].split()
+    return (int(f[11]) + int(f[12])) / clk_tck
+
+
+def read_proc_cpu(pids, clk_tck=None, root="/proc"):
+    clk_tck = clk_tck or os.sysconf("SC_CLK_TCK")
+    out = {}
+    for pid in pids:
+        try:
+            out[pid] = proc_cpu_seconds(pathlib.Path(root, str(pid), "stat").read_text(), clk_tck)
+        except (OSError, IndexError, ValueError):
+            pass
+    return out
+
+
+def generator_busy(before, after, hold_s, cores):
+    """CPU seconds the generator processes used over the hold, over hold_s x cores."""
+    used = sum(after[p] - before[p] for p in after if p in before)
+    return used / (hold_s * cores) if hold_s > 0 and cores else None
+
+
+def latest_per_key_ok(reads, last_sent):
+    """True when, for every key sent, the last value read for it carries the last sequence number sent."""
+    last = {}
+    for k, seq in reads:
+        last[k] = seq
+    return bool(last_sent) and all(last.get(k) == seq for k, seq in last_sent.items())
+
+
+def compaction_watch(size_fn, sleep, clock=time.monotonic, every=COMPACTION_EVERY_S, max_s=COMPACTION_MAX_S,
+                     stop_ratio=COMPACTION_RATIO_STOP, unit=None):
+    """Sample the data size every `every` s for up to max_s; stop early when size / unit is at or under stop_ratio."""
+    from .large import KEYS, RECORD_BYTES
+    unit = unit or len(KEYS) * RECORD_BYTES
+    t0, series = clock(), []
+    while True:
+        t = clock() - t0
+        size = size_fn()
+        series.append({"t_s": round(t, 1), "data_bytes": size, "ratio": size / unit})
+        if size / unit <= stop_ratio:
+            return {"series": series, "last_ratio": series[-1]["ratio"], "seconds_to_ratio": round(t, 1),
+                    "stop_ratio": stop_ratio, "reached": True}
+        if t + every > max_s:
+            return {"series": series, "last_ratio": series[-1]["ratio"], "seconds_to_ratio": None,
+                    "stop_ratio": stop_ratio, "reached": False}
+        sleep(every)
+
+
+def read_back(topic, last_sent, timeout_s=600):
+    """Read the topic from the beginning to its high watermark with 16 MiB fetches."""
+    from confluent_kafka import Consumer, KafkaError, TopicPartition, OFFSET_BEGINNING
+    from .large import KEYS, decode_header
+    c = Consumer({"bootstrap.servers": BOOTSTRAP, "group.id": f"ys-readback-{int(time.time())}",
+                  "enable.auto.commit": False, "fetch.max.bytes": 16777216, "max.partition.fetch.bytes": 16777216,
+                  "enable.partition.eof": True})
+    errors, reads, n = {}, [], 0
+    t0 = time.time()
+    try:
+        tp = TopicPartition(topic, 0, OFFSET_BEGINNING)
+        lo, hi = c.get_watermark_offsets(tp, timeout=15, cached=False)
+        c.assign([tp])
+        done = hi <= lo
+        while not done and time.time() - t0 < timeout_s:
+            for m in c.consume(10, 1.0):
+                if m.error() is not None:
+                    if m.error().code() == KafkaError._PARTITION_EOF:
+                        done = True
+                    else:
+                        nm = m.error().name()
+                        errors[nm] = errors.get(nm, 0) + 1
+                    continue
+                n += 1
+                ki, seq, _ = decode_header(m.value())
+                reads.append((KEYS[ki], seq))
+                if m.offset() >= hi - 1:
+                    done = True
+    except Exception as e:
+        errors[type(e).__name__] = errors.get(type(e).__name__, 0) + 1
+    finally:
+        try:
+            c.close()
+        except Exception:
+            pass
+    return {"records_read": n, "seconds": round(time.time() - t0, 2), "latest_per_key_ok": latest_per_key_ok(reads, last_sent),
+            "last_sent": last_sent, "errors": errors, "fetch_max_bytes": 16777216, "max_partition_fetch_bytes": 16777216}
+
+
+def _apply_outcome(res, points, top_mult):
+    o = saturation_outcome(points, top_mult)
+    for k in ("ingest_max_mb_s", "saturated_at", "generator_bound_mb_s", "not_saturated_below_mb_s"):
+        res[k] = o[k]
+    return o
+
+
+def run_steps(ctx, mults, warm_s, hold_s, rate_bytes_s, make_gen, points, mem_peaks, after_gen=None):
+    """Rise through mults; repeat a failed step once; stop at saturation or a generator-bound step.
+
+    points is filled in place, so a hold or disk stop keeps what was measured. make_gen(mult) returns a started
+    generator; after_gen(gen) runs once the generator has stopped.
+    """
+    cores = len(ctx.cpus["harness"])
+    for mult in mults:
+        attempt = 1
+        while True:
+            ctx.guard.check()
+            check_disk(rate_bytes_s(mult) * hold_s)
+            gen = make_gen(mult)
+            try:
+                ctx.guard.sleep(warm_s)
+                a0, p0, t_a = snapshot_cpu(ctx), read_proc_cpu(gen.pids()), time.time()
+                samples, a1 = hold(ctx, hold_s, every=10.0)
+                p1, t_b = read_proc_cpu(gen.pids()), time.time()
+                w = gen.window(t_a, t_b)
+            finally:
+                gen.stop()
+                if after_gen:
+                    after_gen(gen)
+            mems = [v for _, v in samples]
+            mem_peaks.append(max(mems))
+            pt = {"mult": mult, "attempt": attempt, "window_s": t_b - t_a, "write_mb_s": w["ok_bytes_s"] / MB,
+                  "write_target_mb_s": w["target_bytes_s"] / MB, "records_s": w["ok_n_s"], "target_records_s": w["target_n_s"],
+                  "p50_ms": w["p50_ms"], "p99_ms": w["p99_ms"], "errors": w["errors"], "stalls": w["stalls"],
+                  "broker_cores": cpu_cores(a0, a1), "mem_mib_median": _mib(window_mem(ctx, samples, hold_s)),
+                  "mem_mib_peak": _mib(max(mems)), "mem_source": mem_value(a1)[1],
+                  "gen_busy": generator_busy(p0, p1, t_b - t_a, cores), "gen_workers": len(gen.procs)}
+            pt["held"], pt["failed"] = step_held(pt)
+            points.append(pt)
+            o = saturation_outcome(points, mults[-1])
+            if o["action"] == "repeat":
+                attempt = 2
+                continue
+            break
+        if o["action"] == "stop":
+            return o
+    return saturation_outcome(points, mults[-1])
 
 
 class Reader(threading.Thread):
@@ -961,6 +1216,68 @@ def s5_cpu(ctx, res):
     res["ingest_max_mb_s"] = max(held) if held else None
 
 
+def s10_saturation(ctx, res):
+    """Maximum intake: scenario 5's mix, write only, raised until the broker saturates."""
+    from .mix import load_scenario, totals
+    p = ctx.prof
+    st = fill_state(ctx, "random")
+    mix_bps = totals(load_scenario("medium"), "refined")["total"]["bytes_s"]
+    workers = len(ctx.cpus["harness"])
+    points, peaks = [], []
+    res.update(points=points, mults=p["sat_mults"], warm_s=p["sat_warm_s"], hold_s=p["sat_hold_s"],
+               gen_workers=workers, harness_cores=workers)
+
+    def after(gen):
+        st["payload_bytes"] += gen.total()
+
+    try:
+        run_steps(ctx, p["sat_mults"], p["sat_warm_s"], p["sat_hold_s"], lambda m: mix_bps * m,
+                  lambda m: Gen(ctx, m, "random", interval_s=2.0, workers=workers), points, peaks, after)
+    finally:
+        _apply_outcome(res, points, p["sat_mults"][-1])
+
+
+def s9_large_records(ctx, res):
+    """Whole-asset snapshots of about 3.1 MB on one compacted topic, at acks=1, then compaction and read-back."""
+    from .large import (BASE_RATE, KEYS, LARGE_PRODUCER_CONF, LARGE_TOPIC, LARGE_TOPIC_CONFIG, LARGE_TOPIC_SPEC,
+                        RECORD_BYTES, last_seq_sent)
+    p = ctx.prof
+    ctx.fresh()
+    ctx.m["fill_volume_wiped"] = True  # the volume is new; a fill state from before no longer matches it
+    make_topics(ctx, [(LARGE_TOPIC, 1, LARGE_TOPIC_CONFIG)])
+    points, peaks = [], []
+    sent = {"n": 0}
+    res.update(points=points, mults=p["large_mults"], warm_s=p["large_warm_s"], hold_s=p["large_hold_s"],
+               topic_config=LARGE_TOPIC_SPEC, producer_config=LARGE_PRODUCER_CONF, record_bytes=RECORD_BYTES,
+               keys=list(KEYS), base_rate_records_s=BASE_RATE, compaction=None, read_back=None,
+               mem_peak_over_baseline_mib=None)
+
+    def make(mult):
+        return LargeGen(ctx, mult, sent_start=sent["n"], interval_s=2.0)
+
+    def after(gen):
+        sent["n"] = max(sent["n"], gen.sent_total)
+
+    try:
+        run_steps(ctx, p["large_mults"], p["large_warm_s"], p["large_hold_s"],
+                  lambda m: BASE_RATE * m * RECORD_BYTES, make, points, peaks, after)
+    finally:
+        _apply_outcome(res, points, p["large_mults"][-1])
+    res["records_sent"] = sent["n"]
+
+    def size():
+        peaks.append(mem_value(snapshot(ctx))[0])
+        return stored_bytes(ctx)[0]
+
+    res["compaction"] = compaction_watch(size, ctx.guard.sleep)
+    res["compaction"]["baseline_note"] = "data size is the whole data directory, as scenario 4 sizes it"
+    res["read_back"] = read_back(LARGE_TOPIC, last_seq_sent(sent["n"]))
+    base = ctx.m.get("scenarios", {}).get("1", {}).get("baseline_bytes")
+    if peaks:
+        res["mem_peak_mib"] = _mib(max(peaks))
+        res["mem_peak_over_baseline_mib"] = _mib(max(peaks) - base) if base is not None else None
+
+
 def snapshot_cpu(ctx):
     return {"t": time.time(), "cg": {r: cgroup.read(n) for r, n in ctx.cand["containers"].items()}}
 
@@ -1057,7 +1374,7 @@ def s8_fitcheck(ctx, res):
 
 
 SCENARIOS = {1: s1_idle, 2: s2_partitions, 3: s3_connections, 4: s4_storage, 5: s5_cpu, 6: s6_restart,
-             7: s7_drain, 8: s8_fitcheck}
+             7: s7_drain, 8: s8_fitcheck, 9: s9_large_records, 10: s10_saturation}
 
 
 # ---- the writer -----------------------------------------------------------------
@@ -1087,7 +1404,7 @@ def derive(m, cand):
     out["cpu_cores_per_mb_s"] = _slope(modes.get("combined", {}).get("fit"))
     out["cpu_cores_per_mb_s_write"] = _slope(modes.get("write", {}).get("fit"))
     out["cpu_cores_per_mb_s_read"] = _slope(modes.get("read", {}).get("fit"))
-    out["ingest_mb_s_max"] = sc.get("5", {}).get("ingest_max_mb_s")
+    out["ingest_mb_s_max"] = (sc["10"] if "10" in sc else sc.get("5", {})).get("ingest_max_mb_s")
     rs = fill.get("random", {}).get("restarts", [])
     kills = [(r["gb_retained"], r["seconds"]) for r in rs if r["kind"] == "kill"]
     if len({g for g, _ in kills}) >= 2:
@@ -1136,6 +1453,8 @@ def build_candidate(m, cand, profile, run_folder, date, commit, provenance=None)
     if low:
         src.append("WARNING: fit with R2 below 0.9: " + "; ".join(low) + ".")
     src.append("CPU and ingest_mb_s_max carried over from H1 for region and HQ.")
+    if "10" not in m.get("scenarios", {}) and p["ingest_mb_s_max"] is not None:
+        src.append("ingest_mb_s_max is a floor (scenario 5's top step held).")
     mems = {v.get("mem_source") for k, v in m.get("scenarios", {}).items() if k in ("1", "2", "3") and v.get("mem_source")}
     if mems:
         src.append("Memory figure: " + "; ".join(sorted(mems)) + ".")

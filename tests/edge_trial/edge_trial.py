@@ -50,7 +50,7 @@ def main(argv=None):
     t.add_argument("--diskfull-limit-s", type=int, default=86400)
     me = sub.add_parser("measure", help="one yardstick scenario (or one fill step) against one candidate")
     me.add_argument("--candidate", choices=["redpanda", "redpanda-edge", "kafka", "kafka-native", "nisshi"], required=True)
-    me.add_argument("--scenario", type=int, choices=range(1, 9), metavar="N")
+    me.add_argument("--scenario", type=int, choices=range(1, 11), metavar="N")
     me.add_argument("--fill-step", type=float, metavar="GB", help="scenarios 4 and 6: the retained payload mark, GB")
     me.add_argument("--filler", choices=["random", "text"], default="random", help="scenario 4 filler")
     me.add_argument("--profile", choices=["full", "reduced"], default="full")
