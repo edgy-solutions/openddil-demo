@@ -33,9 +33,10 @@ SCHEMA_FIELDS = ("name", "version", "measured", "source", "storage_bytes_per_dat
                  "mem_per_partition_mib", "mem_per_connection_mib", "cpu_cores_per_mb_s", "restart_seconds_base",
                  "restart_seconds_per_gb", "drain_mb_s")
 # Lane 02's yardstick/SCHEMA.md optional fields, by name. measured_on is left out: it is not set for H1 runs.
-OPTIONAL_FIELDS = ("cpu_cores_per_mb_s_write", "cpu_cores_per_mb_s_read", "restart_seconds_clean_base",
-                   "restart_seconds_clean_per_gb", "storage_bytes_per_data_byte_text", "ingest_mb_s_max",
-                   "restart_max_measured_gb", "reference")
+DERIVED_OPTIONAL = ("cpu_cores_per_mb_s_write", "cpu_cores_per_mb_s_read", "restart_seconds_clean_base",
+                    "restart_seconds_clean_per_gb", "storage_bytes_per_data_byte_text", "ingest_mb_s_max",
+                    "restart_max_measured_gb")
+OPTIONAL_FIELDS = DERIVED_OPTIONAL + ("reference", "provisional", "provenance", "mem_floor_mib_per_core")
 BROKER_FIELDS = ("storage_bytes_per_data_byte", "mem_baseline_mib", "mem_per_partition_mib", "mem_per_connection_mib",
                  "cpu_cores_per_mb_s", "restart_seconds_base", "restart_seconds_per_gb", "drain_mb_s")
 
@@ -62,8 +63,15 @@ CANDIDATES = {
     "redpanda": {"name": "Redpanda", "version": "26.1.7", "compose": "redpanda.yml", "reference": False,
                  "containers": {"broker": "l03-ys-redpanda-broker"}, "start_order": ["broker"],
                  "data": ("broker", "/var/lib/redpanda/data"), "mem": "redpanda", "min_limit_mib": 4608,  # --memory 4G plus 512 MiB
+                 "mem_floor_mib_per_core": 1024,  # 1 GiB per shard outside developer mode (ruled 21 December)
                  "note": "Redpanda with developer mode off, fsync on, --memory 4G (1 GiB per shard minimum), --overprovisioned, "
                          "write_caching_default false (write caching off). Start arguments in run.json."},
+    "redpanda-edge": {"name": "Redpanda, edge-sized", "version": "26.1.7", "compose": "redpanda-edge.yml", "reference": False,
+                      "containers": {"broker": "l03-ys-redpanda-edge-broker"}, "start_order": ["broker"],
+                      "data": ("broker", "/var/lib/redpanda/data"), "mem": "redpanda", "min_limit_mib": 1536,  # --memory 1G plus 512 MiB
+                      "mem_floor_mib_per_core": 1024, "box": "1 core (cpus 1), 8 GiB cgroup limit, --memory 1G", "cpus_limit": 1,
+                      "note": "Redpanda as in the redpanda row (developer mode off, fsync on, write caching off) at the edge "
+                              "size: --smp 1 --memory 1G, one CPU. Start arguments in run.json."},
     "kafka": {"name": "Apache Kafka (JVM, tuned small)", "version": "4.4.0", "compose": "kafka.yml", "reference": False,
               "containers": {"broker": "l03-ys-kafka-broker"}, "start_order": ["broker"],
               "data": ("broker", "/var/lib/kafka/data"), "mem": "jcmd",
@@ -77,6 +85,7 @@ CANDIDATES = {
                "start_order": ["db", "broker"], "data": ("db", "/var/lib/postgresql/data"), "mem": "cgroup",
                "note": "Nisshi on Postgres 17 with fsync=on and synchronous_commit=on (Postgres defaults)."},
 }
+REDPANDA_ROWS = ("redpanda", "redpanda-edge")
 FILL_TOPICS = ("trial-a", "trial-b", "trial-c", "tactical-events", "link-heartbeat")
 READ_TOPICS = ("trial-a", "trial-b", "trial-c")
 
@@ -246,7 +255,7 @@ class Ctx:
         cfg = json.loads(self.compose("config", "--format", "json").stdout)
         bs["compose"] = {svc: {"command": d.get("command"), "environment": d.get("environment")}
                          for svc, d in cfg.get("services", {}).items()}
-        if self.cname == "redpanda":
+        if self.cname in REDPANDA_ROWS:
             log = dk("logs", self.cand["containers"]["broker"]).stdout
             bs["running_line"] = parse_running_line(log)
             bs.update(record_redpanda_mode(self, bs["running_line"]))
@@ -445,7 +454,7 @@ def ensure_write_caching_off(ctx):
 
 def check_topics_write_caching(ctx, names):
     """Redpanda only: fail if any named topic has write.caching on. Returns {topic: value}."""
-    if ctx.cname != "redpanda":
+    if ctx.cname not in REDPANDA_ROWS:
         return {}
     seen = {}
     for n in names:
@@ -1065,7 +1074,7 @@ def derive(m, cand):
     """Broker parameters from the raw results in measure.json. A field not measured is None."""
     sc = m.get("scenarios", {})
     fill = m.get("fill", {})
-    out = dict.fromkeys(BROKER_FIELDS + tuple(k for k in OPTIONAL_FIELDS if k != "reference"))
+    out = dict.fromkeys(BROKER_FIELDS + DERIVED_OPTIONAL)
     out["mem_baseline_mib"] = _mib(sc.get("1", {}).get("baseline_bytes"))
     out["mem_per_partition_mib"] = _mib(_slope(sc.get("2", {}).get("fit")))
     out["mem_per_connection_mib"] = _mib(_slope(sc.get("3", {}).get("fit")))
@@ -1104,7 +1113,7 @@ def all_fits(m):
     return fits
 
 
-def build_candidate(m, cand, profile, run_folder, date, commit):
+def build_candidate(m, cand, profile, run_folder, date, commit, provenance=None):
     p = derive(m, cand)
     reference = bool(cand["reference"])
     fit_passed = bool(m.get("scenarios", {}).get("8", {}).get("passed"))
@@ -1116,7 +1125,7 @@ def build_candidate(m, cand, profile, run_folder, date, commit):
     if profile == "reduced":
         src.append("SMOKE RUN, reduced steps, not a measurement.")
     src.append(f"Run folder {run_folder}; {date}; harness commit {commit}; profile {profile}; "
-               f"box 4 cores, 8 GiB, load generator on separate cores.")
+               f"box {cand.get('box', '4 cores, 8 GiB')}, load generator on separate cores.")
     if cand.get("note"):
         src.append(cand["note"])
     if reference:
@@ -1135,9 +1144,15 @@ def build_candidate(m, cand, profile, run_folder, date, commit):
     doc = {"name": cand["name"], "version": cand["version"], "measured": measured, "source": " ".join(src)}
     for k in BROKER_FIELDS:
         doc[k] = p[k]
-    for k in OPTIONAL_FIELDS[:-1]:
+    for k in DERIVED_OPTIONAL:
         doc[k] = p[k]
     doc["reference"] = reference
+    # A provisional result says where it comes from; the calculator prints that line after each table.
+    doc["provisional"] = bool(provenance)
+    if provenance:
+        doc["provenance"] = provenance
+    if cand.get("mem_floor_mib_per_core"):
+        doc["mem_floor_mib_per_core"] = cand["mem_floor_mib_per_core"]
     return doc
 
 
@@ -1146,7 +1161,7 @@ def write_candidate(ctx):
     date = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
     r = sh(["git", "-C", str(ROOT), "rev-parse", "--short", "HEAD"], check=False)
     commit = r.stdout.strip() or "unknown"
-    doc = build_candidate(m, ctx.cand, ctx.a.profile, str(ctx.out), date, commit)
+    doc = build_candidate(m, ctx.cand, ctx.a.profile, str(ctx.out), date, commit, ctx.a.provisional)
     d = ctx.out / "candidates"
     d.mkdir(exist_ok=True)
     f = d / f"{ctx.cname}.json"
@@ -1199,7 +1214,7 @@ def main(a):
     run = json.loads(runj.read_text()) if runj.exists() else {}
     run.update(candidate=a.candidate, profile=a.profile, harness_cpus=cpus["harness"], broker_cpus=cpus["broker"],
                cpus_shared=cpus["shared"], taskset_equivalent=f"taskset -c {fmt_cpulist(cpus['harness'])}",
-               host=host_info(), max_hold_s=a.max_hold_s, mem_limit_default="8g", cpus_limit=4)
+               host=host_info(), max_hold_s=a.max_hold_s, mem_limit_default="8g", cpus_limit=cand.get("cpus_limit", 4))
     run.setdefault("invocations", []).append({"scenario": n, "fill_step": a.fill_step, "filler": a.filler, "started": iso()})
     runj.write_text(json.dumps(run, indent=2, default=str) + "\n")
     res = {"started": iso(), "profile": a.profile}

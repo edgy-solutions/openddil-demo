@@ -49,7 +49,7 @@ def main(argv=None):
     t.add_argument("--restore-limit-s", type=int, default=14400)
     t.add_argument("--diskfull-limit-s", type=int, default=86400)
     me = sub.add_parser("measure", help="one yardstick scenario (or one fill step) against one candidate")
-    me.add_argument("--candidate", choices=["redpanda", "kafka", "kafka-native", "nisshi"], required=True)
+    me.add_argument("--candidate", choices=["redpanda", "redpanda-edge", "kafka", "kafka-native", "nisshi"], required=True)
     me.add_argument("--scenario", type=int, choices=range(1, 9), metavar="N")
     me.add_argument("--fill-step", type=float, metavar="GB", help="scenarios 4 and 6: the retained payload mark, GB")
     me.add_argument("--filler", choices=["random", "text"], default="random", help="scenario 4 filler")
@@ -60,6 +60,8 @@ def main(argv=None):
                          "default is every mode in the profile")
     me.add_argument("--max-hold-s", type=float, default=7000)
     me.add_argument("--write", action="store_true", help="assemble candidates/<name>.json from measure.json")
+    me.add_argument("--provisional", metavar="PROVENANCE", default=None,
+                    help="with --write: mark the candidate provisional; the text says which run, suite and harness commits")
     me.add_argument("--cleanup", action="store_true", help="docker compose down -v for this candidate's project")
     m = sub.add_parser("mix")
     m.add_argument("--scenario", default="medium")

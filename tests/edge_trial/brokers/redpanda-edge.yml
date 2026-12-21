@@ -1,0 +1,56 @@
+# Redpanda, edge-sized, for the broker yardstick (edge_trial.py measure --candidate redpanda-edge).
+# The same broker as redpanda.yml (developer mode off, fsync on, write caching off) at --smp 1 --memory 1G
+# and one CPU, the size of an edge node. Seastar needs 1 GiB per shard with developer mode off, so 1G is
+# the smallest memory it starts with; 640M only starts in developer mode and is not run.
+# Everything else, and the reasons for it, as in redpanda.yml.
+name: l03-ys-redpanda-edge
+services:
+  broker:
+    container_name: l03-ys-redpanda-edge-broker
+    image: docker.redpanda.com/redpandadata/redpanda:v26.1.7@sha256:70e28c21d23e222efbe45eb862b65792507c1928675d52ed1aa72ac642ef12da
+    entrypoint:
+      - bash
+      - -c
+      - rpk redpanda config set redpanda.developer_mode false && exec /entrypoint.sh "$$@"
+      - rp
+    command:
+      - redpanda
+      - start
+      - --smp
+      - '1'
+      - --memory
+      - 1G
+      - --reserve-memory
+      - 0M
+      - --overprovisioned
+      - --unsafe-bypass-fsync=false
+      - --node-id
+      - '0'
+      - --kafka-addr
+      - PLAINTEXT://0.0.0.0:39092
+      - --advertise-kafka-addr
+      - PLAINTEXT://127.0.0.1:39092
+      - --set
+      - redpanda.auto_create_topics_enabled=false
+    cpus: "1"
+    cpuset: "${BROKER_CPUSET:-0,6,7,19}"
+    mem_limit: ${MEM_LIMIT:-8g}
+    memswap_limit: ${MEM_LIMIT:-8g}
+    # The images start with a soft open-file limit of 1024. Redpanda budgets
+    # topic_fds_per_partition (default 5) descriptors per partition replica, so
+    # 1024 allows about 200 in all and scenario 2 failed going to 400. Production
+    # nodes run with a high limit; every broker gets the same one here.
+    ulimits:
+      nofile: { soft: 65536, hard: 65536 }
+    ports:
+      - "127.0.0.1:39092:39092"
+      - "127.0.0.1:39644:9644"
+    volumes:
+      - data:/var/lib/redpanda/data
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/39092"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+volumes:
+  data:

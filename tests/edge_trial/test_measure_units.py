@@ -188,7 +188,7 @@ def test_writer_keys_match_schema():
     assert set(doc) <= set(measure.SCHEMA_FIELDS) | set(measure.OPTIONAL_FIELDS)
     assert set(measure.SCHEMA_FIELDS) <= set(doc)
     assert "measured_on" not in doc
-    assert len(measure.SCHEMA_FIELDS) == 12 and len(measure.OPTIONAL_FIELDS) == 8
+    assert len(measure.SCHEMA_FIELDS) == 12 and len(measure.OPTIONAL_FIELDS) == 11
     req, opt = schema_fields()
     if req:  # lane 02's file, when present on this machine
         assert set(req) == set(measure.SCHEMA_FIELDS)
@@ -198,7 +198,7 @@ def test_writer_keys_match_schema():
 
 # Lane 02's names, written out here so the check does not depend on a copy of SCHEMA.md being on the
 # machine (in CI it is not). Values are what full_m() gives.
-LANE02_OPTIONAL = {
+SCHEMA_OPTIONAL = {
     "cpu_cores_per_mb_s_write": 0.15,
     "cpu_cores_per_mb_s_read": 0.05,
     "restart_seconds_clean_base": 5.0,
@@ -211,8 +211,10 @@ LANE02_OPTIONAL = {
 
 def test_writer_writes_lane02_optional_names():
     doc = measure.build_candidate(full_m(), CAND, "full", "/run", "2026-12-19", "abc1234")
-    assert set(measure.OPTIONAL_FIELDS) == set(LANE02_OPTIONAL) | {"reference"}
-    for name, want in LANE02_OPTIONAL.items():
+    assert set(measure.DERIVED_OPTIONAL) == set(SCHEMA_OPTIONAL)
+    assert set(measure.OPTIONAL_FIELDS) == set(SCHEMA_OPTIONAL) | {
+        "reference", "provisional", "provenance", "mem_floor_mib_per_core"}
+    for name, want in SCHEMA_OPTIONAL.items():
         assert name in doc, name
         assert doc[name] == pytest.approx(want), (name, doc[name])
     assert doc["reference"] is False
@@ -225,7 +227,7 @@ def test_lane02_optional_names_null_when_not_measured():
     m["fill"]["random"]["restarts"] = []
     m["fill"]["text"]["points"] = []
     doc = measure.build_candidate(m, CAND, "full", "/run", "2026-12-19", "abc1234")
-    for name in LANE02_OPTIONAL:
+    for name in SCHEMA_OPTIONAL:
         assert name in doc and doc[name] is None, (name, doc.get(name))
 
 
@@ -615,13 +617,42 @@ def test_s6_does_not_run_on_a_closed_random_state(fake_fill):
         measure.s6_restart(ctx, {})
 
 
-def test_redpanda_min_limit_covers_its_memory_flag():
+@pytest.mark.parametrize("row", ["redpanda", "redpanda-edge"])
+def test_redpanda_min_limit_covers_its_memory_flag(row):
     # Scenario 8 starts the broker under max(min_limit_mib, the computed RAM). Seastar needs the whole
     # --memory free at start, so a min_limit_mib below --memory plus headroom makes the broker exit.
     import yaml
-    compose = yaml.safe_load((HERE / "brokers" / measure.CANDIDATES["redpanda"]["compose"]).read_text())
+    compose = yaml.safe_load((HERE / "brokers" / measure.CANDIDATES[row]["compose"]).read_text())
     cmd = [str(a) for a in compose["services"]["broker"]["command"]]
     mem = cmd[cmd.index("--memory") + 1]
     assert mem[-1] in "GM"
     mib = int(mem[:-1]) * (1024 if mem[-1] == "G" else 1)
-    assert measure.CANDIDATES["redpanda"]["min_limit_mib"] >= mib + 512
+    assert measure.CANDIDATES[row]["min_limit_mib"] >= mib + 512
+
+
+def test_redpanda_edge_is_the_redpanda_row_at_edge_size():
+    full, edge = _compose("redpanda.yml")["services"]["broker"], _compose("redpanda-edge.yml")["services"]["broker"]
+    def arg(cmd, flag):
+        return str(cmd[cmd.index(flag) + 1])
+    assert (arg(edge["command"], "--smp"), arg(edge["command"], "--memory"), str(edge["cpus"])) == ("1", "1G", "1")
+    for k in ("image", "entrypoint", "ulimits", "ports", "healthcheck", "cpuset", "mem_limit"):
+        assert edge[k] == full[k], k
+    strip = {"--smp", "--memory"}
+    rest = lambda c: [str(a) for i, a in enumerate(c) if a not in strip and (i == 0 or c[i - 1] not in strip)]
+    assert rest(edge["command"]) == rest(full["command"])
+    assert "redpanda-edge" in measure.REDPANDA_ROWS
+
+
+def test_provisional_and_floor_written():
+    doc = measure.build_candidate(full_m(), CAND, "full", "/run", "2026-12-21", "abc1234")
+    assert doc["provisional"] is False and "provenance" not in doc
+    rp = measure.CANDIDATES["redpanda"]
+    doc = measure.build_candidate(full_m(), rp, "full", "/run", "2026-12-21", "abc1234",
+                                  provenance="run /run; suite e873499, not reviewed; harness 7ee778b and ef07d35")
+    assert doc["provisional"] is True and doc["provenance"].startswith("run /run")
+    assert doc["mem_floor_mib_per_core"] == 1024
+    assert set(doc) <= set(measure.SCHEMA_FIELDS) | set(measure.OPTIONAL_FIELDS)
+    for row in ("kafka", "kafka-native", "nisshi"):
+        assert "mem_floor_mib_per_core" not in measure.CANDIDATES[row]
+    edge = measure.build_candidate(full_m(), measure.CANDIDATES["redpanda-edge"], "full", "/run", "2026-12-21", "abc1234")
+    assert "box 1 core" in edge["source"] and edge["mem_floor_mib_per_core"] == 1024
