@@ -53,6 +53,10 @@ broker, not derived from a specification.** A broker change shows up as a diff a
 the profile, not as proof of correctness. Apache Kafka rejects null-key records on a
 compacted topic; a producer must not rely on acceptance.
 
+`apache-kafka-4.4.0.json` was recorded from Kafka 4.4.0 (the yardstick's image): it rejects the
+null-key record with INVALID_RECORD and fails a produce to a missing topic as Redpanda does.
+Run with `BROKER_CONFORMANCE_PROFILE=apache-kafka-4.4.0`.
+
 ## Housekeeping settings
 
 `compose.yml` passes `redpanda start --set redpanda.log_compaction_interval_ms=2000

@@ -1,0 +1,6 @@
+{
+  "broker": "apache kafka 4.4.0",
+  "observed_not_specified": true,
+  "keyless_compacted": {"produce_error": "INVALID_RECORD"},
+  "missing_topic_produce": {"error": "_MSG_TIMED_OUT", "metadata_error": "UNKNOWN_TOPIC_OR_PART"}
+}
