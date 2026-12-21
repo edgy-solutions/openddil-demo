@@ -77,3 +77,16 @@ unit tests; `test_round2_units.py` covers the decisions and arithmetic without o
   acks=1, no idempotence, compression and linger unset, 16 MiB request size (publisher.py:190-201); 30 s tick
   (values.yaml:1155); 23,712 elements per asset (element_gen.py:369-384, 676); mean record 3,086,218 bytes. The
   topic is as charted in openddil-helm openddil-demo/templates/_helpers.tpl:2462.
+
+## Yardstick corrections (draft)
+
+- Scenario 5's write rate (`Gen.rate`) is the total across the generator's workers. Before this fix it
+  divided by every worker's reports as if they were one, so with W workers it read 1/W of the true rate.
+  Scenario 5 runs 1 worker up to x4, 2 up to x16 and 3 at x40, so rows measured before the fix under-read
+  `ingest_mb_s_max` and the write-side cores-per-MB/s fits at x16 and x40. Cores and read rates were right.
+- Scenario 2 stops scaling when the broker's partition admission refuses a create (Redpanda at 1 GiB:
+  `INVALID_PARTITIONS`, "Can not increase partition count due to memory limit"). It records
+  `partition_limit` (`held`, `refused_at`, `error`), fits on the steps it held, and says so in the source.
+  Any other create error still fails the scenario.
+- `brokers/kafka-native.yml` runs a one-shot `data-init` before the broker: the native image runs as uid
+  1000 and has no data volume of its own, so a fresh volume is root's and the broker cannot write to it.

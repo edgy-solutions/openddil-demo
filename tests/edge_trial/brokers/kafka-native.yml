@@ -2,8 +2,22 @@
 # Kafka listener on 127.0.0.1:39092 only. BROKER_CPUSET is set by the harness.
 name: l03-ys-kafka-native
 services:
+  # The native image runs as appuser (uid 1000) and, unlike the JVM image, declares no
+  # /var/lib/kafka/data volume, so a fresh named volume is owned by root and the broker
+  # exits with AccessDeniedException on __cluster_metadata-0. This one-shot hands the
+  # volume to uid 1000 before the broker starts. Same pinned image, nothing pulled.
+  data-init:
+    container_name: l03-ys-kafka-native-data-init
+    image: apache/kafka-native:4.4.0@sha256:11fde816adf384402de9f3e57aeaf2c3722ba0671610247817688d07441714b4
+    user: "0"
+    entrypoint: ["sh", "-c", "chown -R 1000:1000 /var/lib/kafka/data"]
+    volumes:
+      - data:/var/lib/kafka/data
   broker:
     container_name: l03-ys-kafka-native-broker
+    depends_on:
+      data-init:
+        condition: service_completed_successfully
     image: apache/kafka-native:4.4.0@sha256:11fde816adf384402de9f3e57aeaf2c3722ba0671610247817688d07441714b4
     environment:
       KAFKA_NODE_ID: "1"

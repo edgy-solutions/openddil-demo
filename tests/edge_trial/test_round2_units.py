@@ -239,3 +239,92 @@ def test_scenario_9_adds_no_candidate_field():
 
 def test_scenarios_registered():
     assert measure.SCENARIOS[9] is measure.s9_large_records and measure.SCENARIOS[10] is measure.s10_saturation
+
+
+# ---- Gen.rate across workers ----------------------------------------------------
+
+def bare_gen(workers, reports, interval=2.0):
+    import threading
+    g = measure.Gen.__new__(measure.Gen)
+    g._lock, g.workers, g.interval, g.reports = threading.Lock(), workers, interval, reports
+    return g
+
+
+def test_gen_rate_is_the_total_across_workers():
+    # Three workers each send 2 MB per 2 s interval over 10 s: 5 reports each, 15 in all.
+    reps = [(float(t), 2e6, 2e6) for t in range(2, 12, 2) for _ in range(3)]
+    ok, tg = bare_gen(3, reps).rate(0, 10)
+    assert ok == pytest.approx(3e6) and tg == pytest.approx(3e6)  # 3 x 1 MB/s, not 1 MB/s
+    assert bare_gen(1, reps[::3]).rate(0, 10)[0] == pytest.approx(1e6)
+    assert bare_gen(2, []).rate(0, 10) == (0.0, 0.0)
+
+
+# ---- scenario 2: the broker's partition admission limit ----------------------
+
+class PartCtx:
+    def __init__(self):
+        self.prof = {"partitions": [0, 100, 400, 1200], "part_hold_s": 20}
+        self.guard = type("G", (), {"check": lambda self: None})()
+        self.created = []
+
+    def fresh(self):
+        pass
+
+
+REFUSAL = ('KafkaError{code=INVALID_PARTITIONS,val=37,str="Can not increase partition count '
+           'due to memory limit"}')
+
+
+@pytest.fixture
+def fake_s2(monkeypatch):
+    import confluent_kafka
+
+    class P:
+        def __init__(self, conf):
+            pass
+
+        def produce(self, *a, **k):
+            pass
+
+        def flush(self, t):
+            return 0
+
+    monkeypatch.setattr(confluent_kafka, "Producer", P)
+    monkeypatch.setattr(measure, "hold", lambda ctx, s: ([], {"cg": {"b": {"anon": 1}}}))
+    monkeypatch.setattr(measure, "window_mem", lambda ctx, samples, w: 3.5e8)
+    monkeypatch.setattr(measure, "mem_value", lambda last: (3.5e8, "redpanda_memory_allocated_memory"))
+
+
+def test_s2_records_the_partition_limit_and_fits_what_held(fake_s2, monkeypatch):
+    ctx = PartCtx()
+
+    def make(ctx_, topics):
+        total = sum(t[1] for t in ctx.created) + sum(t[1] for t in topics)
+        if total > 800:
+            raise RuntimeError(f"create ys-p-x failed: {REFUSAL}")
+        ctx.created.extend(topics)
+    monkeypatch.setattr(measure, "make_topics", make)
+    res = {}
+    measure.s2_partitions(ctx, res)
+    assert [q["partitions"] for q in res["points"]] == [0, 100, 400]
+    lim = res["partition_limit"]
+    assert lim["held"] == 800 and lim["refused_at"] == 1200 and "memory limit" in lim["error"]
+    assert res["fit"] is not None
+
+
+def test_s2_other_create_errors_still_raise(fake_s2, monkeypatch):
+    def make(ctx_, topics):
+        raise RuntimeError("create failed: TOPIC_ALREADY_EXISTS")
+    monkeypatch.setattr(measure, "make_topics", make)
+    ctx = PartCtx()
+    ctx.prof["partitions"] = [100]
+    with pytest.raises(RuntimeError, match="TOPIC_ALREADY_EXISTS"):
+        measure.s2_partitions(ctx, {})
+
+
+def test_source_names_the_partition_limit():
+    m = full_m()
+    m["scenarios"]["2"]["partition_limit"] = {"held": 400, "refused_at": 1200, "error": REFUSAL}
+    doc = measure.build_candidate(m, CAND, "full", "/r", "d", "c")
+    assert "held 400 partitions and refused the step to 1200" in doc["source"]
+    assert "partition admission" not in measure.build_candidate(full_m(), CAND, "full", "/r", "d", "c")["source"]

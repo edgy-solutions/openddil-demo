@@ -592,7 +592,8 @@ class Gen:
             rs = [(ok, tg) for t, ok, tg in self.reports if t_from < t <= t_to]
         if not rs:
             return 0.0, 0.0
-        span = len(rs) * self.interval
+        # Every worker sends one report per interval, so the window spans len(rs) / workers intervals.
+        span = len(rs) / self.workers * self.interval
         return sum(o for o, _ in rs) / span, sum(t for _, t in rs) / span
 
     def window(self, t_from, t_to):
@@ -997,6 +998,13 @@ def s1_idle(ctx, res):
                last_snapshot=last)
 
 
+def is_partition_limit(e):
+    """True when a topic create was refused by the broker's partition admission
+    (Redpanda: INVALID_PARTITIONS, "Can not increase partition count due to memory limit")."""
+    t = str(e)
+    return "INVALID_PARTITIONS" in t and "limit" in t
+
+
 def s2_partitions(ctx, res):
     p = ctx.prof
     ctx.fresh()
@@ -1005,15 +1013,26 @@ def s2_partitions(ctx, res):
     res["points"] = pts
     for n in p["partitions"]:
         ctx.guard.check()
+        refused = None
         while have < n:
             take = min(400, n - have)
-            make_topics(ctx, [(f"ys-p-{k}", take, {})])
+            try:
+                make_topics(ctx, [(f"ys-p-{k}", take, {})])
+            except Exception as e:
+                if not is_partition_limit(e):
+                    raise
+                refused = str(e)
+                break
             pr = Producer({"bootstrap.servers": BOOTSTRAP, "acks": "all"})
             for i in range(take):
                 pr.produce(f"ys-p-{k}", value=b"x", partition=i)
             pr.flush(60)
             have += take
             k += 1
+        if refused is not None:
+            # The broker's own partition admission refused this step: a limit of the broker at its size.
+            res["partition_limit"] = {"held": have, "refused_at": n, "error": refused}
+            break
         samples, last = hold(ctx, p["part_hold_s"])
         v = window_mem(ctx, samples, max(10, p["part_hold_s"] // 2))
         pts.append({"partitions": n, "mem_bytes": v, "mem_source": mem_value(last)[1],
@@ -1455,6 +1474,10 @@ def build_candidate(m, cand, profile, run_folder, date, commit, provenance=None)
     src.append("CPU and ingest_mb_s_max carried over from H1 for region and HQ.")
     if "10" not in m.get("scenarios", {}) and p["ingest_mb_s_max"] is not None:
         src.append("ingest_mb_s_max is a floor (scenario 5's top step held).")
+    lim = m.get("scenarios", {}).get("2", {}).get("partition_limit")
+    if lim:
+        src.append(f"Scenario 2: the broker held {lim['held']} partitions and refused the step to {lim['refused_at']} "
+                   f"(its partition admission limit); the partition fit uses the steps it held.")
     mems = {v.get("mem_source") for k, v in m.get("scenarios", {}).items() if k in ("1", "2", "3") and v.get("mem_source")}
     if mems:
         src.append("Memory figure: " + "; ".join(sorted(mems)) + ".")
