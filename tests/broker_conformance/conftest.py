@@ -9,7 +9,7 @@ import pytest
 
 BOOTSTRAP = os.environ.get("BROKER_CONFORMANCE_BOOTSTRAP")
 PROFILE_NAME = os.environ.get("BROKER_CONFORMANCE_PROFILE", "redpanda-v26.1.7")
-WAIT_S = float(os.environ.get("BROKER_CONFORMANCE_WAIT_S", "120"))
+WAIT_S = float(os.environ.get("BROKER_CONFORMANCE_WAIT_S", "900"))
 PROFILE_DIR = pathlib.Path(__file__).parent / "profiles"
 
 

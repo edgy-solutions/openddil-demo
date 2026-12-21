@@ -6,8 +6,8 @@ from confluent_kafka import Consumer, TopicPartition
 
 from conftest import read_all
 
-SEGMENT = 65536
-RETENTION = 131072
+SEGMENT = 1048576  # Kafka's public minimum for segment.bytes; every candidate accepts it
+RETENTION = 2 * SEGMENT
 
 
 @pytest.mark.slow
@@ -19,7 +19,7 @@ def test_size_retention_advances_low_watermark(bootstrap, make_topic, make_produ
     })
     p = make_producer(**{"batch.num.messages": 10})
     value = b"r" * 1000
-    total = 1000  # ~1 MB, well past the limit
+    total = 5000  # ~5 MB: several segments roll, well past the limit
     for i in range(total):
         p.produce(t, key=b"k", value=value)
         if i % 100 == 0:

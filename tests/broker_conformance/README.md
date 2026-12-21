@@ -13,7 +13,8 @@ API (9644), no HTTP, no Schema Registry. CI does not collect this directory.
 
 Without `BROKER_CONFORMANCE_BOOTSTRAP` the whole directory is skipped. Other variables:
 `BROKER_CONFORMANCE_PROFILE` (default `redpanda-v26.1.7`) and
-`BROKER_CONFORMANCE_WAIT_S` (default 120, the bound on each housekeeping wait).
+`BROKER_CONFORMANCE_WAIT_S` (default 900, the bound on each housekeeping wait: long enough for
+Kafka's 5-minute retention check and a 10-minute compaction pass on the broker's own defaults).
 The script does not take the shared test lock; wrap it in the lock yourself.
 Test topics are named `conf-<test>-<uuid8>` and deleted at teardown.
 
@@ -32,7 +33,8 @@ Test topics are named `conf-<test>-<uuid8>` and deleted at teardown.
    (`cleanup.policy`, `retention.bytes`, `segment.bytes`); `validate_only` creates
    nothing; a duplicate fails with TOPIC_ALREADY_EXISTS; CreatePartitions raises the
    count; a produce to a missing topic fails as the profile says and creates nothing.
-4. `test_retention_size.py` (`slow`): with `retention.bytes` and `segment.bytes` small,
+4. `test_retention_size.py` (`slow`): with `retention.bytes` at two segments and `segment.bytes`
+   at 1 MiB,
    the low watermark rises, the high watermark does not move, nothing below the low
    watermark is readable. Bytes, segment size and time are printed (run with `-s`).
 5. `test_keyless_compacted.py`: the exact delivery result of a null-key record on a
@@ -54,12 +56,15 @@ compacted topic; a producer must not rely on acceptance.
 ## Housekeeping settings
 
 `compose.yml` passes `redpanda start --set redpanda.log_compaction_interval_ms=2000
---set redpanda.log_segment_size_min=65536 --set redpanda.auto_create_topics_enabled=false`.
+--set redpanda.auto_create_topics_enabled=false`.
 v26.1.7 accepts `--set` there (its log warns "Unknown property ... for node config store",
 but the values still seed the cluster config; checked in the container's
 `config_cache.yaml`), so no `.bootstrap.yaml` is used. The container's default dev mode
-would otherwise turn auto-create on. Segments only roll between record batches, so tests
-that need many small segments produce small batches (`batch.num.messages`).
+would otherwise turn auto-create on. Every `segment.bytes` the suite sets is 1 MiB (1048576), Apache Kafka's public minimum,
+which every candidate accepts; the tests write enough data to roll several segments.
+The suite never uses a broker's test-only setting (such as Kafka's `internal.segment.bytes`).
+Segments only roll between record batches, so those tests produce small batches
+(`batch.num.messages`).
 Auto-create stays off, as in the labs. The broker publishes only the
 Kafka listener, on 127.0.0.1:29092 only, advertised as `127.0.0.1:29092` (not `localhost`,
 which may resolve to ::1 first, where nothing listens). The health check is a

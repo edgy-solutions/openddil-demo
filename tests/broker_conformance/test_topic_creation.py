@@ -7,7 +7,7 @@ import pytest
 
 from conftest import poll_until, topic_config
 
-CFG = {"cleanup.policy": "compact,delete", "retention.bytes": "1048576", "segment.bytes": "131072"}
+CFG = {"cleanup.policy": "compact,delete", "retention.bytes": "1048576", "segment.bytes": "1048576"}
 
 
 def _name():

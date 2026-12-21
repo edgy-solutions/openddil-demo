@@ -50,13 +50,13 @@ def test_tombstone_readable(bootstrap, make_topic, make_producer):
 def test_compaction_actually_runs(bootstrap, make_topic, make_producer, wait_s):
     t = make_topic(partitions=1, config={
         "cleanup.policy": "compact",
-        "segment.bytes": "65536",
+        "segment.bytes": "1048576",  # Kafka's public minimum; every candidate accepts it
         "min.cleanable.dirty.ratio": "0.01",
     })
     p = make_producer(**{"batch.num.messages": 10})
     value = b"x" * 1000
     writes = 0
-    for r in range(300):
+    for r in range(1500):  # ~3 MB in 1 MiB segments: at least two roll and become cleanable
         p.produce(t, key=b"hot", value=value)
         p.produce(t, key=b"pad%d" % r, value=value)  # fill segments so they roll
         writes += 1

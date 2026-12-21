@@ -20,8 +20,6 @@ services:
       # Shorter housekeeping, so compaction and retention show within minutes.
       - --set
       - redpanda.log_compaction_interval_ms=2000
-      - --set
-      - redpanda.log_segment_size_min=65536
       # As in the labs: a produce to a missing topic must fail.
       - --set
       - redpanda.auto_create_topics_enabled=false
