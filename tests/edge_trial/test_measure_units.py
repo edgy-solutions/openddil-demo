@@ -680,3 +680,59 @@ def test_edge_sized_row_writes_broker_cores_and_tiers():
     assert set(doc) <= set(measure.SCHEMA_FIELDS) | set(measure.OPTIONAL_FIELDS)
     other = measure.build_candidate(full_m(), CAND, "full", "/run", "2026-12-22", "abc1234")
     assert "broker_cores" not in other and "tiers" not in other
+
+
+# ---- end offsets wait out a partition with no leader yet -----------------------------------------------
+class _FakeConsumer:
+    """Stands in for confluent_kafka.Consumer: one topic, one partition; the first `fail` watermark reads raise."""
+
+    def __init__(self, err_code, fail):
+        from confluent_kafka import KafkaError
+        self.err, self.fail, self.calls = KafkaError(err_code), fail, 0
+
+    def list_topics(self, timeout):
+        from types import SimpleNamespace as NS
+        return NS(topics={"t": NS(error=None, partitions={0: None})})
+
+    def get_watermark_offsets(self, tp, timeout, cached):
+        from confluent_kafka import KafkaException
+        self.calls += 1
+        if self.calls <= self.fail:
+            raise KafkaException(self.err)
+        return 0, 42
+
+    def close(self):
+        pass
+
+
+def _patch_consumer(monkeypatch, fake):
+    import confluent_kafka
+    monkeypatch.setattr(confluent_kafka, "Consumer", lambda conf: fake)
+
+
+def test_end_offsets_waits_for_a_leader(monkeypatch):
+    from confluent_kafka import KafkaError
+    fake = _FakeConsumer(KafkaError.NOT_LEADER_FOR_PARTITION, fail=2)
+    _patch_consumer(monkeypatch, fake)
+    got = measure.end_offsets(["t"], timeout_s=5, retry_every_s=0.01)
+    assert got["parts"] == {("t", 0): 42} and fake.calls == 3
+
+
+def test_end_offsets_raises_any_other_error(monkeypatch):
+    import pytest
+    from confluent_kafka import KafkaError, KafkaException
+    fake = _FakeConsumer(KafkaError.TOPIC_AUTHORIZATION_FAILED, fail=1)
+    _patch_consumer(monkeypatch, fake)
+    with pytest.raises(KafkaException):
+        measure.end_offsets(["t"], timeout_s=5, retry_every_s=0.01)
+    assert fake.calls == 1
+
+
+def test_end_offsets_gives_up_at_the_deadline(monkeypatch):
+    import pytest
+    from confluent_kafka import KafkaError, KafkaException
+    fake = _FakeConsumer(KafkaError.LEADER_NOT_AVAILABLE, fail=10**6)
+    _patch_consumer(monkeypatch, fake)
+    with pytest.raises(KafkaException):
+        measure.end_offsets(["t"], timeout_s=0.2, retry_every_s=0.05)
+    assert 1 < fake.calls < 10

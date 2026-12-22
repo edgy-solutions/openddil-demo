@@ -411,21 +411,47 @@ def mapping_topics(mapping, mode="refined"):
     return tuple(sorted({t[mode] for t in mapping["topics"].values()}))
 
 
-def end_offsets(topics, timeout_s=30):
-    """High watermark of every partition of the named topics, read from the broker. Any failure raises."""
-    from confluent_kafka import Consumer, TopicPartition
+# Errors a broker gives while a partition's leader is not yet known, as just after a topic is created or a
+# broker starts. end_offsets waits these out; every other error still raises.
+LEADER_PENDING = ("NOT_LEADER_FOR_PARTITION", "LEADER_NOT_AVAILABLE", "UNKNOWN_TOPIC_OR_PART")
+
+
+def leader_pending(err):
+    """True when a KafkaError, or a KafkaException carrying one, says only that a leader is not yet known."""
+    if isinstance(err, Exception) and err.args:
+        err = err.args[0]
+    name = getattr(err, "name", None)
+    return callable(name) and name() in LEADER_PENDING
+
+
+def end_offsets(topics, timeout_s=30, retry_every_s=1.0):
+    """High watermark of every partition of the named topics, read from the broker.
+
+    A partition whose leader is not yet known is asked again until timeout_s has passed. Any other failure raises.
+    """
+    from confluent_kafka import Consumer, KafkaException, TopicPartition
     t0 = time.time()
+    deadline = t0 + timeout_s
     c = Consumer({"bootstrap.servers": BOOTSTRAP, "group.id": "ys-count", "enable.auto.commit": False})
     try:
-        md = c.list_topics(timeout=timeout_s)
-        parts = {}
-        for t in topics:
-            tm = md.topics.get(t)
-            if tm is None or tm.error is not None or not tm.partitions:
-                raise RuntimeError(f"no metadata for topic {t}: {tm.error if tm is not None else 'unknown topic'}")
-            for p in tm.partitions:
-                _, hi = c.get_watermark_offsets(TopicPartition(t, p), timeout=timeout_s, cached=False)
-                parts[(t, p)] = hi
+        while True:
+            try:
+                md = c.list_topics(timeout=timeout_s)
+                parts = {}
+                for t in topics:
+                    tm = md.topics.get(t)
+                    if tm is not None and tm.error is not None and leader_pending(tm.error):
+                        raise KafkaException(tm.error)
+                    if tm is None or tm.error is not None or not tm.partitions:
+                        raise RuntimeError(f"no metadata for topic {t}: {tm.error if tm is not None else 'unknown topic'}")
+                    for p in tm.partitions:
+                        _, hi = c.get_watermark_offsets(TopicPartition(t, p), timeout=timeout_s, cached=False)
+                        parts[(t, p)] = hi
+                break
+            except KafkaException as e:
+                if not leader_pending(e) or time.time() + retry_every_s > deadline:
+                    raise
+                time.sleep(retry_every_s)
     finally:
         c.close()
     now = time.time()
