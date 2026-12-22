@@ -8,6 +8,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   powerPill, modePill, healthPill,
+  NOT_REPORTED,
   PILL_OK, PILL_AMBER, PILL_RED, PILL_CYAN, PILL_SLATE,
 } from '../operationalStatePills';
 
@@ -30,17 +31,17 @@ describe('powerPill — POWER_STATE_* enum mapping', () => {
   it('POWER_STATE_ON -> green ON (NOT POWER_STATE_OPERATE — that proto name does not exist)', () => {
     expect(powerPill('POWER_STATE_ON')).toEqual({ label: 'ON', cls: PILL_OK });
   });
-  it('the wrong enum name POWER_STATE_OPERATE falls through to slate em-dash', () => {
+  it('the wrong enum name POWER_STATE_OPERATE falls through to an amber pill with its short form', () => {
     // This is the regression test for the actual bug from commit 83d72c1.
     // If the case is reintroduced under POWER_STATE_OPERATE, this assertion
     // fails: it expects the wrong name to NOT match.
-    expect(powerPill('POWER_STATE_OPERATE')).toEqual({ label: '—', cls: PILL_SLATE });
+    expect(powerPill('POWER_STATE_OPERATE')).toEqual({ label: 'OPERATE', cls: PILL_AMBER });
   });
-  it('null -> slate em-dash', () => {
-    expect(powerPill(null)).toEqual({ label: '—', cls: PILL_SLATE });
+  it('null -> NOT REPORTED', () => {
+    expect(powerPill(null)).toEqual(NOT_REPORTED);
   });
-  it('UNSPECIFIED -> slate em-dash (proto-default)', () => {
-    expect(powerPill('POWER_STATE_UNSPECIFIED')).toEqual({ label: '—', cls: PILL_SLATE });
+  it('UNSPECIFIED -> NOT REPORTED (proto-default)', () => {
+    expect(powerPill('POWER_STATE_UNSPECIFIED')).toEqual(NOT_REPORTED);
   });
 });
 
@@ -63,8 +64,8 @@ describe('modePill — FUNCTIONAL_MODE_* enum mapping', () => {
   it('FUNCTIONAL_MODE_TRACK -> green', () => {
     expect(modePill('FUNCTIONAL_MODE_TRACK')).toEqual({ label: 'TRACK', cls: PILL_OK });
   });
-  it('null -> slate em-dash', () => {
-    expect(modePill(null)).toEqual({ label: '—', cls: PILL_SLATE });
+  it('null -> NOT REPORTED', () => {
+    expect(modePill(null)).toEqual(NOT_REPORTED);
   });
 });
 
@@ -81,12 +82,12 @@ describe('healthPill — HEALTH_STATE_* enum mapping', () => {
   it('HEALTH_STATE_FAILED -> red', () => {
     expect(healthPill('HEALTH_STATE_FAILED')).toEqual({ label: 'FAILED', cls: PILL_RED });
   });
-  it('the wrong enum name HEALTH_STATE_OK falls through to slate em-dash', () => {
+  it('the wrong enum name HEALTH_STATE_OK falls through to an amber pill with its short form', () => {
     // Companion regression test to powerPill's POWER_STATE_OPERATE case.
-    expect(healthPill('HEALTH_STATE_OK')).toEqual({ label: '—', cls: PILL_SLATE });
+    expect(healthPill('HEALTH_STATE_OK')).toEqual({ label: 'OK', cls: PILL_AMBER });
   });
-  it('null -> slate em-dash', () => {
-    expect(healthPill(null)).toEqual({ label: '—', cls: PILL_SLATE });
+  it('null -> NOT REPORTED', () => {
+    expect(healthPill(null)).toEqual(NOT_REPORTED);
   });
 });
 
@@ -109,5 +110,31 @@ describe('PILL_* color constants are stable severity anchors', () => {
   });
   it('PILL_SLATE uses the slate palette', () => {
     expect(PILL_SLATE).toContain('slate');
+  });
+});
+
+describe('NOT REPORTED is distinct from nominal', () => {
+  it('every axis gives NOT REPORTED for null and for UNSPECIFIED', () => {
+    for (const pill of [
+      powerPill(null), modePill(null), healthPill(null),
+      powerPill('POWER_STATE_UNSPECIFIED'),
+      modePill('FUNCTIONAL_MODE_UNSPECIFIED'),
+      healthPill('HEALTH_STATE_UNSPECIFIED'),
+    ]) {
+      expect(pill).toEqual(NOT_REPORTED);
+    }
+    expect(NOT_REPORTED.label).toBe('NOT REPORTED');
+    expect(NOT_REPORTED.title).toBe('source made no claim');
+    expect(NOT_REPORTED.cls).toContain('border-dashed');
+    expect(NOT_REPORTED.cls).toContain('italic');
+  });
+  it('its label differs from the nominal pill and it is not green', () => {
+    expect(healthPill(null).label).not.toBe(healthPill('HEALTH_STATE_NOMINAL').label);
+    expect(NOT_REPORTED.cls).not.toContain('emerald');
+  });
+  it('an unknown token is amber with its short form, on each axis', () => {
+    expect(modePill('FUNCTIONAL_MODE_STANDOFF')).toEqual({ label: 'STANDOFF', cls: PILL_AMBER });
+    expect(healthPill('HEALTH_STATE_LIMPING')).toEqual({ label: 'LIMPING', cls: PILL_AMBER });
+    expect(powerPill('SOMETHING')).toEqual({ label: 'SOMETHING', cls: PILL_AMBER });
   });
 });
