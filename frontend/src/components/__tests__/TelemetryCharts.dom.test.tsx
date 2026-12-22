@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render, screen } from '@testing-library/react';
 import TelemetryCharts from '../TelemetryCharts';
 import type { TelemetryLatest } from '../../hooks';
+import { NOT_YET } from '../../lib/notYetKnown';
 
 // jsdom has no canvas; the rollup path mounts charts, so stub chart.js.
 vi.mock('chart.js', () => {
@@ -51,6 +52,23 @@ describe('TelemetryCharts empty state', () => {
     expect(note).toContain('edge-test');
     expect(note).toContain('10:20:30Z');
     expect(screen.queryByTestId('telemetry-empty')).toBeNull();
+  });
+});
+
+describe('TelemetryCharts missing rollup values', () => {
+  afterEach(cleanup);
+
+  it('shows the not-yet-known glyph, not 0, for absent rollup fields', () => {
+    const { container } = render(
+      <TelemetryCharts
+        telemetry={null}
+        platformVariant={null}
+        degraded={false}
+        elementRollup={{ element_count: 4, avg_load_pct: 0 }}
+      />,
+    );
+    const vals = Array.from(container.querySelectorAll('span.font-bold')).map((e) => e.textContent);
+    expect(vals).toEqual([NOT_YET, NOT_YET, NOT_YET, '0.0 %']);
   });
 });
 
