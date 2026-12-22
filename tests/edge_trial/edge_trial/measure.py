@@ -92,7 +92,9 @@ CANDIDATES = {
     "nisshi": {"name": "Nisshi", "version": "0.9.0", "compose": "nisshi.yml", "reference": False,
                "containers": {"db": "l03-ys-nisshi-pg", "broker": "l03-ys-nisshi-broker"},
                "start_order": ["db", "broker"], "data": ("db", "/var/lib/postgresql/data"), "mem": "cgroup",
-               "note": "Nisshi on Postgres 17 with fsync=on and synchronous_commit=on (Postgres defaults)."},
+               "note": "Nisshi on Postgres 17 with fsync=on and synchronous_commit=on (Postgres defaults). "
+                       "CreatePartitions (KIP-195) is not supported; this was accepted for measurement on 22 December. "
+                       "Nothing in the OpenDDIL code adds partitions to an existing topic."},
 }
 REDPANDA_ROWS = ("redpanda", "redpanda-edge")
 FILL_TOPICS = ("trial-a", "trial-b", "trial-c", "tactical-events", "link-heartbeat")
@@ -385,6 +387,152 @@ def make_admin():
     return AdminClient({"bootstrap.servers": BOOTSTRAP})
 
 
+# A write step's own count is checked against what the broker stored. The generator's report intervals do not line
+# up with the offset snapshots, so a window can be off by up to one interval at each end.
+COUNT_TOLERANCE = 0.03
+
+
+class CountMismatch(Exception):
+    """A write step whose generator count and broker count differ by more than the tolerance; .check is the dict."""
+
+    def __init__(self, check):
+        self.check = check
+        sfx = " MB/s" if check["unit"].endswith("/s") else " MB"
+        d = check["diff_pct"]
+        diff = "no broker bytes" if d is None else f"{d:.1f} %"
+        super().__init__(f"{check['label']}: generator {check['generator'] / MB:.3f}{sfx} against broker "
+                         f"{check['broker'] / MB:.3f}{sfx}, difference {diff}, tolerance {check['tolerance_pct']:.1f} %")
+
+
+def mapping_topics(mapping, mode="refined"):
+    """The topics a mapping writes in the given mode, sorted and distinct."""
+    return tuple(sorted({t[mode] for t in mapping["topics"].values()}))
+
+
+def end_offsets(topics, timeout_s=30):
+    """High watermark of every partition of the named topics, read from the broker. Any failure raises."""
+    from confluent_kafka import Consumer, TopicPartition
+    t0 = time.time()
+    c = Consumer({"bootstrap.servers": BOOTSTRAP, "group.id": "ys-count", "enable.auto.commit": False})
+    try:
+        md = c.list_topics(timeout=timeout_s)
+        parts = {}
+        for t in topics:
+            tm = md.topics.get(t)
+            if tm is None or tm.error is not None or not tm.partitions:
+                raise RuntimeError(f"no metadata for topic {t}: {tm.error if tm is not None else 'unknown topic'}")
+            for p in tm.partitions:
+                _, hi = c.get_watermark_offsets(TopicPartition(t, p), timeout=timeout_s, cached=False)
+                parts[(t, p)] = hi
+    finally:
+        c.close()
+    now = time.time()
+    return {"t": now, "took_s": now - t0, "parts": parts}
+
+
+def value_sizes(before, after, max_records=200, max_bytes=32 * 1024 * 1024, timeout_s=60):
+    """Mean stored value length per topic, read from the last records each grown partition gained.
+
+    Returns {topic: {"mean_value_bytes", "sampled"}}. A topic that grew but yields no record raises.
+    """
+    from confluent_kafka import Consumer, TopicPartition
+    grown = {}
+    for (t, p), hi in after["parts"].items():
+        lo = before["parts"].get((t, p), 0)
+        if hi > lo:
+            grown.setdefault(t, []).append((p, lo, hi))
+    out = {}
+    c = Consumer({"bootstrap.servers": BOOTSTRAP, "group.id": "ys-count", "enable.auto.commit": False})
+    try:
+        for t, ps in grown.items():
+            k = max(1, max_records // len(ps))
+            start = {p: max(lo, hi - k) for p, lo, hi in ps}
+            last = {p: hi - 1 for p, lo, hi in ps}
+            c.assign([TopicPartition(t, p, start[p]) for p in start])
+            n = size = 0
+            end = time.time() + timeout_s
+            open_parts = set(start)
+            while open_parts and n < max_records and size < max_bytes and time.time() < end:
+                msg = c.poll(1.0)
+                if msg is None or msg.error():
+                    continue
+                p = msg.partition()
+                if p not in open_parts or msg.offset() > last[p]:
+                    continue
+                v = msg.value()
+                if v is not None:
+                    n += 1
+                    size += len(v)
+                if msg.offset() >= last[p]:
+                    open_parts.discard(p)
+            if n == 0:
+                raise RuntimeError(f"topic {t} grew but no record could be read back from it")
+            out[t] = {"mean_value_bytes": size / n, "sampled": n}
+            c.unassign()
+    finally:
+        c.close()
+    return out
+
+
+def broker_written(before, after, sizes):
+    """Records and bytes the broker stored between two end_offsets snapshots, at the mean value size per topic."""
+    per = {}
+    for (t, p), hi in after["parts"].items():
+        e = per.setdefault(t, {"records": 0, "bytes": 0.0})
+        e["records"] += max(0, hi - before["parts"].get((t, p), 0))
+    for t, e in per.items():
+        if e["records"]:
+            e["bytes"] = e["records"] * sizes[t]["mean_value_bytes"]
+    return {"records": sum(e["records"] for e in per.values()), "bytes": sum(e["bytes"] for e in per.values()),
+            "per_topic": per}
+
+
+def count_tolerance(window_s, interval_s):
+    """Share a windowed rate may differ: two report intervals over the window, never under COUNT_TOLERANCE."""
+    return max(COUNT_TOLERANCE, 2 * interval_s / window_s)
+
+
+def count_check(label, gen_value, broker_value, tolerance, gen_records=None, broker_records=None, unit="bytes"):
+    """The two counts side by side. Raises nothing; confirm raises."""
+    if broker_value == 0:
+        diff, ok = (0.0, True) if gen_value == 0 else (None, False)
+    else:
+        diff = abs(gen_value - broker_value) / broker_value
+        ok = diff <= tolerance
+    return {"label": label, "unit": unit, "generator": gen_value, "broker": broker_value,
+            "diff_pct": None if diff is None else diff * 100, "tolerance_pct": tolerance * 100,
+            "generator_records": gen_records, "broker_records": broker_records, "ok": ok}
+
+
+def confirm(label, gen_value, broker_value, tolerance, **kw):
+    """count_check, then CountMismatch when the counts differ by more than the tolerance."""
+    c = count_check(label, gen_value, broker_value, tolerance, **kw)
+    if not c["ok"]:
+        raise CountMismatch(c)
+    return c
+
+
+def rate_check(label, gen_rate, gen_n_rate, before, after, sizes, window_s, interval_s):
+    """count_check of a generator's byte rate against the broker's over the offset snapshots' own times."""
+    bw = broker_written(before, after, sizes)
+    dt = after["t"] - before["t"]
+    return count_check(label, gen_rate, bw["bytes"] / dt, count_tolerance(window_s, interval_s),
+                       gen_records=gen_n_rate, broker_records=bw["records"] / dt, unit="bytes/s")
+
+
+def total_check(label, gen, before, topics, clean):
+    """After gen.stop(): the generator's whole-life total against the broker's. When another exception is already
+    on its way (clean is False) a count that cannot be taken gives None, so that exception reaches the caller."""
+    try:
+        after = end_offsets(topics)
+        bw = broker_written(before, after, value_sizes(before, after))
+        return count_check(label, gen.total(), bw["bytes"], COUNT_TOLERANCE, broker_records=bw["records"])
+    except Exception:
+        if clean:
+            raise
+        return None
+
+
 def parse_running_line(log):
     """The command line rpk prints after 'Running:' in the container log (same line if text follows)."""
     lines = log.splitlines()
@@ -525,6 +673,7 @@ class Gen:
     def __init__(self, ctx, mult, filler="random", interval_s=2.0, workers=None):
         from .mix import load_scenario
         self.interval = interval_s
+        self.topics = mapping_topics(load_json("mappings", "measure"))
         if workers is None:
             workers = 1 if mult <= 4 else 2 if mult <= 16 else 3
         cfg = {"bootstrap": BOOTSTRAP, "scenario": load_scenario("medium"), "mapping": load_json("mappings", "measure"),
@@ -625,8 +774,10 @@ class LargeGen(Gen):
     """Scenario 9's producer (large.worker_main), one worker, collected the way Gen collects its reports."""
 
     def __init__(self, ctx, mult, sent_start=0, interval_s=2.0):
+        from .large import LARGE_TOPIC
         self._sent_start = sent_start
         super().__init__(ctx, mult, "text", interval_s=interval_s, workers=1)
+        self.topics = (LARGE_TOPIC,)
 
     def _spawn(self, cfg, workers):
         from .large import start_worker
@@ -823,13 +974,16 @@ def run_steps(ctx, mults, warm_s, hold_s, rate_bytes_s, make_gen, points, mem_pe
             try:
                 ctx.guard.sleep(warm_s)
                 a0, p0, t_a = snapshot_cpu(ctx), read_proc_cpu(gen.pids()), time.time()
+                o0 = end_offsets(gen.topics)
                 samples, a1 = hold(ctx, hold_s, every=10.0)
                 p1, t_b = read_proc_cpu(gen.pids()), time.time()
+                o1 = end_offsets(gen.topics)
                 w = gen.window(t_a, t_b)
             finally:
                 gen.stop()
                 if after_gen:
                     after_gen(gen)
+            sizes = value_sizes(o0, o1)  # outside the timed window
             mems = [v for _, v in samples]
             mem_peaks.append(max(mems))
             pt = {"mult": mult, "attempt": attempt, "window_s": t_b - t_a, "write_mb_s": w["ok_bytes_s"] / MB,
@@ -839,7 +993,11 @@ def run_steps(ctx, mults, warm_s, hold_s, rate_bytes_s, make_gen, points, mem_pe
                   "mem_mib_peak": _mib(max(mems)), "mem_source": mem_value(a1)[1],
                   "gen_busy": generator_busy(p0, p1, t_b - t_a, cores), "gen_workers": len(gen.procs)}
             pt["held"], pt["failed"] = step_held(pt)
+            pt["count_check"] = rate_check(f"write step x{mult} attempt {attempt}", w["ok_bytes_s"], w["ok_n_s"],
+                                           o0, o1, sizes, t_b - t_a, gen.interval)
             points.append(pt)
+            if not pt["count_check"]["ok"]:
+                raise CountMismatch(pt["count_check"])  # the point stays in points
             o = saturation_outcome(points, mults[-1])
             if o["action"] == "repeat":
                 attempt = 2
@@ -969,9 +1127,12 @@ def fill_state(ctx, filler, init=True):
 def write_payload(ctx, st, add_bytes, filler, mult):
     """Write add_bytes more of the medium mix at the multiplier; stop clean on the hold or disk guards."""
     check_disk(add_bytes)
+    topics = mapping_topics(load_json("mappings", "measure"))
+    before = end_offsets(topics)
     gen = Gen(ctx, mult, filler, interval_s=2.0)
     t_start = time.time()
     last_disk = time.time()
+    clean = False
     try:
         while gen.total() < add_bytes:
             ctx.guard.check()
@@ -979,11 +1140,18 @@ def write_payload(ctx, st, add_bytes, filler, mult):
                 last_disk = time.time()
                 check_disk(0)
             time.sleep(0.5)
+        clean = True
     finally:
         gen.stop()
         st["payload_bytes"] += gen.total()
-        st["writes"].append({"added_bytes": gen.total(), "mult": mult, "seconds": round(time.time() - t_start, 1),
-                             "errors": gen.errors, "stalls": gen.stalls})
+        rec = {"added_bytes": gen.total(), "mult": mult, "seconds": round(time.time() - t_start, 1),
+               "errors": gen.errors, "stalls": gen.stalls}
+        st["writes"].append(rec)
+        cc = total_check(f"fill write x{mult}", gen, before, topics, clean)
+        if cc:
+            rec["count_check"] = cc
+    if not cc["ok"]:  # reached only when the loop ended normally, so no other exception is replaced
+        raise CountMismatch(cc)
     return gen
 
 
@@ -1211,15 +1379,23 @@ def s5_cpu(ctx, res):
                 warm = min(30, p["cpu_hold_s"] / 4)
                 ctx.guard.sleep(warm)
                 a0, rb0 = snapshot_cpu(ctx), (rd.bytes if rd else 0)
+                o0 = end_offsets(gen.topics) if gen else None
                 ctx.guard.sleep(p["cpu_hold_s"] - warm)
                 a1, rb1 = snapshot_cpu(ctx), (rd.bytes if rd else 0)
+                o1 = end_offsets(gen.topics) if gen else None
                 dt = a1["t"] - a0["t"]
                 w_ok, w_tg = gen.rate(a0["t"], a1["t"]) if gen else (0.0, 0.0)
                 r_mb = (rb1 - rb0) / dt / MB
                 cores = cpu_cores(a0, a1)
-                pts.append({"mult": mult, "cores": cores, "write_mb_s": w_ok / MB, "write_target_mb_s": w_tg / MB,
-                            "read_mb_s": r_mb, "moved_mb_s": w_ok / MB + r_mb, "window_s": dt,
-                            "errors": gen.errors if gen else {}, "stalls": gen.stalls if gen else 0})
+                pt = {"mult": mult, "cores": cores, "write_mb_s": w_ok / MB, "write_target_mb_s": w_tg / MB,
+                      "read_mb_s": r_mb, "moved_mb_s": w_ok / MB + r_mb, "window_s": dt,
+                      "errors": gen.errors if gen else {}, "stalls": gen.stalls if gen else 0}
+                if gen:
+                    pt["count_check"] = rate_check(f"write {mode} x{mult}", w_ok, None, o0, o1,
+                                                   value_sizes(o0, o1), dt, gen.interval)
+                pts.append(pt)
+                if gen and not pt["count_check"]["ok"]:
+                    raise CountMismatch(pt["count_check"])
             finally:
                 if gen:
                     gen.stop()
@@ -1325,7 +1501,10 @@ def s7_drain(ctx, res):
     res["raw_disk_mb_s"] = raw_disk_rate(ctx)
     out = {}
     for label, with_writes in (("alone", False), ("with_writes", True)):
+        topics = mapping_topics(load_json("mappings", "measure"))
+        before = end_offsets(topics) if with_writes else None
         gen = Gen(ctx, 1.0, "random", interval_s=2.0) if with_writes else None
+        cc, clean = None, False
         rd = Reader(READ_TOPICS + ("tactical-events", "link-heartbeat"), f"ys-drain-{label}-{int(time.time())}",
                     earliest=True, until_end=True)
         t0 = time.time()
@@ -1334,16 +1513,22 @@ def s7_drain(ctx, res):
             while rd.is_alive():
                 ctx.guard.check()
                 time.sleep(1)
+            clean = True
         finally:
             rd.stop()
             if gen:
                 gen.stop()
                 st["payload_bytes"] += gen.total()
+                cc = total_check("drain with writes", gen, before, topics, clean)
         dur = (rd.t_last or time.time()) - t0
         out[label] = {"bytes": rd.bytes, "seconds": dur, "mb_s": rd.bytes / dur / MB if dur > 0 else None,
                       "error": rd.error, "reader_note": "one python consumer; may be client-bound"}
+        if cc:
+            out[label]["count_check"] = cc
     res.update(out)
     res["drain_mb_s"] = out["with_writes"]["mb_s"]
+    if not out["with_writes"]["count_check"]["ok"]:
+        raise CountMismatch(out["with_writes"]["count_check"])
 
 
 def fit_ram_mib(m):
@@ -1449,6 +1634,21 @@ def all_fits(m):
     return fits
 
 
+def write_items(m):
+    """Every write point and write record in the measurement: s5 combined and write, s9, s10, fill writes, s7."""
+    sc = m.get("scenarios", {})
+    items = []
+    for mode in ("combined", "write"):
+        items += sc.get("5", {}).get("modes", {}).get(mode, {}).get("points", [])
+    for k in ("9", "10"):
+        items += sc.get(k, {}).get("points", [])
+    for st in list(m.get("fill", {}).values()) + list(m.get("fill_history", [])):
+        items += st.get("writes", [])
+    if sc.get("7", {}).get("with_writes"):
+        items.append(sc["7"]["with_writes"])
+    return items
+
+
 def build_candidate(m, cand, profile, run_folder, date, commit, provenance=None):
     p = derive(m, cand)
     reference = bool(cand["reference"])
@@ -1478,6 +1678,13 @@ def build_candidate(m, cand, profile, run_folder, date, commit, provenance=None)
     if lim:
         src.append(f"Scenario 2: the broker held {lim['held']} partitions and refused the step to {lim['refused_at']} "
                    f"(its partition admission limit); the partition fit uses the steps it held.")
+    items = write_items(m)
+    if items:
+        if all(q.get("count_check", {}).get("ok") is True for q in items):
+            src.append("Every write step's bytes were confirmed against the broker's end offsets (within 3 %, or two "
+                       "generator report intervals for short windows).")
+        else:
+            src.append("Some write steps carry no broker count; they were measured before the count was added.")
     mems = {v.get("mem_source") for k, v in m.get("scenarios", {}).items() if k in ("1", "2", "3") and v.get("mem_source")}
     if mems:
         src.append("Memory figure: " + "; ".join(sorted(mems)) + ".")

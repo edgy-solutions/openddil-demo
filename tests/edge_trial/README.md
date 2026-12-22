@@ -90,3 +90,19 @@ unit tests; `test_round2_units.py` covers the decisions and arithmetic without o
   Any other create error still fails the scenario.
 - `brokers/kafka-native.yml` runs a one-shot `data-init` before the broker: the native image runs as uid
   1000 and has no data volume of its own, so a fresh volume is root's and the broker cannot write to it.
+
+## Write counts
+
+Every yardstick write step also counts what the broker stored, so a wrong rate cannot reach a result row unnoticed.
+
+- Generator side: the bytes of the values its delivery callbacks acknowledged (keys are not counted).
+- Broker side: the growth of each partition's end offset over the step, times the mean stored value length read back
+  from the last records written (`end_offsets`, `value_sizes`, `broker_written` in `measure.py`).
+- Windowed steps (scenario 5 combined and write, scenarios 9 and 10) compare rates over the offset snapshots' own
+  times. Whole-life totals (fill writes, scenario 7's drain with writes) compare totals.
+- Tolerance: 3 %, or for a short window two generator report intervals divided by the window, whichever is larger.
+  The generator's reports do not line up with the offset snapshots, so a window can be off by up to one interval at
+  each end.
+- A mismatch, or a count that cannot be taken, makes the scenario status `error` and the exit code 2. The mismatching
+  point stays in the results with `count_check.ok` false.
+- A row measured before the count was added says so in its source: "Some write steps carry no broker count".
