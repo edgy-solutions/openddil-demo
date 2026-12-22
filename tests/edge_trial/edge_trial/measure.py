@@ -1565,28 +1565,33 @@ def fit_ram_mib(m):
     return p["mem_baseline_mib"] + p["mem_per_partition_mib"] * EDGE_PARTITIONS + p["mem_per_connection_mib"] * EDGE_CONNECTIONS
 
 
+def _isolated_child(fn, arg, writer):
+    import faulthandler
+    os.setsid()
+    faulthandler.enable(file=sys.stderr, all_threads=True)  # a crash leaves its Python stacks in the step's log
+    try:
+        out = ("ok", fn(arg))
+    except BaseException as e:
+        out = ("error", f"{type(e).__name__}: {e}")
+    writer.send(out)
+
+
 def run_isolated(fn, arg):
-    """Run fn(arg) in a forked child that leads its own process group.
+    """Run fn(arg) in a spawned child that leads its own process group.
 
     Returns (result, error). A broker killed under load can take the Kafka client library down with
     a segfault; in a child that ends one run, not the measuring process, and the caller can still
     read the broker's OOM state. The child's group, its load workers included, is killed afterwards.
+
+    The child is spawned, not forked: the Kafka client library is not fork-safe, and the meter has
+    just used an admin client (the flush-setting read in fresh()) whose threads may still be closing.
+    A forked child starts from a copy of that state. fn must be importable by name.
     """
     import multiprocessing as mp
     import signal
-    reader, writer = mp.get_context("fork").Pipe(duplex=False)
-
-    def child():
-        import faulthandler
-        os.setsid()
-        faulthandler.enable(file=sys.stderr, all_threads=True)  # a crash leaves its Python stacks in the step's log
-        try:
-            out = ("ok", fn(arg))
-        except BaseException as e:
-            out = ("error", f"{type(e).__name__}: {e}")
-        writer.send(out)
-
-    proc = mp.get_context("fork").Process(target=child)
+    ctx = mp.get_context("spawn")
+    reader, writer = ctx.Pipe(duplex=False)
+    proc = ctx.Process(target=_isolated_child, args=(fn, arg, writer))
     proc.start()
     writer.close()
     try:

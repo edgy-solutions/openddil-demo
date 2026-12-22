@@ -819,7 +819,7 @@ def test_end_offsets_gives_up_at_the_deadline(monkeypatch):
     assert 1 < fake.calls < 10
 
 
-# Scenario 8 runs the load in a forked child, so a client-library crash ends that run and not the meter.
+# Scenario 8 runs the load in a spawned child, so a client-library crash ends that run and not the meter.
 def _returns(x):
     return {"twice": x * 2}
 
@@ -849,6 +849,19 @@ def test_run_isolated_returns_the_result():
 
 def test_run_isolated_reports_an_exception():
     assert measure.run_isolated(_raises, "s8") == (None, "RuntimeError: no broker for s8")
+
+
+def _reads_the_probe(_):
+    return getattr(measure, "_isolated_probe", None)
+
+
+def test_run_isolated_starts_a_fresh_interpreter():
+    # Not a fork: nothing the parent set up (a Kafka client's threads included) is copied into the child.
+    measure._isolated_probe = "set in the parent"
+    try:
+        assert measure.run_isolated(_reads_the_probe, None) == (None, None)
+    finally:
+        del measure._isolated_probe
 
 
 def test_run_isolated_survives_a_segfault(capfd):
