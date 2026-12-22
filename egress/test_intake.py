@@ -1233,3 +1233,168 @@ def test_run_poll_first_time_unknown_stores_provisional():
     decision = store.upserts[0]["decision"]
     assert decision["provisional"] is True
     assert counters.get("provisional:" + REASON_ANSWERED_RECORD_UNKNOWN) == 1
+
+
+# --- run_poll: a schema_invalid row is re-decided once its body passes ------
+
+STRICT_SCHEMA = {**QUOTE_SCHEMA, "required": ["ident", "extra"]}
+VALIDATE_STRICT = validator_for(STRICT_SCHEMA)  # the artifact() fails this one
+VALIDATE_FIXED = validator_for(QUOTE_SCHEMA)    # the corrected schema: it passes
+
+
+def _schema_invalid_existing(art, reason=REASON_SCHEMA_INVALID, sha=None) -> ExistingRecord:
+    return ExistingRecord(
+        body_sha256=sha or canonical_sha256(art),
+        decision={"reason": reason, "allowed": False, "provisional": False,
+                  "decision_id": "old-decision"},
+        decided_at=NOW - timedelta(seconds=100),
+    )
+
+
+def _poll(entry, art, store, validator, counters, *, answered=None, gate=None,
+          produce=None):
+    asyncio.run(run_poll(
+        entry, QUOTE_DECL, validator,
+        fetch=_fetch_one(art), store=store,
+        answered=answered or answered_map_with("rec-1"),
+        gate_for=gate or (lambda subject: resolved_gate()),
+        produce=produce or (lambda *a: None), counters=counters, now=NOW,
+    ))
+
+
+def test_schema_redecided_admits_once_body_passes_the_loaded_schema():
+    entry = make_entry()
+    art = artifact()
+    store = _FakeStore({("KindQ", "art-1"): _schema_invalid_existing(art)})
+    produced: list[tuple] = []
+    counters: dict[str, int] = {}
+    _poll(entry, art, store, VALIDATE_FIXED, counters, produce=lambda *a: produced.append(a))
+    assert len(produced) == 1
+    assert len(store.upserts) == 1
+    decision = store.upserts[0]["decision"]
+    assert decision["allowed"] is True
+    assert decision["decision_id"] != "old-decision"
+    assert counters.get("schema_redecided") == 1
+    assert counters.get("admitted") == 1
+    assert counters.get("decided") == 1
+    assert "skipped_unchanged" not in counters
+
+
+def test_schema_invalid_row_still_failing_is_skipped_silently(caplog):
+    entry = make_entry()
+    art = artifact()
+    store = _FakeStore({("KindQ", "art-1"): _schema_invalid_existing(art)})
+    produced: list[tuple] = []
+    counters: dict[str, int] = {}
+    with caplog.at_level("INFO"):
+        _poll(entry, art, store, VALIDATE_STRICT, counters,
+              produce=lambda *a: produced.append(a))
+    assert produced == []
+    assert store.upserts == []
+    assert counters.get("skipped_unchanged") == 1
+    assert "schema_redecided" not in counters
+    assert not any("INTAKE_DECISION" in rec.message for rec in caplog.records)
+
+
+def test_other_refusal_with_unchanged_hash_is_not_redecided():
+    entry = make_entry()
+    art = artifact()
+    store = _FakeStore({
+        ("KindQ", "art-1"): _schema_invalid_existing(art, reason=REASON_LABEL_MISMATCH)})
+    produced: list[tuple] = []
+    counters: dict[str, int] = {}
+    _poll(entry, art, store, VALIDATE_FIXED, counters, produce=lambda *a: produced.append(a))
+    assert produced == []
+    assert store.upserts == []
+    assert counters.get("skipped_unchanged") == 1
+    assert "schema_redecided" not in counters
+
+
+def test_schema_redecided_then_refused_at_a_later_step_replaces_the_row():
+    entry = make_entry()
+    art = artifact()
+    store = _FakeStore({("KindQ", "art-1"): _schema_invalid_existing(art)})
+    produced: list[tuple] = []
+    counters: dict[str, int] = {}
+    _poll(entry, art, store, VALIDATE_FIXED, counters,
+          answered=answered_map_with("rec-1", releasable_to=("CRN",)),
+          produce=lambda *a: produced.append(a))
+    assert produced == []
+    assert len(store.upserts) == 1
+    decision = store.upserts[0]["decision"]
+    assert decision["allowed"] is False
+    assert decision["reason"] == REASON_LABEL_MISMATCH
+    assert counters.get("schema_redecided") == 1
+    assert counters.get("refused:" + REASON_LABEL_MISMATCH) == 1
+
+
+def test_schema_redecided_not_counted_while_authz_unavailable_then_counted_once():
+    entry = make_entry()
+    art = artifact()
+    store = _FakeStore({("KindQ", "art-1"): _schema_invalid_existing(art)})
+    counters: dict[str, int] = {}
+
+    def outage(subject):
+        raise AuthzUnavailable("topaz unreachable")
+
+    _poll(entry, art, store, VALIDATE_FIXED, counters, gate=outage)
+    assert store.upserts == []
+    assert "schema_redecided" not in counters
+    assert counters["authz_unavailable"] == 1
+
+    _poll(entry, art, store, VALIDATE_FIXED, counters)
+    assert len(store.upserts) == 1
+    assert counters.get("schema_redecided") == 1
+
+
+def test_schema_redecided_not_counted_when_delivery_fails_then_counted_once():
+    entry = make_entry()
+    art = artifact()
+    store = _FakeStore({("KindQ", "art-1"): _schema_invalid_existing(art)})
+    produced: list[tuple] = []
+    state = {"fail": True}
+
+    def flaky_produce(topic, value, key):
+        if state["fail"]:
+            raise delivery.DeliveryFailed(topic, key, "broker refused")
+        produced.append((topic, value, key))
+
+    counters: dict[str, int] = {}
+    _poll(entry, art, store, VALIDATE_FIXED, counters, produce=flaky_produce)
+    assert store.upserts == []
+    assert "schema_redecided" not in counters
+    assert counters["delivery_failed"] == 1
+
+    state["fail"] = False
+    _poll(entry, art, store, VALIDATE_FIXED, counters, produce=flaky_produce)
+    assert len(produced) == 1
+    assert len(store.upserts) == 1
+    assert counters.get("schema_redecided") == 1
+
+
+def test_after_schema_redecision_the_next_poll_is_skipped_unchanged():
+    entry = make_entry()
+    art = artifact()
+    store = _FakeStore({("KindQ", "art-1"): _schema_invalid_existing(art)})
+    produced: list[tuple] = []
+    counters: dict[str, int] = {}
+    _poll(entry, art, store, VALIDATE_FIXED, counters, produce=lambda *a: produced.append(a))
+    _poll(entry, art, store, VALIDATE_FIXED, counters, produce=lambda *a: produced.append(a))
+    assert len(produced) == 1
+    assert len(store.upserts) == 1
+    assert counters.get("schema_redecided") == 1
+    assert counters.get("skipped_unchanged") == 1
+
+
+def test_changed_hash_on_schema_invalid_row_is_a_revision_not_a_schema_redecision():
+    entry = make_entry()
+    art = artifact()
+    store = _FakeStore({
+        ("KindQ", "art-1"): _schema_invalid_existing(art, sha="0" * 64)})
+    produced: list[tuple] = []
+    counters: dict[str, int] = {}
+    _poll(entry, art, store, VALIDATE_FIXED, counters, produce=lambda *a: produced.append(a))
+    assert len(produced) == 1
+    assert len(store.upserts) == 1
+    assert counters.get("admitted") == 1
+    assert "schema_redecided" not in counters
