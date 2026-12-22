@@ -204,6 +204,8 @@ ROUTES = {
         ["test_probe_05_arrivals_summary_counts"]),
     ("GET", "/proxies/"): _r(NRD, "WAN-control relay (proxy state), not a labelled store (pep.py:5102, _handle_wan_control)"),
     ("POST", "/proxies/"): _r(NRD, "WAN-control relay (toxic toggles), not a labelled store (pep.py:4389)"),
+    ("GET", "/links/"): _r(NRD, "link-control state through the link adapter, not a labelled store (pep.py:6031, _handle_wan_control family links)"),
+    ("POST", "/links/"): _r(NRD, "link-control conditions through the link adapter, not a labelled store (pep.py:5284)"),
     ("GET", "/exercise/"): _r(NRD, "dispatch prefix for the exercise-control relay (pep.py:5105)"),
     ("POST", "/exercise/"): _r(NRD, "dispatch prefix for the exercise-control relay (pep.py:4392)"),
     ("GET", "/exercise/status"): _r(NRD, "exercise-control status relay, no store rows (pep.py:4168)"),

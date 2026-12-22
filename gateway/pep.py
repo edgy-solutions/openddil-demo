@@ -87,6 +87,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import NamedTuple
 
 import egress_view
+import link_control
 import manual_qa
 import oidc
 import reports_view
@@ -1758,6 +1759,78 @@ WAN_CONTROL_CLIENTS = _parse_roles_csv(os.getenv("OPENDDIL_WAN_CONTROL_CLIENTS",
 WAN_ON_BEHALF_MAX = 128
 
 
+# --- the link-control adapter -------------------------------------------------
+# Which mechanism changes a link: `toxiproxy` (OPENDDIL_WAN_CONTROL_URL is its
+# HTTP API) or `none`. Unset means toxiproxy when that URL is set and none
+# otherwise, which is what this tier did before the setting existed. Any other
+# value fails here, at import, so a typo never silently disables control.
+LINK_CONTROL_ADAPTERS = ("none", "toxiproxy")
+LINK_CONTROL_ADAPTER = os.getenv("OPENDDIL_LINK_CONTROL_ADAPTER", "").strip().lower()
+if LINK_CONTROL_ADAPTER and LINK_CONTROL_ADAPTER not in LINK_CONTROL_ADAPTERS:
+    raise SystemExit(
+        "OPENDDIL_LINK_CONTROL_ADAPTER must be one of: " + ", ".join(LINK_CONTROL_ADAPTERS)
+        + f" (got {LINK_CONTROL_ADAPTER!r})")
+
+
+def _link_proxy_name(link_id: str) -> str:
+    """A link id -> its Toxiproxy proxy name, as _resolve_wan_route maps it."""
+    return WAN_UPLINK if link_id == "uplink" else "uplink-" + link_id
+
+
+def _link_adapter():
+    """The adapter for this call. Chosen per call from this module's
+    attributes, so a change to WAN_CONTROL_URL or the setting takes effect
+    without a restart (the tests rely on that)."""
+    choice = LINK_CONTROL_ADAPTER or ("toxiproxy" if WAN_CONTROL_URL else "none")
+    if choice == "toxiproxy" and WAN_CONTROL_URL:
+        return link_control.ToxiproxyAdapter(WAN_CONTROL_URL, _link_proxy_name)
+    return link_control.NoneAdapter()
+
+
+def _resolve_links_route(path: str, method: str) -> tuple[str, str | None] | None:
+    """Map a /links/ path to ("list", None) or ("link", link_id), or None for
+    a 404. The ids are the ones /proxies/ uses: `uplink` (this tier's own, if
+    it has one) and a direct child in WAN_CHILDREN. Exact paths only."""
+    prefix = "/links/"
+    if not path.startswith(prefix):
+        return None
+    remainder = path[len(prefix):]
+    if not remainder:
+        return ("list", None) if method == "GET" else None
+    if "/" in remainder:
+        return None
+    if remainder == "uplink":
+        return ("link", "uplink") if WAN_UPLINK else None
+    if remainder in WAN_CHILDREN:
+        return ("link", remainder)
+    return None
+
+
+def _link_ids() -> list[str]:
+    """This tier's links in listing order: its uplink, then each child."""
+    return (["uplink"] if WAN_UPLINK else []) + list(WAN_CHILDREN)
+
+
+def _link_element(adapter, link_id: str, current) -> dict:
+    """One link as the /links/ routes answer it. `imposed` is what the
+    adapter reports for the link, never a record of what was asked."""
+    imposed = None
+    if current is not None and current.names():
+        imposed = {"conditions": list(current.names()), **current.as_dict(),
+                   "source": adapter.name}
+    return {"link_id": link_id, "capabilities": sorted(adapter.capabilities(link_id)),
+            "imposed": imposed}
+
+
+def _link_action(parsed) -> str:
+    """The decision record's action word for a parsed /links/ body."""
+    if isinstance(parsed, link_control.Lift):
+        return "link.lift"
+    if isinstance(parsed, link_control.Condition) and parsed.sever:
+        return "link.sever"
+    return "link.set"
+
+
 # The five adapter ops stay open to any known subject. Every other POST op
 # (the reset, any named sequence, any unknown word) is gated: fail closed.
 EXERCISE_OPEN_OPS = frozenset({"pause", "resume", "stop", "restart", "run"})
@@ -3255,75 +3328,11 @@ def _parse_wan_control_body(payload) -> tuple[str, object]:
     return ("toxics", out)
 
 
-def _wan_upstream(method: str, path: str, body: dict | None = None) -> tuple[int, bytes]:
-    """One request to the sever mechanism. A non-2xx answer is returned like
-    a 2xx; only a connection-level failure raises."""
-    headers = {"User-Agent": "openddil-pep"}
-    data = None
-    if body is not None:
-        data = json.dumps(body).encode()
-        headers["Content-Type"] = "application/json"
-    req = urllib.request.Request(WAN_CONTROL_URL + path, data=data,
-                                 headers=headers, method=method)
-    try:
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            return resp.status, resp.read()
-    except urllib.error.HTTPError as exc:
-        return exc.code, exc.read()
-
-
-# What _apply_link_toxics answers on a connection-level fault, so the route
-# can tell a transport fault from an upstream's own 502.
-_WAN_UPSTREAM_DOWN = b"wan control upstream unavailable"
-
-
 def _wan_action(enabled, toxics) -> str:
     """The decision record's action word for a link-control POST body."""
     if toxics is not None:
         return "link.toxics"
     return "link.restore" if enabled else "link.sever"
-
-
-def _apply_link_toxics(proxy_name: str, toxics: dict, subject: str = "") -> tuple[int, bytes]:
-    """Make the proxy's two fixed toxics match `toxics` (the complete desired
-    state): read the proxy, then create, update or delete each toxic. The
-    first non-2xx answer stops the sequence and is relayed verbatim; a
-    transport failure is a 502."""
-    # Upstream is the client-to-server direction: the child's bridge is the
-    # client and produces to the parent, so that is the data direction.
-    desired = (
-        ("link_latency", "latency",
-         {"latency": toxics["latency_ms"], "jitter": toxics["jitter_ms"]},
-         toxics["latency_ms"] > 0 or toxics["jitter_ms"] > 0),
-        ("link_bandwidth", "bandwidth",
-         {"rate": toxics["bandwidth_kb_s"]},
-         toxics["bandwidth_kb_s"] > 0),
-    )
-    base = "/proxies/" + proxy_name
-    try:
-        status, body = _wan_upstream("GET", base)
-        if not 200 <= status < 300:
-            return status, body
-        present = {t.get("name") for t in (json.loads(body).get("toxics") or [])
-                   if isinstance(t, dict)}
-        for name, kind, attributes, want in desired:
-            if name in present and want:
-                call = ("POST", f"{base}/toxics/{name}", {"attributes": attributes})
-            elif want:
-                call = ("POST", f"{base}/toxics",
-                        {"name": name, "type": kind, "stream": "upstream",
-                         "toxicity": 1.0, "attributes": attributes})
-            elif name in present:
-                call = ("DELETE", f"{base}/toxics/{name}", None)
-            else:
-                continue
-            status, body = _wan_upstream(*call)
-            if not 200 <= status < 300:
-                return status, body
-    except Exception as exc:  # noqa: BLE001 -- a transport fault, not a deny
-        log.error("wan control upstream error subject=%s: %s", subject, exc)
-        return 502, json.dumps({"error": "wan control upstream unavailable"}).encode()
-    return 200, json.dumps({"toxics": toxics}).encode()
 
 
 # --- the proxy --------------------------------------------------------------
@@ -4576,21 +4585,30 @@ class Pep(BaseHTTPRequestHandler):
                    [("Content-Type", "application/json"), ("Cache-Control", "no-store")])
 
     # --- the WAN control route ------------------------------------------------
-    def _handle_wan_control(self, parsed, method: str) -> None:
-        """Serve GET /proxies/ (the listing of this tier's own uplink and
-        its direct children's), and GET/POST /proxies/uplink or
-        /proxies/<child id> (one link's commanded and observed state),
-        reached through this gateway instead of the DDIL sever mechanism
-        directly. Every route runs the same gate -- reading a link's
-        current state is a capability too, not just flipping it.
+    def _handle_wan_control(self, parsed, method: str, family: str = "proxies") -> None:
+        """Serve the link-control routes. Two families share this one gate:
+
+        /links/    GET /links/ (every link this tier can address), GET and
+                   POST /links/uplink or /links/<child id>. Conditions in,
+                   the adapter's own read-back out.
+        /proxies/  The older route, kept as an alias onto the same adapter:
+                   GET /proxies/ (the listing), GET/POST /proxies/uplink or
+                   /proxies/<child id>, with its own body and answers.
+                   Removed once the UI, the exercise sequences and the UI
+                   tests address /links/.
+
+        Every route runs the same gate -- reading a link's current state is
+        a capability too, not just changing it.
 
         Order mirrors _handle_cm_discrepancy: route existence, then (POST
         only) the request-shape checks, THEN the subject, THEN Topaz, THEN
-        the known-subject check. Nothing is forwarded until the PDP
+        the known-subject check, THEN (POST) the role or grant, THEN the
+        record, THEN the adapter. Nothing reaches the adapter until the PDP
         confirms the subject.
         """
+        links = family == "links"
         path = parsed.path
-        route = _resolve_wan_route(path, method)
+        route = (_resolve_links_route if links else _resolve_wan_route)(path, method)
         if route is None:
             if method == "POST":
                 self._drain_body()
@@ -4598,16 +4616,43 @@ class Pep(BaseHTTPRequestHandler):
                        marker="GATEWAY REFUSED (PRE-PDP)")
             return
 
-        if not WAN_CONTROL_URL:
+        adapter = _link_adapter()
+        kind, link_ref = route
+        if links:
+            # The listing answers for a known subject even with no adapter
+            # (it is just empty); a link, or a change to one, has nothing to
+            # address.
+            unwired = adapter.name == "none" and kind == "link"
+            unwired_cause = "no link control at this tier"
+        else:
+            unwired = not WAN_CONTROL_URL or adapter.name != "toxiproxy"
+            unwired_cause = "wan control not configured at this tier"
+        if unwired:
             if method == "POST":
                 self._drain_body()
-            self._deny("wan control not configured at this tier", subject="",
-                       resource=path, status=404, marker="GATEWAY REFUSED (PRE-PDP)")
+            if links:
+                # This family's own answer, still one recorded refusal.
+                ref = new_decision_id()
+                log.warning("GATEWAY REFUSED (PRE-PDP) ref=%s cause=%s user=<none> "
+                            "resource=%s", ref, unwired_cause, path)
+                record_decision(decision_id=ref, outcome="deny", cause=unwired_cause,
+                                subject=None, resource=path)
+                self._send(404, json.dumps({"error": unwired_cause}).encode(),
+                           [("Content-Type", "application/json")])
+                return
+            self._deny(unwired_cause, subject="", resource=path, status=404,
+                       marker="GATEWAY REFUSED (PRE-PDP)")
             return
 
-        kind, proxy_name = route
+        # /proxies/ names a link by its proxy; /links/ by its id.
+        proxy_name = link_ref
+        link_id = link_ref
+        if not links and kind == "link":
+            link_id = "uplink" if link_ref == WAN_UPLINK else link_ref[len("uplink-"):]
         enabled: bool | None = None
         toxics: dict | None = None
+        condition = None
+        action = "link.read" if links else _wan_action(None, None)
         if method == "POST":
             # --- request-shape checks, pre-PDP, same discipline as the CM
             # write path's own CSRF defence in depth.
@@ -4638,11 +4683,16 @@ class Pep(BaseHTTPRequestHandler):
                            [("Content-Type", "application/json")])
                 return
             try:
-                body_kind, body_value = _parse_wan_control_body(payload)
-                if body_kind == "enabled":
-                    enabled = body_value
+                if links:
+                    condition = link_control.parse_links_body(payload)
+                    action = _link_action(condition)
                 else:
-                    toxics = body_value
+                    body_kind, body_value = _parse_wan_control_body(payload)
+                    if body_kind == "enabled":
+                        enabled = body_value
+                    else:
+                        toxics = body_value
+                    action = _wan_action(enabled, toxics)
             except ValueError as exc:
                 self._send(400, json.dumps({"error": str(exc)}).encode(),
                            [("Content-Type", "application/json")])
@@ -4663,10 +4713,9 @@ class Pep(BaseHTTPRequestHandler):
                 if AUTH_MODE != "oidc":
                     via = "header"
                     self._wan_refuse(401, "bearer token not accepted in header mode",
-                                     path, enabled, toxics, via=via)
+                                     path, action, via=via)
                     return
-                claims = self._wan_service_claims(auth_header[7:].strip(), path,
-                                                  enabled, toxics)
+                claims = self._wan_service_claims(auth_header[7:].strip(), path, action)
                 if claims is None:
                     return
                 subject = claims["sub"]
@@ -4688,8 +4737,7 @@ class Pep(BaseHTTPRequestHandler):
                             "subject user=<none> resource=%s", ref, path)
                 record_decision(decision_id=ref, outcome="deny",
                                 cause="no authenticated subject", subject=None,
-                                resource=path, via=via,
-                                action=_wan_action(enabled, toxics))
+                                resource=path, via=via, action=action)
             self._send(401, json.dumps({"error": "no authenticated subject"}).encode(),
                        [("Content-Type", "application/json")])
             return
@@ -4710,7 +4758,10 @@ class Pep(BaseHTTPRequestHandler):
             return
 
         if kind == "list":
-            self._send_wan_listing(subject)
+            if links:
+                self._send_links_listing(adapter, subject)
+            else:
+                self._send_wan_listing(subject)
             return
 
         # Step: the role gate, POST only. GET (the listing, one link's state)
@@ -4727,14 +4778,26 @@ class Pep(BaseHTTPRequestHandler):
             record_fields = dict(
                 decision_id=decision_id, subject=subject, role=role,
                 grants=grants,
-                resource=path, action=_wan_action(enabled, toxics),
-                proxy=proxy_name, via=via,
+                resource=path, action=action, via=via,
                 policy_version=decision.get("policy_version"),
                 corpus_version=decision.get("corpus_version"))
-            if enabled is not None:
-                record_fields["enabled"] = enabled
-            if toxics is not None:
-                record_fields["toxics"] = toxics
+            if links:
+                if isinstance(condition, link_control.Unsupported):
+                    names = [condition.name]
+                elif isinstance(condition, link_control.Condition):
+                    names = list(condition.names())
+                else:
+                    names = []
+                record_fields.update(link_id=link_id, conditions=names,
+                                     adapter=adapter.name)
+                if isinstance(condition, link_control.Condition):
+                    record_fields["condition"] = condition.as_dict()
+            else:
+                record_fields["proxy"] = proxy_name
+                if enabled is not None:
+                    record_fields["enabled"] = enabled
+                if toxics is not None:
+                    record_fields["toxics"] = toxics
             if via == "service-token":
                 record_fields["client"] = client
                 record_fields["on_behalf_of_claimed"] = on_behalf or None
@@ -4757,43 +4820,25 @@ class Pep(BaseHTTPRequestHandler):
                            [("Content-Type", "application/json")])
                 return
 
-        if toxics is not None:
-            status, body_bytes = _apply_link_toxics(proxy_name, toxics, subject)
-            log.info("WAN TOXICS decision_id=%s subject=%s proxy=%s latency_ms=%s "
-                     "jitter_ms=%s bandwidth_kb_s=%s upstream_status=%s", decision_id,
-                     subject, proxy_name, toxics["latency_ms"], toxics["jitter_ms"],
-                     toxics["bandwidth_kb_s"], status)
-            if status == 502 and _WAN_UPSTREAM_DOWN in body_bytes:
-                record_decision(outcome="allow", upstream_error="upstream unavailable",
-                                **record_fields)
-            else:
-                record_decision(outcome="allow", upstream_status=status, **record_fields)
-            self._send(status, body_bytes, [("Content-Type", "application/json")])
+        if links:
+            self._links_apply_or_read(adapter, method, link_id, condition, subject,
+                                      decision_id, record_fields)
             return
 
-        # Step: forward. `User-Agent: openddil-pep` because the sever
-        # mechanism refuses browser user agents -- nginx used to set
-        # "Toxiproxy-UI" for exactly that reason; this gateway carries the
-        # same defence under its own name.
-        data = None
-        req_headers = {"User-Agent": "openddil-pep"}
-        if method == "POST":
-            data = json.dumps({"enabled": enabled}).encode()
-            req_headers["Content-Type"] = "application/json"
-        req = urllib.request.Request(
-            WAN_CONTROL_URL + "/proxies/" + proxy_name, data=data,
-            headers=req_headers, method=method,
-        )
+        # The /proxies/ alias. A POST goes through the adapter; a GET is
+        # forwarded as it always was, so its body stays the mechanism's own.
+        upstream_status = upstream_body = None
         try:
-            with urllib.request.urlopen(req, timeout=5) as resp:
-                upstream_status = resp.status
-                upstream_body = resp.read()
-        except urllib.error.HTTPError as exc:
-            # A real answer from the sever mechanism, just not a 2xx --
-            # relayed verbatim, same as a 2xx. Only a connection-level
-            # failure below is an upstream-unavailable 502.
-            upstream_status = exc.code
-            upstream_body = exc.read()
+            if method == "GET":
+                upstream_status, upstream_body = link_control.request(
+                    WAN_CONTROL_URL, "GET", "/proxies/" + proxy_name)
+            elif toxics is not None:
+                # Only the two toxics: the link's enabled state is not touched.
+                result = adapter.set_toxics(link_id, link_control.Condition(
+                    delay_ms=toxics["latency_ms"], jitter_ms=toxics["jitter_ms"],
+                    rate_kb_s=toxics["bandwidth_kb_s"]))
+            else:
+                result = adapter.set_enabled(link_id, enabled)
         except Exception as exc:  # noqa: BLE001 -- a transport fault, not a deny
             log.error("wan control upstream error subject=%s: %s", subject, exc)
             if method == "POST":
@@ -4807,14 +4852,105 @@ class Pep(BaseHTTPRequestHandler):
             return
 
         if method == "POST":
-            log.info("WAN CONTROL decision_id=%s subject=%s proxy=%s enabled=%s "
-                     "upstream_status=%s", decision_id, subject, proxy_name, enabled,
-                     upstream_status)
+            upstream_status = result.status
+            upstream_body = result.body
+            if toxics is not None:
+                log.info("WAN TOXICS decision_id=%s subject=%s proxy=%s latency_ms=%s "
+                         "jitter_ms=%s bandwidth_kb_s=%s upstream_status=%s", decision_id,
+                         subject, proxy_name, toxics["latency_ms"], toxics["jitter_ms"],
+                         toxics["bandwidth_kb_s"], upstream_status)
+                if isinstance(result, link_control.Applied):
+                    upstream_status = 200
+                    upstream_body = json.dumps({"toxics": toxics}).encode()
+            else:
+                log.info("WAN CONTROL decision_id=%s subject=%s proxy=%s enabled=%s "
+                         "upstream_status=%s", decision_id, subject, proxy_name, enabled,
+                         upstream_status)
             record_decision(outcome="allow", upstream_status=upstream_status,
                             **record_fields)
         self._send(upstream_status, upstream_body, [("Content-Type", "application/json")])
 
-    def _wan_refuse(self, status: int, cause: str, path: str, enabled, toxics, *,
+    def _links_apply_or_read(self, adapter, method: str, link_id: str, condition,
+                             subject: str, decision_id: str, record_fields: dict) -> None:
+        """The /links/<id> step after the gate: one link read, or one change
+        applied and read back. The answer is the link as the adapter now
+        reports it, not an echo of the request."""
+        json_hdr = [("Content-Type", "application/json")]
+        down = json.dumps({"error": "wan control upstream unavailable"}).encode()
+        if method == "GET":
+            try:
+                body = _link_element(adapter, link_id, adapter.current(link_id))
+            except link_control.AdapterUnavailable as exc:
+                log.error("wan control upstream error subject=%s: %s", subject, exc)
+                self._send(502, down, json_hdr)
+                return
+            self._send(200, json.dumps(body).encode(), json_hdr)
+            return
+
+        capabilities = adapter.capabilities(link_id)
+        if isinstance(condition, link_control.Unsupported):
+            missing = condition.name
+        elif isinstance(condition, link_control.Condition):
+            gap = [n for n in condition.names() if n not in capabilities]
+            missing = gap[0] if gap else None
+        else:
+            missing = None
+        if missing is not None:
+            record_decision(outcome="deny", cause="condition not supported", **record_fields)
+            self._send(422, json.dumps({"error": "condition not supported here",
+                                        "condition": missing,
+                                        "capabilities": sorted(capabilities)}).encode(),
+                       json_hdr)
+            return
+
+        try:
+            if isinstance(condition, link_control.Lift):
+                result = adapter.lift(link_id)
+            else:
+                result = adapter.apply(link_id, condition)
+            if isinstance(result, link_control.Applied):
+                read_back = adapter.current(link_id)
+        except link_control.AdapterUnavailable as exc:
+            log.error("wan control upstream error subject=%s: %s", subject, exc)
+            record_decision(outcome="allow", upstream_error="upstream unavailable",
+                            **record_fields)
+            self._send(502, down, json_hdr)
+            return
+
+        if isinstance(result, link_control.Refused):
+            record_decision(outcome="allow", upstream_status=result.status, **record_fields)
+            self._send(result.status, result.body, json_hdr)
+            return
+
+        record_decision(outcome="allow", upstream_status=result.status, **record_fields)
+        lifted = isinstance(condition, link_control.Lift)
+        link_control.log_condition_event(
+            "lifted" if lifted else "imposed", decision_id=decision_id,
+            link_id=link_id, source=adapter.name,
+            condition=link_control.Condition() if lifted else condition)
+        self._send(200, json.dumps(_link_element(adapter, link_id, read_back)).encode(),
+                   json_hdr)
+
+    def _send_links_listing(self, adapter, subject: str) -> None:
+        """GET /links/: the adapter, its health, and this tier's links with
+        what the adapter reports as imposed on each. A lost adapter still
+        answers, with `imposed` null throughout."""
+        health = link_control.check_health(
+            adapter, WAN_CONTROL_URL if adapter.name == "toxiproxy" else "")
+        lost = isinstance(health, link_control.Lost)
+        links = []
+        for link_id in ([] if adapter.name == "none" else _link_ids()):
+            current = None
+            if not lost:
+                try:
+                    current = adapter.current(link_id)
+                except link_control.AdapterUnavailable as exc:
+                    log.error("wan control listing error subject=%s: %s", subject, exc)
+            links.append(_link_element(adapter, link_id, current))
+        body = {"adapter": adapter.name, "health": "lost" if lost else "ok", "links": links}
+        self._send(200, json.dumps(body).encode(), [("Content-Type", "application/json")])
+
+    def _wan_refuse(self, status: int, cause: str, path: str, action: str, *,
                     via: str, subject: str | None = None, client: str | None = None,
                     headers: list | None = None) -> None:
         """A refusal on the link-control route's service-token step: one
@@ -4825,11 +4961,11 @@ class Pep(BaseHTTPRequestHandler):
                     ref, cause, subject or "<none>", path)
         record_decision(decision_id=ref, outcome="deny", cause=cause, subject=subject,
                         resource=path, via=via, client=client,
-                        action=_wan_action(enabled, toxics))
+                        action=action)
         self._send(status, json.dumps({"error": cause}).encode(),
                    [("Content-Type", "application/json")] + (headers or []))
 
-    def _wan_service_claims(self, token: str, path: str, enabled, toxics):
+    def _wan_service_claims(self, token: str, path: str, action: str):
         """Verify a link-control service token. Returns the claims, or None
         after answering a refusal (401 invalid token, 401 no subject, 403 client
         not entitled), each recorded once."""
@@ -4841,17 +4977,17 @@ class Pep(BaseHTTPRequestHandler):
             claims = oidc.verify_service_token(token, audience=WAN_CONTROL_AUDIENCE)
         except oidc.AuthError as exc:
             log.warning("WAN CONTROL token refused (%s)", exc)
-            self._wan_refuse(401, "invalid token", path, enabled, toxics, via=via,
+            self._wan_refuse(401, "invalid token", path, action, via=via,
                              headers=invalid)
             return None
         azp = claims.get("azp")
         if azp not in WAN_CONTROL_CLIENTS:
             self._wan_refuse(403, "client not entitled to link control", path,
-                             enabled, toxics, via=via, client=azp)
+                             action, via=via, client=azp)
             return None
         sub = claims.get("sub")
         if not isinstance(sub, str) or not sub:
-            self._wan_refuse(401, "token has no subject", path, enabled, toxics,
+            self._wan_refuse(401, "token has no subject", path, action,
                              via=via, client=azp, headers=invalid)
             return None
         return claims
@@ -5143,6 +5279,9 @@ class Pep(BaseHTTPRequestHandler):
             return
         if parsed.path.startswith("/proxies/"):
             self._handle_wan_control(parsed, "POST")
+            return
+        if parsed.path.startswith("/links/"):
+            self._handle_wan_control(parsed, "POST", family="links")
             return
         if parsed.path.startswith("/exercise/"):
             self._handle_exercise(parsed, "POST")
@@ -5887,6 +6026,9 @@ class Pep(BaseHTTPRequestHandler):
             return
         if parsed.path.startswith("/proxies/"):
             self._handle_wan_control(parsed, "GET")
+            return
+        if parsed.path.startswith("/links/"):
+            self._handle_wan_control(parsed, "GET", family="links")
             return
         if parsed.path.startswith("/exercise/"):
             self._handle_exercise(parsed, "GET")
