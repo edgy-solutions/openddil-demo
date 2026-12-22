@@ -36,7 +36,8 @@ SCHEMA_FIELDS = ("name", "version", "measured", "source", "storage_bytes_per_dat
 DERIVED_OPTIONAL = ("cpu_cores_per_mb_s_write", "cpu_cores_per_mb_s_read", "restart_seconds_clean_base",
                     "restart_seconds_clean_per_gb", "storage_bytes_per_data_byte_text", "ingest_mb_s_max",
                     "restart_max_measured_gb")
-OPTIONAL_FIELDS = DERIVED_OPTIONAL + ("reference", "provisional", "provenance", "mem_floor_mib_per_core")
+OPTIONAL_FIELDS = DERIVED_OPTIONAL + ("reference", "provisional", "provenance", "mem_floor_mib_per_core", "broker_cores",
+                                      "tiers")
 BROKER_FIELDS = ("storage_bytes_per_data_byte", "mem_baseline_mib", "mem_per_partition_mib", "mem_per_connection_mib",
                  "cpu_cores_per_mb_s", "restart_seconds_base", "restart_seconds_per_gb", "drain_mb_s")
 
@@ -79,6 +80,7 @@ CANDIDATES = {
                       "containers": {"broker": "l03-ys-redpanda-edge-broker"}, "start_order": ["broker"],
                       "data": ("broker", "/var/lib/redpanda/data"), "mem": "redpanda", "min_limit_mib": 1536,  # --memory 1G plus 512 MiB
                       "mem_floor_mib_per_core": 1024, "box": "1 core (cpus 1), 8 GiB cgroup limit, --memory 1G", "cpus_limit": 1,
+                      "broker_cores": 1, "tiers": ["edge"],  # one core, and sized for the edge tier only
                       "note": "Redpanda as in the redpanda row (developer mode off, fsync on, write caching off) at the edge "
                               "size: --smp 1 --memory 1G, one CPU. Start arguments in run.json."},
     "kafka": {"name": "Apache Kafka (JVM, tuned small)", "version": "4.4.0", "compose": "kafka.yml", "reference": False,
@@ -1702,6 +1704,10 @@ def build_candidate(m, cand, profile, run_folder, date, commit, provenance=None)
         doc["provenance"] = provenance
     if cand.get("mem_floor_mib_per_core"):
         doc["mem_floor_mib_per_core"] = cand["mem_floor_mib_per_core"]
+    if cand.get("broker_cores"):
+        doc["broker_cores"] = cand["broker_cores"]
+    if cand.get("tiers"):
+        doc["tiers"] = list(cand["tiers"])
     return doc
 
 

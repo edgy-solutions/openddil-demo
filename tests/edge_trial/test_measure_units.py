@@ -188,7 +188,7 @@ def test_writer_keys_match_schema():
     assert set(doc) <= set(measure.SCHEMA_FIELDS) | set(measure.OPTIONAL_FIELDS)
     assert set(measure.SCHEMA_FIELDS) <= set(doc)
     assert "measured_on" not in doc
-    assert len(measure.SCHEMA_FIELDS) == 12 and len(measure.OPTIONAL_FIELDS) == 11
+    assert len(measure.SCHEMA_FIELDS) == 12 and len(measure.OPTIONAL_FIELDS) == 13
     req, opt = schema_fields()
     if req:  # lane 02's file, when present on this machine
         assert set(req) == set(measure.SCHEMA_FIELDS)
@@ -213,7 +213,7 @@ def test_writer_writes_lane02_optional_names():
     doc = measure.build_candidate(full_m(), CAND, "full", "/run", "2026-12-19", "abc1234")
     assert set(measure.DERIVED_OPTIONAL) == set(SCHEMA_OPTIONAL)
     assert set(measure.OPTIONAL_FIELDS) == set(SCHEMA_OPTIONAL) | {
-        "reference", "provisional", "provenance", "mem_floor_mib_per_core"}
+        "reference", "provisional", "provenance", "mem_floor_mib_per_core", "broker_cores", "tiers"}
     for name, want in SCHEMA_OPTIONAL.items():
         assert name in doc, name
         assert doc[name] == pytest.approx(want), (name, doc[name])
@@ -656,3 +656,12 @@ def test_provisional_and_floor_written():
         assert "mem_floor_mib_per_core" not in measure.CANDIDATES[row]
     edge = measure.build_candidate(full_m(), measure.CANDIDATES["redpanda-edge"], "full", "/run", "2026-12-21", "abc1234")
     assert "box 1 core" in edge["source"] and edge["mem_floor_mib_per_core"] == 1024
+
+
+def test_edge_sized_row_writes_broker_cores_and_tiers():
+    cand = measure.CANDIDATES["redpanda-edge"]
+    doc = measure.build_candidate(full_m(), cand, "full", "/run", "2026-12-22", "abc1234")
+    assert doc["broker_cores"] == 1 and doc["tiers"] == ["edge"]
+    assert set(doc) <= set(measure.SCHEMA_FIELDS) | set(measure.OPTIONAL_FIELDS)
+    other = measure.build_candidate(full_m(), CAND, "full", "/run", "2026-12-22", "abc1234")
+    assert "broker_cores" not in other and "tiers" not in other

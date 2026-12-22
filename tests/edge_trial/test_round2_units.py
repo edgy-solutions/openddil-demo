@@ -234,7 +234,7 @@ def test_scenario_9_adds_no_candidate_field():
     doc = measure.build_candidate(m, CAND, "full", "/r", "d", "c")
     assert doc == base
     assert set(doc) <= set(measure.SCHEMA_FIELDS) | set(measure.OPTIONAL_FIELDS)
-    assert len(measure.SCHEMA_FIELDS) == 12 and len(measure.OPTIONAL_FIELDS) == 11
+    assert len(measure.SCHEMA_FIELDS) == 12 and len(measure.OPTIONAL_FIELDS) == 13
 
 
 def test_scenarios_registered():
