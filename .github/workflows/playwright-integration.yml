@@ -62,7 +62,9 @@ jobs:
       - name: Install openddil-demo chart
         run: |
           helm repo add openddil https://edgy-solutions.github.io/openddil-helm
+          # The chart renders toxiproxy and the uplink-<id> proxies only when linkControl is on, and it defaults to off.
           helm install openddil openddil/openddil-demo \
+            --set linkControl.enabled=true \
             --set bundle.image.tag=${{ github.event.inputs.release-tag }} \
             --wait --timeout 5m
 
@@ -88,11 +90,12 @@ jobs:
       # ---- 5. Port-forward the frontend + toxiproxy ----
       # _ui_helpers.py expects http://127.0.0.1:3017 (frontend) and
       # http://127.0.0.1:8475 (toxiproxy admin). Forward both in the
-      # background.
+      # background. The chart's toxiproxy Service exposes the admin API on
+      # 8475 (there is no 8474), so the forward is 8475:8475.
       - name: Port-forward services
         run: |
           kubectl port-forward svc/openddil-frontend 3017:80 &
-          kubectl port-forward svc/openddil-toxiproxy 8475:8474 &
+          kubectl port-forward svc/openddil-toxiproxy 8475:8475 &
           # Give the forwards a beat to settle
           sleep 5
 
