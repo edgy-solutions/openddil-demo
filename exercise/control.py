@@ -144,6 +144,18 @@ def is_link_url(url: str) -> bool:
             or _is_link_path(urllib.parse.unquote(raw)))
 
 
+def _mixed_case_link_path(url: str) -> bool:
+    """True when the URL, read raw, unquoted or normalized and ignoring case,
+    is /proxies or under /proxies/. Called only for a URL `is_link_url`
+    refused, so this is exactly the other spellings of a link path."""
+    raw = urllib.parse.urlsplit(url).path
+    for path in (raw, urllib.parse.unquote(raw), _normalized_path(url)):
+        low = path.lower()
+        if low == "/proxies" or low.startswith("/proxies/"):
+            return True
+    return False
+
+
 class LinkControl:
     """How link steps reach the PEP and who they say they are. Either the OIDC
     trio (token URL, client id, a FILE holding the client secret) or, for
@@ -429,6 +441,11 @@ def load_sequences(path: str | os.PathLike | None,
                         f"{where}: link steps need exactly one of EXERCISE_LINK_CONTROL_TOKEN_URL, "
                         "_CLIENT_ID and _CLIENT_SECRET_FILE (all three) or "
                         "EXERCISE_LINK_CONTROL_SUBJECT, not both and not part of the trio")
+            elif _mixed_case_link_path(url):
+                raise AdapterConfigError(
+                    f"{where}: a path under /proxies/ must be written exactly "
+                    "/proxies/... in lower case; any other spelling would be sent "
+                    "as an ordinary step, without the PEP and without credentials")
             if not isinstance(body, dict):
                 raise AdapterConfigError(f"{where}: 'body' must be an object")
             if step_name is not None and not isinstance(step_name, str):

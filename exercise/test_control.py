@@ -2205,3 +2205,18 @@ def test_l3_token_is_refreshed_30s_before_expiry(tmp_path):
         assert lc.headers("a")["Authorization"] == "Bearer tok-2"
     finally:
         tok.shutdown()
+
+
+@pytest.mark.parametrize("path", ["/Proxies/x", "/PROXIES/x", "/%50roxies/x", "/pRoxies/x/toxics"])
+def test_l1_mixed_case_link_paths_are_refused_at_load(tmp_path, path):
+    seq = {"d": {"label": "d", "steps": [{"method": "POST", "url": PEP + path, "body": {}}]}}
+    with pytest.raises(control.AdapterConfigError,
+                       match="must be written exactly /proxies/... in lower case") as exc:
+        control.load_sequences(_seq_file(tmp_path, seq), _lc(subject="svc"))
+    assert "'d'" in str(exc.value) and "step 0" in str(exc.value)
+
+
+def test_l1_lower_case_link_path_is_still_a_link_step(tmp_path):
+    seq = {"d": {"label": "d", "steps": [{"method": "POST", "url": PEP + "/proxies/x", "body": {}}]}}
+    out = control.load_sequences(_seq_file(tmp_path, seq), _lc(subject="svc"))
+    assert control.is_link_url(out["d"]["steps"][0]["url"])
