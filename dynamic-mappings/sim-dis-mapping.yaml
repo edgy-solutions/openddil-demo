@@ -154,7 +154,7 @@ processor_resources:
         $et.extra.or(0).int64()
       )
       # `no_cache: true` makes edits to dis_entity_types.yaml take effect
-      # immediately without restarting redpanda-connect (the file is mounted
+      # immediately without restarting the relay (the file is mounted
       # read-only into the container — see docker-compose volumes).
       let ontology_doc = file(path: "/ontology/dis_entity_types.yaml", no_cache: true).parse_yaml()
       let ont = $ontology_doc.mappings.get($triple).or($ontology_doc.mappings._default)

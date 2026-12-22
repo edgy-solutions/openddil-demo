@@ -3,7 +3,7 @@
 This guide provides a high-fidelity prompt template that you can use with any LLM (GPT-4, Claude, etc.) to generate new protocol mappings for the OpenDDIL edge.
 
 ## 🏗 Why this works
-OpenDDIL uses **Redpanda Connect** with hot-reloadable **Bloblang** mappings. Because the architecture is decoupled, you can use an LLM to "compile" any proprietary JSON schema into the OpenDDIL Protobuf format without showing the proprietary data to this primary agent.
+OpenDDIL uses **Bento** with hot-reloadable **Bloblang** mappings. Because the architecture is decoupled, you can use an LLM to "compile" any proprietary JSON schema into the OpenDDIL Protobuf format without showing the proprietary data to this primary agent.
 
 ## 📝 The Prompt Template
 Copy and paste the section below into your target LLM.
@@ -12,9 +12,9 @@ Copy and paste the section below into your target LLM.
 
 ### **[START PROMPT]**
 
-**Role**: You are a Senior Data Engineer specializing in Redpanda Connect (formerly Benthos) and Bloblang.
+**Role**: You are a Senior Data Engineer specializing in Bento and Bloblang.
 
-**Objective**: Create a Redpanda Connect mapping resource that translates a proprietary simulation JSON format into the OpenDDIL Protobuf Telemetry v1 format.
+**Objective**: Create a Bento mapping resource that translates a proprietary simulation JSON format into the OpenDDIL Protobuf Telemetry v1 format.
 
 **Constraints (MANDATORY)**:
 1. **ADR-0007 (Unit Integrity)**: Do NOT perform any arithmetic or unit conversion (e.g., no F-to-C math). Map the raw value and attach the correct UCUM unit symbol (e.g., `[degF]`, `Cel`, `[kn_i]`, `m/s`).

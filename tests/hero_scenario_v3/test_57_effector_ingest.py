@@ -84,7 +84,7 @@ from _helpers import (  # noqa: E402
     partition_high_watermarks,
     pass_,
     query_postgres,
-    scrape_connect_metrics,
+    scrape_relay_metrics,
     send_udp_bytes,
     skip_,
     topic_high_watermark,
@@ -163,7 +163,7 @@ def _rows_for(asset_id: str) -> int:
 
 
 def main() -> None:
-    baseline_text = scrape_connect_metrics()
+    baseline_text = scrape_relay_metrics()
     if not baseline_text:
         skip_(NAME, "Connect metrics endpoint unreachable — cannot judge the divert")
 
@@ -296,7 +296,7 @@ def main() -> None:
               f"{TOPIC_EFFECTOR} only, never also reach the platform feed")
 
     # --- 3: kind/force drop counters unmoved -------------------------------
-    after_text = scrape_connect_metrics()
+    after_text = scrape_relay_metrics()
     kind_dropped_after = metric_sum(after_text, METRIC_KIND)
     force_dropped_after = metric_sum(after_text, METRIC_FORCE)
     if kind_dropped_after != kind_dropped_before:

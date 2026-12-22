@@ -19,7 +19,7 @@ IMAGE="ghcr.io/warpstreamlabs/bento:1.23.0@sha256:a5f9ae46fd29216e23004e0ae2c8a6
 
 fail=0
 
-echo "== connect test: dis-event-report_test.yaml =="
+echo "== bento test: dis-event-report_test.yaml =="
 MSYS_NO_PATHCONV=1 docker run --rm \
   -v "$REPO/dynamic-mappings:/dynamic-mappings:ro" \
   -v "$HERE:/tests:ro" \
@@ -27,21 +27,21 @@ MSYS_NO_PATHCONV=1 docker run --rm \
 [ $? -eq 0 ] || fail=1
 
 echo
-echo "== connect lint: openddil-base-connect.yaml + dynamic-mappings/, CM_* unset =="
+echo "== bento lint: openddil-base-connect.yaml + dynamic-mappings/, CM_* unset =="
 # All positional, NOT -r: this image's `lint` does not glob-expand a -r
 # value (checked against Bento 1.23.0 -- `echo` and `test` both
 # glob-expand -r fine, `lint` does not), but it does glob-expand and
 # cross-resolve resources across multiple positional file args.
 MSYS_NO_PATHCONV=1 docker run --rm \
-  -v "$REPO/openddil-base-connect.yaml:/connect.yaml:ro" \
+  -v "$REPO/openddil-base-connect.yaml:/relay.yaml:ro" \
   -v "$REPO/dynamic-mappings:/mappings:ro" \
-  "$IMAGE" lint "/connect.yaml" "/mappings/*.yaml"
+  "$IMAGE" lint "/relay.yaml" "/mappings/*.yaml"
 [ $? -eq 0 ] || fail=1
 
 echo
-echo "== connect lint: openddil-base-connect.yaml + dynamic-mappings/, CM_* set =="
+echo "== bento lint: openddil-base-connect.yaml + dynamic-mappings/, CM_* set =="
 MSYS_NO_PATHCONV=1 docker run --rm \
-  -v "$REPO/openddil-base-connect.yaml:/connect.yaml:ro" \
+  -v "$REPO/openddil-base-connect.yaml:/relay.yaml:ro" \
   -v "$REPO/dynamic-mappings:/mappings:ro" \
   -e CM_EVENT_REPORT_TYPE="9001" \
   -e CM_EVENT_REPORT_COMPONENT_DATUM="70001" \
@@ -51,7 +51,7 @@ MSYS_NO_PATHCONV=1 docker run --rm \
   -e CM_EVENT_REPORT_RECORDED_BY="system:dis-event-report" \
   -e CM_EVENT_REPORT_SOURCE="telemetry_bit" \
   -e CM_INTAKE_URL="http://cm-intake:4197/cm-events" \
-  "$IMAGE" lint "/connect.yaml" "/mappings/*.yaml"
+  "$IMAGE" lint "/relay.yaml" "/mappings/*.yaml"
 [ $? -eq 0 ] || fail=1
 
 echo

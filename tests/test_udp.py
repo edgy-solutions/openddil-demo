@@ -7,7 +7,7 @@ UDP_PORT = 62040
 
 def send_payload(payload):
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    sock.sendto(json.dumps(payload).encode(), ("redpanda-connect", UDP_PORT))
+    sock.sendto(json.dumps(payload).encode(), ("relay-01", UDP_PORT))
     print(f"Sent: {payload['entity_id'] if 'entity_id' in payload else 'malformed'}")
 
 # 1. Normal Payload

@@ -13,10 +13,10 @@ EDGE                                                                   ENTERPRIS
                                   │                                             │
   HTTP POST ─► proprietary_ingestor.py ──► ingress-proprietary-raw              │
                                   │                                             │
-  RabbitMQ ─► [Connect amqp_0_9] ─► ingress-sim-a-raw                           │
+  RabbitMQ ─► [Bento amqp_0_9] ─► ingress-sim-a-raw                             │
               (no Python sidecar)   │                                           │  (cm-service)
                                     ▼                                           │
-                       redpanda-connect (Bloblang)                              │
+                       relay-01..03 (Bloblang)                                  │
                          + sim-dis-mapping.yaml                                 │
                          + proprietary-mapping.yaml                             │
                          + sim-a-mapping.yaml                                   │
@@ -35,7 +35,7 @@ EDGE                                                                   ENTERPRIS
                                     └──────► fusion ◄───┘                       │
                                                 │                               │
                                                 ▼                               │
-                            redpanda-connect-egress (Bloblang)                  │
+                            relay-egress (Bloblang)                             │
                               + dynamic-mappings/egress/system-b-egress.yaml    │
                                                 │                               │
                                                 ▼                               │
@@ -52,7 +52,7 @@ boundary; **shape translation always happens in Bloblang**, never in Python.
 |---|---|---|---|
 | DIS (simulation/training) | UDP binary | [dis_ingestor.py](openddil-sensor-ingest/dis_ingestor.py) — binary PDU parsing requires the `opendis` library | [dynamic-mappings/sim-dis-mapping.yaml](openddil-demo/dynamic-mappings/sim-dis-mapping.yaml) |
 | Proprietary sensor | HTTP POST JSON | [proprietary_ingestor.py](openddil-sensor-ingest/proprietary_ingestor.py) — validates + transliterates to Bronze | [dynamic-mappings/proprietary-mapping.yaml](openddil-demo/dynamic-mappings/proprietary-mapping.yaml) |
-| Sim-A (proprietary battle sim) | RabbitMQ AMQP JSON | **None** — Redpanda Connect's `amqp_0_9` input handles RabbitMQ natively | [dynamic-mappings/sim-a-mapping.yaml](openddil-demo/dynamic-mappings/sim-a-mapping.yaml) |
+| Sim-A (proprietary battle sim) | RabbitMQ AMQP JSON | **None** — Bento's `amqp_0_9` input handles RabbitMQ natively | [dynamic-mappings/sim-a-mapping.yaml](openddil-demo/dynamic-mappings/sim-a-mapping.yaml) |
 
 The Sim-A line is the cleanest example of the Phase 3.5 architectural
 principle: **Connect at the protocol boundary; Bloblang at the shape

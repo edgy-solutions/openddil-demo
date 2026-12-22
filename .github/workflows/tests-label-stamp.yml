@@ -1,7 +1,7 @@
 name: Tests (label stamp)
 
 # The label stamp is Bloblang (dynamic-mappings/label-stamp.yaml), a port of the contracts label library.
-# These tests run it on the real redpanda-connect binary against the library's golden vectors
+# These tests run it on the real Bento binary against the library's golden vectors
 # (tests/fixtures/labels), and the two existing tests that run the declared-label and precedence blocks.
 on:
   push:
@@ -9,7 +9,7 @@ on:
     paths:
       - "dynamic-mappings/**"
       - "openddil-base-connect.yaml"
-      - "redpanda-connect*.yaml"
+      - "relay*.yaml"
       - "tests/test_label_*.py"
       - "tests/test_declared_label_branch.py"
       - "tests/fixtures/labels/**"
@@ -19,7 +19,7 @@ on:
     paths:
       - "dynamic-mappings/**"
       - "openddil-base-connect.yaml"
-      - "redpanda-connect*.yaml"
+      - "relay*.yaml"
       - "tests/test_label_*.py"
       - "tests/test_declared_label_branch.py"
       - "tests/fixtures/labels/**"

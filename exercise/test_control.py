@@ -1480,7 +1480,7 @@ def _run_sync(runner, subject="sup@x"):
 def test_parse_labeled_total_filters_on_label_and_sums():
     # live scrapes: dis_ingestor.py:363/:391 (labels ["pdu_type"]) and the Connect metric
     # processor dis-munition-track.yaml:30 (kind; Connect adds label and path).
-    text = _scrape("sensor-ingest-scrape.prom") + _scrape("connect-scrape.prom")
+    text = _scrape("sensor-ingest-scrape.prom") + _scrape("relay-scrape.prom")
     assert control.parse_labeled_total(text, "dis_effector_pdus_decoded_total", "pdu_type", "fire") == 1.0
     assert control.parse_labeled_total(text, "dis_ingress_kind_tracked", "kind", "2") == 40.0
     assert control.parse_labeled_total(text, "dis_ingress_kind_tracked", "kind", "9") is None
@@ -1499,7 +1499,7 @@ def test_loop_sampler_reads_both_real_scrapes():
     # per-server text via srv.text; fixtures are live scrapes (see _scrape)
     si, cn = _serve(FakeMetrics), _serve(FakeMetrics)
     si.text = _scrape("sensor-ingest-scrape.prom")
-    cn.text = _scrape("connect-scrape.prom")
+    cn.text = _scrape("relay-scrape.prom")
     try:
         si_url = f"http://127.0.0.1:{si.server_port}/metrics"
         cn_url = f"http://127.0.0.1:{cn.server_port}/metrics"

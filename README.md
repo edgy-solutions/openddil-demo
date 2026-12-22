@@ -26,8 +26,8 @@ The system uses the **Docker Compose Override Pattern** to separate production-r
 
 ## 🔌 Dynamic Ingress Configuration
 The system is designed for **Any Protocol Ingestion** without code changes. This is achieved via:
-- **Volume Injection**: The `./dynamic-mappings` directory is mounted into the Redpanda Connect container at `/mappings`.
-- **Resource Loading**: The container command `run -r "/mappings/*.yaml" /connect.yaml` tells the engine to watch and hot-reload all YAML files in that directory.
+- **Volume Injection**: The `./dynamic-mappings` directory is mounted into the Bento relay container at `/mappings`.
+- **Resource Loading**: The container command `run -r "/mappings/*.yaml" /relay.yaml` tells the engine to watch and hot-reload all YAML files in that directory.
 - **Resource Decoupling**: The main `openddil-base-connect.yaml` refers to a generic `resource: "sim_dis_mapping"`. This mapping is defined in the injected files, allowing you to swap out or add protocol translations (AIS, Link-16, etc.) by simply dropping a new YAML into the host directory.
 
 ## ✅ Verification: The Hero Scenario (v2.1)

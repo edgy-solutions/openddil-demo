@@ -11,10 +11,10 @@ Two kinds of producer ship from this repo to the chart.
    lists the chart passes (route `sink_topic`, assembler `output_topic`, intake `onward_topic`), so those sites
    read an attribute and carry `# produces: <manifest entry>` (entries separated by ';'). The second half of this
    file holds each annotation to the real config loader.
-2. Three Redpanda Connect pipelines the chart mounts (image warpstreamlabs/bento): openddil-base-connect.yaml,
+2. Three Bento pipelines the chart mounts (image warpstreamlabs/bento): openddil-base-connect.yaml,
    cm-intake.yaml, declaration-intake.yaml. They are config, so they are parsed: every output kafka /
-   kafka_franz topic, through switch / broker / fallback, must equal the key's topics. The other Connect files in
-   this repo (connect/, redpanda-connect*.yaml, benthos-ingest.yaml) are compose-only: the chart never mounts
+   kafka_franz topic, through switch / broker / fallback, must equal the key's topics. The other Bento files in
+   this repo (relay*.yaml, relay-ingest.yaml) are compose-only: the chart never mounts
    them, so they are out of scope here.
 """
 from __future__ import annotations
@@ -230,7 +230,7 @@ def test_annotations_equal_the_real_loaders(tmp_path, monkeypatch):
         assert _expand(templates) == held[key], f"{key}: annotation vs loaded config {sorted(held[key])}"
 
 
-# ---- Redpanda Connect pipelines ------------------------------------------------------------------------
+# ---- Bento pipelines ------------------------------------------------------------------------------
 CONNECT = {k: w["config"] for k, w in MANIFEST.items() if "config" in w}
 KAFKA_OUTPUTS = {"kafka", "kafka_franz", "redpanda"}
 NO_TOPIC = {"reject", "drop", "stdout", "sync_response", "processors", "label"}

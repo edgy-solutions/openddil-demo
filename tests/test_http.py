@@ -3,7 +3,7 @@ import json
 import time
 import copy
 
-URL = "http://redpanda-connect:9999/"
+URL = "http://relay-01:9999/"
 
 def send_payload(payload):
     data = json.dumps(payload).encode()

@@ -7,7 +7,7 @@ Silver topic (`raw-sensor-stream`) all behave correctly.
 ## Prerequisites
 
 - `docker compose up -d` from `openddil-demo/`, with the openddil-sensor-ingest
-  service, redpanda-connect (with `/ontology` mounted), redpanda-edge, and
+  service, relay-01 (with `/ontology` mounted), redpanda-edge, and
   redpanda-init all running.
 - Sidecar logs show `Listening on UDP 0.0.0.0:62040` and `Kafka producer ready`.
 - Python 3.11+ on the host (uses only stdlib + `requests`).
@@ -204,7 +204,7 @@ item: add it here, even if it isn't a test-runner item.
    `bridge-group-edge-NN` lag) — they're the same demo capability seen
    from two angles. 6c rewire scope.
 
-9. **HTTP diagnostic input attribution.** The `redpanda-connect-01` DIS
+9. **HTTP diagnostic input attribution.** The `relay-01` DIS
    mapper accepts diagnostic JSON on port 9999 (single-instance, host-
    mapped only on `-01`). Those messages don't carry `origin_node` from
    sensor-ingest, so the DIS-mapper Bloblang stamps
@@ -280,7 +280,7 @@ item: add it here, even if it isn't a test-runner item.
     partitions; (b) per-region brokers (resolves ADR-0023's known
     simplification — regional aggregators consume their own region's
     broker exclusively, no shared-topic fan-out); (c) a per-shared-
-    topic redpanda-connect splitter between cm-service/fusion and the
+    topic relay splitter between cm-service/fusion and the
     fan-in topics, doing the region filter once and producing N
     region-specific topics. None of these is needed today; flagged so
     a future scaling review doesn't have to rediscover the trade-off.

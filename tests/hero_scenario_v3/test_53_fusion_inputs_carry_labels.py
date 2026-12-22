@@ -125,7 +125,7 @@ SUBSCRIPTIONS_URL = "http://localhost:9070/subscriptions"
 # there, not from the repo working tree: the assembled copy is the one the
 # ingress mapper reads, and the gap between the two is the defect that
 # started this arc.
-DECLARATION_CONTAINER = "openddil-demo-redpanda-connect-01"
+DECLARATION_CONTAINER = "openddil-demo-relay-01"
 DECLARATION_PATH = "/ontology/releasability.yaml"
 
 # Injection targets. The declared one must appear in the declaration; the

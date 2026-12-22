@@ -3,7 +3,7 @@ import json
 import time
 import copy
 
-# Target: Redpanda Connect UDP Ingress
+# Target: Bento relay UDP Ingress
 UDP_IP = "socat-bridge"
 UDP_PORT = 62040
 
