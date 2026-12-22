@@ -296,7 +296,8 @@ def kafka_flush_setting(ctx):
     out = {"log_flush_interval_messages_env": env.get("KAFKA_LOG_FLUSH_INTERVAL_MESSAGES")}
     res = ConfigResource(ConfigResource.Type.BROKER, "1")
     try:
-        entries = make_admin().describe_configs([res], request_timeout=30)[res].result(timeout=60)
+        admin = make_admin()  # held until the result is in: a client that is dropped fails its futures with _DESTROY
+        entries = admin.describe_configs([res], request_timeout=30)[res].result(timeout=60)
         entry = entries.get("log.flush.interval.messages")
         out["log_flush_interval_messages"] = entry.value if entry is not None else None
     except Exception as e:

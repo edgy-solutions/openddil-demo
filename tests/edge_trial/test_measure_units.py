@@ -469,25 +469,34 @@ class _FakeAdmin:
         self.entries, self.error, self.asked = entries, error, []
 
     def describe_configs(self, resources, request_timeout):
+        import weakref
         self.asked += resources
-        admin = self
+        admin = weakref.ref(self)  # like librdkafka: a future does not keep its client alive
 
         class Fut:
             def result(self, timeout):
-                if admin.error:
-                    raise admin.error
-                return admin.entries
+                a = admin()
+                if a is None:
+                    raise RuntimeError("_DESTROY: the client was dropped before the result")
+                if a.error:
+                    raise a.error
+                return a.entries
         return {r: Fut() for r in resources}
 
 
 def test_kafka_flush_setting_reads_the_broker_over_the_client_listener(monkeypatch):
     from confluent_kafka.admin import ConfigResource
     entry = type("E", (), {"value": "1"})()
-    admin = _FakeAdmin(entries={"log.flush.interval.messages": entry})
-    monkeypatch.setattr(measure, "make_admin", lambda: admin)
+    asked = []
+
+    def make():  # a fresh client each call, held only by the caller, as make_admin's is
+        a = _FakeAdmin(entries={"log.flush.interval.messages": entry})
+        a.asked = asked
+        return a
+    monkeypatch.setattr(measure, "make_admin", make)
     out = measure.kafka_flush_setting(_FlushCtx())
     assert out == {"log_flush_interval_messages_env": "1", "log_flush_interval_messages": "1"}
-    assert [(r.restype, r.name) for r in admin.asked] == [(ConfigResource.Type.BROKER, "1")]
+    assert [(r.restype, r.name) for r in asked] == [(ConfigResource.Type.BROKER, "1")]
 
 
 def test_kafka_flush_setting_falls_back_to_the_environment(monkeypatch):
