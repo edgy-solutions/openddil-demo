@@ -2,20 +2,20 @@
 Test 32 — DDIL disconnect raises the staleness banner.
 
 This test runs against the REAL DDIL mechanic (ADR-0021), not a UI
-simulation: it disables the toxiproxy hq-link proxy — a genuine WAN sever —
+simulation: it disables all three toxiproxy uplink proxies — a genuine WAN sever —
 and asserts the HQ view raises its "SYSTEM FREEZE / ALL LINKS DOWN"
-overlay within 30s. In compose every link into HQ crosses the one hq-link
-proxy, so this one cut takes down every link HQ monitors -- the only
+overlay within 30s. In compose each edge's link into HQ crosses its own
+proxy, so cutting all three takes down every link HQ monitors -- the only
 condition under which HQ, which has no uplink, freezes. The path under
 test is end-to-end:
 
-    sever toxiproxy hq-link
+    sever all three toxiproxy uplinks
       -> no child tier's heartbeat reaches redpanda-hq
       -> every link_status row HQ watches reads down
       -> ElectricSQL syncs the rows
       -> HqApp renders the freeze overlay
 
-The hq-link is always restored afterwards (severed_hq_link context manager
+All three uplinks are always restored afterwards (severed_hq_link context manager
 + run_ui_test backstop), so this test cannot leave the pipeline severed
 for the tests that follow it.
 
@@ -53,7 +53,7 @@ def body(page) -> str:
             state="visible"
         )
 
-    return "real toxiproxy hq-link sever raised the HQ SYSTEM FREEZE banner within 30s"
+    return "real sever of all three toxiproxy uplinks raised the HQ SYSTEM FREEZE banner within 30s"
 
 
 if __name__ == "__main__":

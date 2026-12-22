@@ -179,7 +179,7 @@ def window_high_watermark() -> int | None:
     """Total records on asset-telemetry-windows, or None if unreadable.
 
     Read with rpk INSIDE the broker container. The host cannot reach this
-    cluster's group coordinator: :19092 advertises `toxiproxy:8474`, which
+    cluster's group coordinator: :19092 advertises `redpanda-hq:19092`, which
     resolves only on the compose network. A reader that quietly returned
     nothing here would report "no windows produced" for a network fact,
     which is the same shape of mistake as the one this whole test exists

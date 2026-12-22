@@ -2,12 +2,12 @@
 Test 33 — DDIL reconnect clears the staleness banner.
 
 The companion to test 32, against the same real DDIL mechanic (ADR-0021).
-It severs the toxiproxy hq-link, confirms the HQ view raises the
+It severs all three toxiproxy uplinks, confirms the HQ view raises the
 "SYSTEM FREEZE" overlay, then RESTORES the link and asserts the overlay
 clears within 30s — proving the buffer drains and live updates resume,
 not just that the sever is detectable.
 
-    restore toxiproxy hq-link
+    restore all three toxiproxy uplinks
       -> child tiers' heartbeats reach redpanda-hq again
       -> the link_status rows read up again
       -> ElectricSQL syncs the rows
@@ -52,7 +52,7 @@ def body(page) -> str:
         state="visible"
     )
 
-    return "real toxiproxy hq-link restore cleared the HQ SYSTEM FREEZE banner within 30s"
+    return "real restore of all three toxiproxy uplinks cleared the HQ SYSTEM FREEZE banner within 30s"
 
 
 if __name__ == "__main__":

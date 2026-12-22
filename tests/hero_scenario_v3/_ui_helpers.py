@@ -6,7 +6,7 @@ frontend (http://127.0.0.1:3017) and assert that:
   - the three role views (maintainer / regional / HQ) render real pipeline
     data from the ElectricSQL shapes,
   - the DDIL sever/restore staleness banner fires against the *real*
-    toxiproxy hq-link mechanic (not a UI simulation), and
+    toxiproxy uplink mechanic (not a UI simulation), and
   - every DEMO_MOCK component self-identifies with its banner (ADR-0017).
 
 Playwright + a Chromium binary are an OPTIONAL dev dependency. If either is
@@ -36,7 +36,8 @@ FRONTEND_URL  = "http://127.0.0.1:3017"
 # the tests hit it directly so a UI test failure can't be confused with an
 # nginx-proxy failure.
 TOXIPROXY_API = "http://127.0.0.1:8475"
-HQ_LINK_PROXY = "hq-link"
+# One severable proxy per edge uplink (ADR-0021). HQ has no uplink.
+UPLINK_PROXIES = ("uplink-edge-01", "uplink-edge-02", "uplink-edge-03")
 
 DEFAULT_TIMEOUT_MS = 15_000
 
@@ -62,12 +63,19 @@ def frontend_reachable(timeout_s: int = 5) -> bool:
 
 
 # ---------------------------------------------------------------------------
-# toxiproxy hq-link control (the real DDIL sever mechanic — see ADR-0021)
+# toxiproxy uplink control (the real DDIL sever mechanic — see ADR-0021)
 # ---------------------------------------------------------------------------
-def _toxiproxy_post(enabled: bool) -> None:
+def _proxy_name(edge_id: str) -> str:
+    name = f"uplink-{edge_id}"
+    if name not in UPLINK_PROXIES:
+        raise ValueError(f"unknown edge id {edge_id!r}")
+    return name
+
+
+def _toxiproxy_post(proxy: str, enabled: bool) -> None:
     body = json.dumps({"enabled": enabled}).encode()
     req = urllib.request.Request(
-        f"{TOXIPROXY_API}/proxies/{HQ_LINK_PROXY}",
+        f"{TOXIPROXY_API}/proxies/{proxy}",
         data=body, method="POST",
         headers={"Content-Type": "application/json"},
     )
@@ -76,36 +84,58 @@ def _toxiproxy_post(enabled: bool) -> None:
             raise RuntimeError(f"toxiproxy returned HTTP {resp.getcode()}")
 
 
-def hq_link_enabled() -> bool:
-    """Current enabled-state of the hq-link proxy, straight from toxiproxy."""
+def uplink_enabled(edge_id: str) -> bool:
+    """Current enabled-state of one edge's uplink proxy, straight from
+    toxiproxy."""
+    proxy = _proxy_name(edge_id)
     try:
         with urllib.request.urlopen(
-            f"{TOXIPROXY_API}/proxies/{HQ_LINK_PROXY}", timeout=5
+            f"{TOXIPROXY_API}/proxies/{proxy}", timeout=5
         ) as resp:
             return bool(json.loads(resp.read()).get("enabled", False))
     except (urllib.error.URLError, OSError, json.JSONDecodeError) as e:
-        raise UiUnavailable(f"toxiproxy hq-link not reachable: {e}") from e
+        raise UiUnavailable(f"toxiproxy {proxy} not reachable: {e}") from e
+
+
+def hq_link_enabled() -> bool:
+    """True only when every uplink proxy is enabled."""
+    return all(uplink_enabled(p[len("uplink-"):]) for p in UPLINK_PROXIES)
+
+
+def sever_uplink(edge_id: str) -> None:
+    """Disable one edge's uplink proxy. That edge's bridge can no longer
+    reach redpanda-hq; the other edges are unaffected."""
+    _toxiproxy_post(_proxy_name(edge_id), False)
+
+
+def restore_uplink(edge_id: str) -> None:
+    """Re-enable one edge's uplink proxy. Idempotent."""
+    _toxiproxy_post(_proxy_name(edge_id), True)
 
 
 def sever_hq_link() -> None:
-    """Disable the toxiproxy hq-link proxy — a total WAN sever. The
-    edge-hq-bridge can no longer reach redpanda-hq, `bridge-group` lag
-    climbs, and the projector's edge-buffer monitor flips
+    """Disable all three uplink proxies — a total WAN sever. HQ freezes
+    only when every link it monitors is down, so the HQ-wide tests cut
+    them all. The bridges can no longer reach redpanda-hq, `bridge-group`
+    lag climbs, and the projector's edge-buffer monitor flips
     `edge_buffer_status.hq_link_severed` true."""
-    _toxiproxy_post(False)
+    for proxy in UPLINK_PROXIES:
+        _toxiproxy_post(proxy, False)
 
 
 def restore_hq_link() -> None:
-    """Re-enable the hq-link proxy. Idempotent — enabling an already-enabled
-    proxy is a harmless no-op, so this doubles as a defensive reset."""
-    _toxiproxy_post(True)
+    """Re-enable all three uplink proxies. Idempotent — enabling an
+    already-enabled proxy is a harmless no-op, so this doubles as a
+    defensive reset."""
+    for proxy in UPLINK_PROXIES:
+        _toxiproxy_post(proxy, True)
 
 
 @contextlib.contextmanager
 def severed_hq_link() -> Iterator[None]:
-    """Sever the hq-link for the duration of the block, then ALWAYS restore
-    it — even if the block raises. Tests 32/33 must never leave the link
-    severed for the tests that follow them in run_all.py."""
+    """Sever all three uplinks for the duration of the block, then ALWAYS
+    restore them — even if the block raises. Tests 32/33 must never leave
+    a link severed for the tests that follow them in run_all.py."""
     sever_hq_link()
     try:
         yield
@@ -199,7 +229,7 @@ def run_ui_test(name: str, body: Callable[[object], str]) -> None:
                                           timeout — the view did not render
                                           what the test required)
 
-    As a defensive backstop, the hq-link proxy is restored after every UI
+    As a defensive backstop, all three uplink proxies are restored after every UI
     test: tests 32/33 restore it themselves via `severed_hq_link()`, but a
     hard crash mid-block must not leave the pipeline severed for whatever
     runs next.

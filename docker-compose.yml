@@ -125,15 +125,17 @@ services:
       - --node-id
       - '1'
       - --kafka-addr
-      - PLAINTEXT://0.0.0.0:19092,OUTSIDE://0.0.0.0:19093
-      # The PLAINTEXT listener ADVERTISES the toxiproxy address, not its
-      # own (Phase 4c.5). The edge-hq-bridge bootstraps via toxiproxy:8474,
-      # and a Kafka client then connects directly to whatever address the
-      # broker advertises — so for toxiproxy to actually mediate produce
-      # traffic (and for the DDIL sever to be real), the broker must
-      # advertise toxiproxy:8474. The bridge is redpanda-hq's only client.
+      - PLAINTEXT://0.0.0.0:19092,OUTSIDE://0.0.0.0:19093,uplink_0://0.0.0.0:18400,uplink_1://0.0.0.0:18401,uplink_2://0.0.0.0:18402
+      # PLAINTEXT advertises the broker's own address, so every HQ-local
+      # client (projector, hub, egress, simulators, rpk) talks to it
+      # directly and never crosses a proxy. Each edge uplink has its own
+      # listener (uplink_N, 18400 + N) that advertises the toxiproxy
+      # address instead: an edge bridge bootstraps through its proxy, and
+      # because the broker hands back that same proxy address, all of its
+      # produce traffic really crosses it. Severing one proxy cuts exactly
+      # one edge. The uplink ports are not published to the host.
       - --advertise-kafka-addr
-      - PLAINTEXT://toxiproxy:8474,OUTSIDE://localhost:19093
+      - PLAINTEXT://redpanda-hq:19092,OUTSIDE://localhost:19093,uplink_0://toxiproxy:18400,uplink_1://toxiproxy:18401,uplink_2://toxiproxy:18402
     ports:
       - "19092:19092"
       - "19093:19093"
@@ -531,33 +533,25 @@ services:
       - "8475:8475" # API port
     volumes:
       - ./toxiproxy.json:/etc/toxiproxy.json
-    # `-config` was missing before Phase 4c.5 — toxiproxy.json was mounted
-    # but never loaded, so the hq-link proxy did not exist at runtime and
-    # the DDIL sever demo was a no-op. Loading the config registers
-    # hq-link (edge -> redpanda-hq:19092) so the WAN sever is real.
-    #
-    # ADR-0023 Phase 6a: kept at ONE proxy (the existing hq-link on 8474)
-    # rather than expanding to 3 per-edge proxies, because per-edge
-    # severability at the bridge transport requires per-edge HQ broker
-    # listeners (redpanda-hq advertises ONE address; with 3 proxies, all
-    # bridges still end up routing follow-up traffic through whatever the
-    # broker advertises — same convincing-fake failure mode ADR-0021 §The
-    # runtime-verification lesson describes). 6a ships cluster-tier
-    # severability ("sever the link, all bridges stop"); true per-edge
-    # severability is 6c rewire alongside the UI multi-edge toggle work.
+    # `-config` loads toxiproxy.json, which registers one proxy per edge
+    # uplink (ADR-0021, one severable proxy per uplink):
+    #   uplink-edge-01  18400 -> redpanda-hq:18400 (listener uplink_0)
+    #   uplink-edge-02  18401 -> redpanda-hq:18401 (listener uplink_1)
+    #   uplink-edge-03  18402 -> redpanda-hq:18402 (listener uplink_2)
+    # Each edge bridge writes through its own proxy, so each edge can be
+    # severed on its own; HQ freezes only when all three are down. HQ has
+    # no uplink and no proxy.
     command: -host 0.0.0.0 -port 8475 -config /etc/toxiproxy.json
 
   # =============================================================================
   # Edge -> HQ bridges (Phase 4c.5 / ADR-0023 Phase 6a)
   # =============================================================================
   # Three bridges, one per edge, each with its own consumer-group name so
-  # per-edge bridge-group lag is readable in rpk. All three currently write
-  # through the single toxiproxy hq-link proxy — true per-edge severability
-  # at the bridge transport requires per-edge HQ broker listeners
-  # (deferred to 6c rewire alongside the UI multi-edge toggle work). For
-  # 6a the demonstrated severability is cluster-tier ("sever the link,
-  # all 3 edges' bridges stop"); per-edge attribution on the read-model
-  # side is verified via the EDGE ATTRIBUTION panel which reads
+  # per-edge bridge-group lag is readable in rpk. Each writes through its
+  # own toxiproxy proxy (uplink-edge-0N on 18400 + N-1) to its own
+  # redpanda-hq listener, so one edge's link can be severed without
+  # touching the others. Per-edge attribution on the read-model side is
+  # verified via the EDGE ATTRIBUTION panel which reads
   # telemetry_latest_state.edge_id directly (independent path).
   edge-hq-bridge-01:
     image: docker.redpanda.com/redpandadata/connect:latest
@@ -1705,6 +1699,8 @@ services:
       OPENDDIL_TOPAZ_URL:     http://topaz:8383
       OPENDDIL_MANUAL_QA_URL: http://manual-qa-stub:8099/ask
       LOG_LEVEL:              INFO
+      OPENDDIL_WAN_CONTROL_URL: http://toxiproxy:8475
+      OPENDDIL_WAN_CHILDREN:    edge-01,edge-02,edge-03
     volumes:
       - ./gateway:/app/gateway:ro
     depends_on:

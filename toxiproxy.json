@@ -1,8 +1,20 @@
 [
   {
-    "name": "hq-link",
-    "listen": "0.0.0.0:8474",
-    "upstream": "redpanda-hq:19092",
+    "name": "uplink-edge-01",
+    "listen": "0.0.0.0:18400",
+    "upstream": "redpanda-hq:18400",
+    "enabled": true
+  },
+  {
+    "name": "uplink-edge-02",
+    "listen": "0.0.0.0:18401",
+    "upstream": "redpanda-hq:18401",
+    "enabled": true
+  },
+  {
+    "name": "uplink-edge-03",
+    "listen": "0.0.0.0:18402",
+    "upstream": "redpanda-hq:18402",
     "enabled": true
   }
 ]
