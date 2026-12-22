@@ -864,6 +864,23 @@ def test_run_isolated_starts_a_fresh_interpreter():
         del measure._isolated_probe
 
 
+def _fitcheck_child_view(arg):
+    # What _fitcheck_run sees in the child, up to the point where it would start the load.
+    from edge_trial import run
+    ns, phases = arg
+    measure._install_fitcheck_phases(phases)
+    return ns.container, ns.phases, run.PHASE_LISTS[ns.phases](ns)
+
+
+def test_fitcheck_args_and_phases_reach_the_spawned_child():
+    # The child gets its arguments by pickling, and imports the runner afresh: a phase list set in
+    # the parent is not there, so it travels with the arguments.
+    ns = measure._fitcheck_namespace("broker-x", "/nonexistent/fitcheck")
+    phases = [{"name": "steady", "mult": 1.0, "bridge": True, "max_s": 5}]
+    assert measure.run_isolated(_fitcheck_child_view, (ns, phases)) == (
+        ("broker-x", "fitcheck", phases), None)
+
+
 def test_run_isolated_survives_a_segfault(capfd):
     summary, err = measure.run_isolated(_segfaults, None)
     assert summary is None

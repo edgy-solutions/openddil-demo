@@ -1585,7 +1585,9 @@ def run_isolated(fn, arg):
 
     The child is spawned, not forked: the Kafka client library is not fork-safe, and the meter has
     just used an admin client (the flush-setting read in fresh()) whose threads may still be closing.
-    A forked child starts from a copy of that state. fn must be importable by name.
+    A forked child starts from a copy of that state. fn and arg go to the child by pickling: fn must
+    be importable by name, and arg built from picklable types. The child imports every module
+    afresh, so state the parent set on a module is not there; pass it in arg.
     """
     import multiprocessing as mp
     import signal
@@ -1613,8 +1615,29 @@ def run_isolated(fn, arg):
     return None, f"runner exited with code {code} and no result"
 
 
-def s8_fitcheck(ctx, res):
+def _fitcheck_namespace(container, out):
+    """The load runner's arguments for the fit check, as a Namespace so they pickle to the child."""
+    import argparse
+    return argparse.Namespace(bootstrap=BOOTSTRAP, scenario="medium", mode="refined", mapping="as-built",
+                              phases="fitcheck", workers=2, retention="today", disk_bytes=None, container=container,
+                              out=out, reuse=False, keep=False, filler="random", producer_conf=None, link_mbit=10.0)
+
+
+def _install_fitcheck_phases(phases):
     from . import run as runner
+    runner.PHASE_LISTS["fitcheck"] = lambda a: phases
+
+
+def _fitcheck_run(arg):
+    """In the spawned child: install the fit check's phase list (a fresh interpreter has only the
+    built-in ones), then run the load."""
+    from . import run as runner
+    ns, phases = arg
+    _install_fitcheck_phases(phases)
+    return runner.run(ns)
+
+
+def s8_fitcheck(ctx, res):
     p = ctx.prof
     mib = fit_ram_mib(ctx.m)
     if mib is None:
@@ -1626,13 +1649,9 @@ def s8_fitcheck(ctx, res):
     phases = [{"name": "steady", "mult": 1.0, "bridge": True, "max_s": p["fit_steady_s"]},
               {"name": "cut", "mult": 1.0, "bridge": False, "max_s": p["fit_cut_s"]},
               {"name": "restore", "mult": 1.0, "bridge": True, "max_s": p["fit_restore_s"], "until": "caught_up"}]
-    runner.PHASE_LISTS["fitcheck"] = lambda a: phases
-    ns = type("A", (), dict(bootstrap=BOOTSTRAP, scenario="medium", mode="refined", mapping="as-built", phases="fitcheck",
-                            workers=2, retention="today", disk_bytes=None, container=ctx.cand["containers"]["broker"],
-                            out=str(ctx.out / "fitcheck"), reuse=False, keep=False, filler="random", producer_conf=None,
-                            link_mbit=10.0))()
+    ns = _fitcheck_namespace(ctx.cand["containers"]["broker"], str(ctx.out / "fitcheck"))
     res.update(mem_limit=limit, computed_ram_mib=mib)
-    summary, err = run_isolated(runner.run, ns)
+    summary, err = run_isolated(_fitcheck_run, (ns, phases))
     if err:
         res["run_error"] = err
     inspect = {}
