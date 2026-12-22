@@ -70,13 +70,48 @@ jobs:
           echo "tags=$T" >> "$GITHUB_OUTPUT"
 
       - name: Build and push frontend
+        id: build
         uses: docker/build-push-action@v4
         with:
           context: ./frontend
           file: ./frontend/Dockerfile
           push: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+          load: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
           tags: ${{ steps.tags.outputs.tags }}
           target: production
+
+      # The pushed digest when this run pushed; otherwise the image the build
+      # step loaded into the local daemon.
+      - name: Pick SBOM image reference for frontend
+        id: sbomref
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          TAGS: ${{ steps.tags.outputs.tags }}
+        run: |
+          first="${TAGS%%,*}"
+          if docker image inspect "$first" > /dev/null 2>&1; then
+            echo "image=$first" >> "$GITHUB_OUTPUT"
+          elif [ -n "$DIGEST" ]; then
+            echo "image=${first%:*}@$DIGEST" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::no image to scan: nothing was loaded and no digest was pushed"
+            exit 1
+          fi
+
+      - name: Generate CycloneDX SBOM for frontend
+        uses: anchore/sbom-action@v0.24.4
+        with:
+          image: ${{ steps.sbomref.outputs.image }}
+          format: cyclonedx-json
+          output-file: sbom-frontend.cdx.json
+          upload-artifact: false
+          upload-release-assets: false
+
+      - name: Upload SBOM for frontend
+        uses: actions/upload-artifact@v4
+        with:
+          name: sbom-frontend.cdx.json
+          path: sbom-frontend.cdx.json
 
   build-simulator:
     runs-on: ubuntu-latest
@@ -118,13 +153,48 @@ jobs:
           echo "tags=$T" >> "$GITHUB_OUTPUT"
 
       - name: Build and push simulator
+        id: build
         uses: docker/build-push-action@v4
         with:
           context: ./simulator
           file: ./simulator/Dockerfile
           push: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+          load: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
           tags: ${{ steps.tags.outputs.tags }}
           target: production
+
+      # The pushed digest when this run pushed; otherwise the image the build
+      # step loaded into the local daemon.
+      - name: Pick SBOM image reference for simulator
+        id: sbomref
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          TAGS: ${{ steps.tags.outputs.tags }}
+        run: |
+          first="${TAGS%%,*}"
+          if docker image inspect "$first" > /dev/null 2>&1; then
+            echo "image=$first" >> "$GITHUB_OUTPUT"
+          elif [ -n "$DIGEST" ]; then
+            echo "image=${first%:*}@$DIGEST" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::no image to scan: nothing was loaded and no digest was pushed"
+            exit 1
+          fi
+
+      - name: Generate CycloneDX SBOM for simulator
+        uses: anchore/sbom-action@v0.24.4
+        with:
+          image: ${{ steps.sbomref.outputs.image }}
+          format: cyclonedx-json
+          output-file: sbom-simulator.cdx.json
+          upload-artifact: false
+          upload-release-assets: false
+
+      - name: Upload SBOM for simulator
+        uses: actions/upload-artifact@v4
+        with:
+          name: sbom-simulator.cdx.json
+          path: sbom-simulator.cdx.json
 
   # The TAK server image: taky==0.10, same version and same config file as
   # docker-compose.yml's compose-only tak-server service, baked in instead of
@@ -172,12 +242,47 @@ jobs:
           echo "tags=$T" >> "$GITHUB_OUTPUT"
 
       - name: Build and push tak-server
+        id: build
         uses: docker/build-push-action@v4
         with:
           context: ./egress/tak
           file: ./egress/tak/Dockerfile
           push: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+          load: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
           tags: ${{ steps.tags.outputs.tags }}
+
+      # The pushed digest when this run pushed; otherwise the image the build
+      # step loaded into the local daemon.
+      - name: Pick SBOM image reference for tak-server
+        id: sbomref
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          TAGS: ${{ steps.tags.outputs.tags }}
+        run: |
+          first="${TAGS%%,*}"
+          if docker image inspect "$first" > /dev/null 2>&1; then
+            echo "image=$first" >> "$GITHUB_OUTPUT"
+          elif [ -n "$DIGEST" ]; then
+            echo "image=${first%:*}@$DIGEST" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::no image to scan: nothing was loaded and no digest was pushed"
+            exit 1
+          fi
+
+      - name: Generate CycloneDX SBOM for tak-server
+        uses: anchore/sbom-action@v0.24.4
+        with:
+          image: ${{ steps.sbomref.outputs.image }}
+          format: cyclonedx-json
+          output-file: sbom-tak-server.cdx.json
+          upload-artifact: false
+          upload-release-assets: false
+
+      - name: Upload SBOM for tak-server
+        uses: actions/upload-artifact@v4
+        with:
+          name: sbom-tak-server.cdx.json
+          path: sbom-tak-server.cdx.json
 
   # The egress gate and its pane: one image, two commands (see the header of
   # egress/Dockerfile). It differs from the two jobs above in one way, and the
@@ -286,10 +391,45 @@ jobs:
           echo "tags=$T" >> "$GITHUB_OUTPUT"
 
       - name: Build, test and push egress
+        id: build
         uses: docker/build-push-action@v5
         with:
           context: .
           file: openddil-demo/egress/Dockerfile
           push: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+          load: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
           tags: ${{ steps.tags.outputs.tags }}
           target: runtime
+
+      # The pushed digest when this run pushed; otherwise the image the build
+      # step loaded into the local daemon.
+      - name: Pick SBOM image reference for egress
+        id: sbomref
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          TAGS: ${{ steps.tags.outputs.tags }}
+        run: |
+          first="${TAGS%%,*}"
+          if docker image inspect "$first" > /dev/null 2>&1; then
+            echo "image=$first" >> "$GITHUB_OUTPUT"
+          elif [ -n "$DIGEST" ]; then
+            echo "image=${first%:*}@$DIGEST" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::no image to scan: nothing was loaded and no digest was pushed"
+            exit 1
+          fi
+
+      - name: Generate CycloneDX SBOM for egress
+        uses: anchore/sbom-action@v0.24.4
+        with:
+          image: ${{ steps.sbomref.outputs.image }}
+          format: cyclonedx-json
+          output-file: sbom-egress.cdx.json
+          upload-artifact: false
+          upload-release-assets: false
+
+      - name: Upload SBOM for egress
+        uses: actions/upload-artifact@v4
+        with:
+          name: sbom-egress.cdx.json
+          path: sbom-egress.cdx.json
