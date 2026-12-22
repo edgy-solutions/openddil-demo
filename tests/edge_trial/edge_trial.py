@@ -1,0 +1,64 @@
+#!/usr/bin/env python3
+"""Edge trial harness, draft. See README.md.
+
+  edge_trial.py run --bootstrap H:P --scenario medium --mode refined --mapping as-built --phases smoke --workers 1
+  edge_trial.py mix --scenario medium
+"""
+import argparse
+import json
+import sys
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="edge_trial.py")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    r = sub.add_parser("run")
+    r.add_argument("--bootstrap", required=True, metavar="H:P")
+    r.add_argument("--scenario", default="medium")
+    r.add_argument("--mode", choices=["raw", "refined"], required=True)
+    r.add_argument("--mapping", choices=["as-built", "lane02-arithmetic"], default="as-built")
+    r.add_argument("--phases", choices=["smoke", "trial"], default="smoke")
+    r.add_argument("--workers", type=int, default=1)
+    r.add_argument("--retention", choices=["today", "proposed"], default="today")
+    r.add_argument("--disk-bytes", type=int, default=None)
+    r.add_argument("--container", default=None, help="container for docker stats (CPUPerc, MemUsage only)")
+    r.add_argument("--out", default=None)
+    r.add_argument("--reuse", action="store_true")
+    r.add_argument("--keep", action="store_true")
+    r.add_argument("--filler", choices=["random", "text"], default="random")
+    r.add_argument("--producer-conf", action="append", metavar="K=V", help="override a producer setting")
+    r.add_argument("--link-mbit", type=float, default=10.0, help="bridge link rate; 0 is unlimited")
+    t = r.add_argument_group("trial phases")
+    t.add_argument("--m", type=float, default=40.0, help="fill and disk-full multiplier M")
+    t.add_argument("--warm-s", type=int, default=600)
+    t.add_argument("--steady-s", type=int, default=900)
+    t.add_argument("--cut-s", type=int, default=3600)
+    t.add_argument("--cut-mult", type=float, default=1.0)
+    t.add_argument("--fill-bytes", type=int, default=None)
+    t.add_argument("--fill-max-s", type=int, default=None)
+    t.add_argument("--restore-limit-s", type=int, default=14400)
+    t.add_argument("--diskfull-limit-s", type=int, default=86400)
+    m = sub.add_parser("mix")
+    m.add_argument("--scenario", default="medium")
+    a = ap.parse_args(argv)
+
+    from edge_trial import mix  # the package next to this file
+
+    if a.cmd == "mix":
+        print(mix.table(mix.load_scenario(a.scenario)))
+        return 0
+    if a.retention == "proposed" and not a.disk_bytes:
+        ap.error("--retention proposed needs --disk-bytes")
+    from edge_trial import run as runner
+
+    sc = mix.load_scenario(a.scenario)
+    print(mix.table(sc), flush=True)
+    summary = runner.run(a)
+    for p in summary["phases"]:
+        print(json.dumps({k: p[k] for k in ("name", "duration_s", "multiplier", "produce_errors", "latency_ms",
+                                            "peak_bridge_lag", "generator_bound")}))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

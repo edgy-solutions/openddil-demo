@@ -1,0 +1,11 @@
+{
+  "name": "lane02-arithmetic",
+  "note": "Every type writes to a delete topic kept for seven days, which reproduces the 187 GB week. D keeps its P0 topic.",
+  "topics": {
+    "A": {"raw": "trial-a", "refined": "trial-a"},
+    "B": {"raw": "trial-b", "refined": "trial-b"},
+    "C": {"raw": "trial-c", "refined": "trial-c"},
+    "D": {"raw": "tactical-events", "refined": "tactical-events"},
+    "H": {"raw": "link-heartbeat", "refined": "link-heartbeat"}
+  }
+}
