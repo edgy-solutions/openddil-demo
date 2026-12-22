@@ -645,6 +645,16 @@ def test_redpanda_min_limit_covers_its_memory_flag(row):
     assert measure.CANDIDATES[row]["min_limit_mib"] >= mib + 512
 
 
+def test_kafka_min_limit_covers_its_heap():
+    # Kafka runs with a fixed heap, as Redpanda runs with a fixed --memory: scenario 8 must not start it
+    # under a limit smaller than the heap it was told to use.
+    env = _compose("kafka.yml")["services"]["broker"]["environment"]
+    xmx = [o for o in env["KAFKA_HEAP_OPTS"].split() if o.startswith("-Xmx")][0][4:]
+    assert xmx[-1] in "gm"
+    mib = int(xmx[:-1]) * (1024 if xmx[-1] == "g" else 1)
+    assert measure.CANDIDATES["kafka"]["min_limit_mib"] >= mib + 512
+
+
 def test_redpanda_edge_is_the_redpanda_row_at_edge_size():
     full, edge = _compose("redpanda.yml")["services"]["broker"], _compose("redpanda-edge.yml")["services"]["broker"]
     def arg(cmd, flag):

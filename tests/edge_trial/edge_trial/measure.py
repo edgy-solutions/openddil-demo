@@ -85,7 +85,7 @@ CANDIDATES = {
                               "size: --smp 1 --memory 1G, one CPU. Start arguments in run.json."},
     "kafka": {"name": "Apache Kafka (JVM, tuned small)", "version": "4.4.0", "compose": "kafka.yml", "reference": False,
               "containers": {"broker": "l03-ys-kafka-broker"}, "start_order": ["broker"],
-              "data": ("broker", "/var/lib/kafka/data"), "mem": "jcmd",
+              "data": ("broker", "/var/lib/kafka/data"), "mem": "jcmd", "min_limit_mib": 1536,  # -Xmx1g heap plus 512 MiB
               "note": KAFKA_NOTE},
     "kafka-native": {"name": "Apache Kafka native image (reference)", "version": "4.4.0", "compose": "kafka-native.yml",
                      "reference": True, "containers": {"broker": "l03-ys-kafka-native-broker"},
