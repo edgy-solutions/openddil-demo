@@ -8,7 +8,11 @@ from edge_trial import cgroup, fit, measure
 
 HERE = pathlib.Path(__file__).parent
 CG = HERE / "testdata" / "cgroup"
-SCHEMA_MD = pathlib.Path.home() / "packets" / "review" / "yardstick" / "SCHEMA.md"
+# The candidate file schema the writer must match, copied into the repo. The pins below change only
+# when the copy is updated on purpose; an edit to the schema upstream does not break this suite.
+SCHEMA_MD = HERE / "testdata" / "candidate-schema.md"
+SCHEMA_SHA256 = "ce39298f07bd850de515b6213253931f9b39be2a6feb0c08b5014377d7f5087f"
+SCHEMA_VERSION = "1"
 
 
 # ---- fit ---------------------------------------------------------------------
@@ -167,10 +171,21 @@ def test_units_are_decimal():
     assert d["drain_mb_s"] == 90.0
 
 
+def schema_version(text):
+    import re
+    m = re.search(r"^Schema version: (\S+)\s*$", text, re.M)
+    return m.group(1) if m else None
+
+
+def test_schema_copy_matches_pins():
+    import hashlib
+    data = SCHEMA_MD.read_bytes()
+    assert hashlib.sha256(data).hexdigest() == SCHEMA_SHA256
+    assert schema_version(data.decode()) == SCHEMA_VERSION
+
+
 def schema_fields():
-    text = SCHEMA_MD.read_text() if SCHEMA_MD.exists() else None
-    if text is None:
-        return None, None
+    text = SCHEMA_MD.read_text()
     import re
     req, opt = [], []
     cur = req
@@ -190,9 +205,9 @@ def test_writer_keys_match_schema():
     assert "measured_on" not in doc
     assert len(measure.SCHEMA_FIELDS) == 12 and len(measure.OPTIONAL_FIELDS) == 13
     req, opt = schema_fields()
-    if req:  # lane 02's file, when present on this machine
-        assert set(req) == set(measure.SCHEMA_FIELDS)
-        assert set(opt) - {"measured_on"} == set(measure.OPTIONAL_FIELDS)
+    assert req and opt
+    assert set(req) == set(measure.SCHEMA_FIELDS)
+    assert set(opt) - {"measured_on"} == set(measure.OPTIONAL_FIELDS)
     json.dumps(doc)
 
 
