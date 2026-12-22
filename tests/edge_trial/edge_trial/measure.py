@@ -285,27 +285,24 @@ class Ctx:
 
 
 def kafka_flush_setting(ctx):
-    """Effective log.flush.interval.messages from the running broker; the environment value if the tool is missing."""
+    """Effective log.flush.interval.messages from the running broker, read with DescribeConfigs over the client listener.
+
+    Not with kafka-configs.sh inside the container: the broker advertises the host address, so a tool inside the
+    container that bootstraps on localhost is sent to an address it cannot reach and retries until it times out.
+    """
+    from confluent_kafka.admin import ConfigResource
     env = ((json.loads(ctx.compose("config", "--format", "json").stdout).get("services", {}).get("broker") or {})
            .get("environment") or {})
     out = {"log_flush_interval_messages_env": env.get("KAFKA_LOG_FLUSH_INTERVAL_MESSAGES")}
-    for tool in ("/opt/kafka/bin/kafka-configs.sh", "kafka-configs.sh"):
-        r = ctx.exec("broker", f"{tool} --bootstrap-server localhost:9092 --entity-type brokers --entity-name 1 "
-                               "--describe --all", check=False)
-        if r.returncode == 0:
-            out["log_flush_interval_messages"] = parse_kafka_config(r.stdout, "log.flush.interval.messages")
-            return out
-    out["log_flush_interval_messages"] = None
-    out["note"] = "kafka-configs.sh not found in the image; only the environment value is recorded."
+    res = ConfigResource(ConfigResource.Type.BROKER, "1")
+    try:
+        entries = make_admin().describe_configs([res], request_timeout=30)[res].result(timeout=60)
+        entry = entries.get("log.flush.interval.messages")
+        out["log_flush_interval_messages"] = entry.value if entry is not None else None
+    except Exception as e:
+        out["log_flush_interval_messages"] = None
+        out["note"] = f"DescribeConfigs failed ({type(e).__name__}: {e}); only the environment value is recorded."
     return out
-
-
-def parse_kafka_config(text, key):
-    for ln in text.splitlines():
-        ln = ln.strip()
-        if ln.startswith(key + "="):
-            return ln.split("=", 1)[1].split()[0]
-    return None
 
 
 def broker_mem(ctx):

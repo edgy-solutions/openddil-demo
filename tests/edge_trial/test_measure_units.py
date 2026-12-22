@@ -458,10 +458,44 @@ def test_topic_with_write_caching_on_fails():
         measure.check_topics_write_caching(FakeCtx("false", {"a": "false", "b": "true"}), ["a", "b"])
 
 
-def test_kafka_config_parser():
-    assert measure.parse_kafka_config("  log.flush.interval.messages=1 sensitive=false synonyms={}\n",
-                                      "log.flush.interval.messages") == "1"
-    assert measure.parse_kafka_config("x=1\n", "log.flush.interval.messages") is None
+class _FlushCtx:
+    def compose(self, *args):
+        doc = {"services": {"broker": {"environment": {"KAFKA_LOG_FLUSH_INTERVAL_MESSAGES": "1"}}}}
+        return type("R", (), {"stdout": json.dumps(doc)})()
+
+
+class _FakeAdmin:
+    def __init__(self, entries=None, error=None):
+        self.entries, self.error, self.asked = entries, error, []
+
+    def describe_configs(self, resources, request_timeout):
+        self.asked += resources
+        admin = self
+
+        class Fut:
+            def result(self, timeout):
+                if admin.error:
+                    raise admin.error
+                return admin.entries
+        return {r: Fut() for r in resources}
+
+
+def test_kafka_flush_setting_reads_the_broker_over_the_client_listener(monkeypatch):
+    from confluent_kafka.admin import ConfigResource
+    entry = type("E", (), {"value": "1"})()
+    admin = _FakeAdmin(entries={"log.flush.interval.messages": entry})
+    monkeypatch.setattr(measure, "make_admin", lambda: admin)
+    out = measure.kafka_flush_setting(_FlushCtx())
+    assert out == {"log_flush_interval_messages_env": "1", "log_flush_interval_messages": "1"}
+    assert [(r.restype, r.name) for r in admin.asked] == [(ConfigResource.Type.BROKER, "1")]
+
+
+def test_kafka_flush_setting_falls_back_to_the_environment(monkeypatch):
+    monkeypatch.setattr(measure, "make_admin", lambda: _FakeAdmin(error=RuntimeError("no broker")))
+    out = measure.kafka_flush_setting(_FlushCtx())
+    assert out["log_flush_interval_messages_env"] == "1"
+    assert out["log_flush_interval_messages"] is None
+    assert "RuntimeError: no broker" in out["note"]
 
 
 # ---- scenario 5 in parts (--cpu-modes) ---------------------------------------------
