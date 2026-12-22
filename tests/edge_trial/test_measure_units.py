@@ -736,3 +736,59 @@ def test_end_offsets_gives_up_at_the_deadline(monkeypatch):
     with pytest.raises(KafkaException):
         measure.end_offsets(["t"], timeout_s=0.2, retry_every_s=0.05)
     assert 1 < fake.calls < 10
+
+
+# Scenario 8 runs the load in a forked child, so a client-library crash ends that run and not the meter.
+def _returns(x):
+    return {"twice": x * 2}
+
+
+def _raises(x):
+    raise RuntimeError(f"no broker for {x}")
+
+
+def _segfaults(x):
+    import os
+    import signal
+    os.kill(os.getpid(), signal.SIGSEGV)
+
+
+def _leaves_a_worker_then_segfaults(path):
+    import os
+    import signal
+    import subprocess
+    worker = subprocess.Popen(["sleep", "60"])
+    pathlib.Path(path).write_text(str(worker.pid))
+    os.kill(os.getpid(), signal.SIGSEGV)
+
+
+def test_run_isolated_returns_the_result():
+    assert measure.run_isolated(_returns, 21) == ({"twice": 42}, None)
+
+
+def test_run_isolated_reports_an_exception():
+    assert measure.run_isolated(_raises, "s8") == (None, "RuntimeError: no broker for s8")
+
+
+def test_run_isolated_survives_a_segfault():
+    summary, err = measure.run_isolated(_segfaults, None)
+    assert summary is None
+    assert err == "runner died with signal 11 (SIGSEGV)"
+
+
+def test_run_isolated_kills_what_the_child_left_running(tmp_path):
+    import os
+    import time
+    pid_file = tmp_path / "worker.pid"
+    _, err = measure.run_isolated(_leaves_a_worker_then_segfaults, str(pid_file))
+    assert err.startswith("runner died with signal 11")
+    pid = int(pid_file.read_text())
+    deadline = time.time() + 5
+    while time.time() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.05)
+    else:
+        pytest.fail("the child's worker outlived it")

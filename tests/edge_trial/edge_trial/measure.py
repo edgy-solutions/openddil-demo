@@ -1567,6 +1567,47 @@ def fit_ram_mib(m):
     return p["mem_baseline_mib"] + p["mem_per_partition_mib"] * EDGE_PARTITIONS + p["mem_per_connection_mib"] * EDGE_CONNECTIONS
 
 
+def run_isolated(fn, arg):
+    """Run fn(arg) in a forked child that leads its own process group.
+
+    Returns (result, error). A broker killed under load can take the Kafka client library down with
+    a segfault; in a child that ends one run, not the measuring process, and the caller can still
+    read the broker's OOM state. The child's group, its load workers included, is killed afterwards.
+    """
+    import multiprocessing as mp
+    import signal
+    reader, writer = mp.get_context("fork").Pipe(duplex=False)
+
+    def child():
+        os.setsid()
+        try:
+            out = ("ok", fn(arg))
+        except BaseException as e:
+            out = ("error", f"{type(e).__name__}: {e}")
+        writer.send(out)
+
+    proc = mp.get_context("fork").Process(target=child)
+    proc.start()
+    writer.close()
+    try:
+        kind, value = reader.recv()
+    except EOFError:
+        kind, value = None, None
+    proc.join()
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+    if kind == "ok":
+        return value, None
+    if kind == "error":
+        return None, value
+    code = proc.exitcode
+    if code is not None and code < 0:
+        return None, f"runner died with signal {-code} ({signal.Signals(-code).name})"
+    return None, f"runner exited with code {code} and no result"
+
+
 def s8_fitcheck(ctx, res):
     from . import run as runner
     p = ctx.prof
@@ -1586,11 +1627,9 @@ def s8_fitcheck(ctx, res):
                             out=str(ctx.out / "fitcheck"), reuse=False, keep=False, filler="random", producer_conf=None,
                             link_mbit=10.0))()
     res.update(mem_limit=limit, computed_ram_mib=mib)
-    summary = None
-    try:
-        summary = runner.run(ns)
-    except BaseException as e:
-        res["run_error"] = f"{type(e).__name__}: {e}"
+    summary, err = run_isolated(runner.run, ns)
+    if err:
+        res["run_error"] = err
     inspect = {}
     for role, name in ctx.cand["containers"].items():
         r = dk("inspect", "-f", "{{.State.OOMKilled}} {{.RestartCount}}", name, check=False)
