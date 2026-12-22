@@ -61,7 +61,7 @@ export default function HqHeader({ linkControl }: HqHeaderProps) {
   const childIds = linkControl.status === 'off'
     ? Array.from(linkRows.links.keys()).sort()
     : linkControl.children.map((c) => c.id);
-  const lag = status?.bridge_group_lag ?? 0;
+  const lag = status ? status.bridge_group_lag : null;
   const probeDown = status != null && !status.probe_healthy;
 
   const rollupIds = childIds.filter((id) => childLinkShape(id) === 'rollup');

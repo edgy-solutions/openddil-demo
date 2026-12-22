@@ -535,7 +535,8 @@ export default function TheaterReadinessPosture() {
     [tiers, fobs, linkRows.links, nowMs, tierSites],
   );
   const totalLinks = topo.edges.length;
-  const linkCounts = topo.counts;
+  // Null until the link_status shape has synced: not yet known, not zero.
+  const linkCounts = linkRows.isLoading && !linkRows.isError ? null : topo.counts;
   // The panel goes red only when nothing is reachable, not on one bad link.
   const severed = totalLinks > 0 && topo.edges.every((e) => e.state === 'down' || e.state === 'unreachable');
   // Scene [x, z] per drawn node; HQ is at its configured location, else the origin.

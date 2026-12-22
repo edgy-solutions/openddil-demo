@@ -7,6 +7,7 @@ import { vi } from 'vitest';
 import type { TelemetryWindows } from '../../../hooks/useTelemetryWindows';
 
 let WINDOWS: TelemetryWindows[] = [];
+let WINDOWS_LOADING = false;
 let FLEET: { region_id: string | null; posture_status: string }[] = [];
 const region = (id: string) => ({
   region_id: id, nominal: 1, degraded: 0, critical: 0, non_operational: 0,
@@ -19,7 +20,7 @@ vi.mock('../../../hooks', () => ({
     data: [region('region-east'), region('region-west')],
     isLoading: false,
   }),
-  useAllTelemetryWindows: () => ({ data: WINDOWS, isLoading: false }),
+  useAllTelemetryWindows: () => ({ data: WINDOWS, isLoading: WINDOWS_LOADING }),
   useFleetAssets: () => ({ data: FLEET, isLoading: false }),
 }));
 
@@ -70,6 +71,19 @@ describe('RegionFleetSummary element columns', () => {
     const html = renderToStaticMarkup(<RegionFleetSummary />);
     expect(html).toContain('region-elements-unattributed');
     expect(html).toContain('2 element rollup(s) without a region');
+  });
+
+  it('shows the not-yet-known glyph, not 0, for the unattributed count while windows load', () => {
+    WINDOWS = [];
+    WINDOWS_LOADING = true;
+    try {
+      const html = renderToStaticMarkup(<RegionFleetSummary />);
+      expect(html).toContain('region-elements-unattributed');
+      expect(html).toContain('aria-label="not yet known">…</span>');
+      expect(html).not.toContain('0 element rollup');
+    } finally {
+      WINDOWS_LOADING = false;
+    }
   });
 
   it('counts posture per region from the asset rows and shows a dash for a region with none', () => {

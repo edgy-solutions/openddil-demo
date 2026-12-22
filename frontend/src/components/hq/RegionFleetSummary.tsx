@@ -21,6 +21,7 @@
 // ElectricSQL hasn't even returned a Shape response yet.
 
 import { useMemo } from 'react';
+import { NOT_YET, NOT_YET_LABEL } from '../../lib/notYetKnown';
 import { useRegionFleetSummary, useAllTelemetryWindows, useFleetAssets, type FleetAsset } from '../../hooks';
 import { POSTURE_ORDER, countPosture, postureLabel, type PostureStatus } from '../../lib/posture';
 import { elementCountsByRegion } from '../../hooks/useTelemetryWindows';
@@ -71,7 +72,10 @@ export default function RegionFleetSummary() {
     () => elementCountsByRegion(windows.data),
     [windows.data],
   );
-  const unattributed = elementCounts.get('')?.rollups ?? 0;
+  // Not yet known while the windows shape has not synced; never a zero.
+  const unattributedRollups = elementCounts.get('')?.rollups;
+  const unattributed: number | null =
+    windows.isLoading && !windows.isError ? null : unattributedRollups === undefined ? 0 : unattributedRollups;
 
   const rows = useMemo(
     () => [...rollup.data].sort((a, b) => a.region_id.localeCompare(b.region_id)),
@@ -181,12 +185,17 @@ export default function RegionFleetSummary() {
           </table>
         </div>
       )}
-      {unattributed > 0 && (
+      {(unattributed === null || unattributed > 0) && (
         <div
           className="mt-1 text-[10px] text-slate-500"
           data-testid="region-elements-unattributed"
         >
-          {unattributed} element rollup(s) without a region
+          {unattributed === null ? (
+            <span aria-label={NOT_YET_LABEL}>{NOT_YET}</span>
+          ) : (
+            unattributed
+          )}{' '}
+          element rollup(s) without a region
         </div>
       )}
     </div>

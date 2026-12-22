@@ -218,3 +218,25 @@ describe('Header — top-bar summary (popover closed)', () => {
     expect(html.match(/data-testid="link-indicator"/g)).toHaveLength(1);
   });
 });
+
+describe('Header buffer count before the first sync', () => {
+  const bufferValue = (html: string) => /data-testid="buffer-value"[^>]*>([^<]*)</.exec(html)?.[1];
+  const pill = (over: Partial<EdgeBufferStatus> | null) => {
+    setStatus(over === null ? null : { ...SEVERED_STATUS, hq_link_severed: false, ...over });
+    return render(control({}));
+  };
+
+  it('no status yet: shows the not-yet-known glyph with its label, not 0', () => {
+    const html = pill(null);
+    expect(bufferValue(html)).toBe('…');
+    expect(html).toContain('aria-label="not yet known"');
+  });
+
+  it('a real 0 with a healthy probe still shows 0', () => {
+    expect(bufferValue(pill({ bridge_group_lag: 0 }))).toBe('0');
+  });
+
+  it('probe down still shows the dash', () => {
+    expect(bufferValue(pill({ probe_healthy: false }))).toBe('—');
+  });
+});

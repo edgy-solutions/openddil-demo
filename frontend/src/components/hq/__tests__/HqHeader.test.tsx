@@ -155,3 +155,19 @@ describe('HqHeader — top-bar summary (popover closed)', () => {
     expect(html).not.toContain('class="panel');
   });
 });
+
+describe('HqHeader buffer count before the first sync', () => {
+  const bufferValue = (html: string) => /data-testid="buffer-value"[^>]*>([^<]*)</.exec(html)?.[1];
+
+  it('no status yet: shows the not-yet-known glyph, not 0', () => {
+    setStatus(null);
+    const html = renderToStaticMarkup(<HqHeader linkControl={control()} />);
+    expect(bufferValue(html)).toBe('…');
+  });
+
+  it('a real 0 with a healthy probe still shows 0', () => {
+    setStatus({ ...SEVERED_STATUS, hq_link_severed: false, bridge_group_lag: 0 });
+    const html = renderToStaticMarkup(<HqHeader linkControl={control()} />);
+    expect(bufferValue(html)).toBe('0');
+  });
+});

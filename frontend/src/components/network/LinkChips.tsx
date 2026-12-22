@@ -2,6 +2,7 @@
 // state colour, zero-count chips dimmed. The accessible summary is the same
 // text summaryText() produces, carried on the row's aria-label.
 import type { LinkCounts } from '../../lib/linkStatus';
+import { NOT_YET, NOT_YET_LABEL } from '../../lib/notYetKnown';
 
 type ChipKey = 'up' | 'idle' | 'down' | 'unknown' | 'unreachable';
 
@@ -17,7 +18,28 @@ const CHIPS: Array<{ key: ChipKey; word: string; dot: string; num: string }> = [
   { key: 'unreachable', word: 'UNREACH.', dot: 'bg-slate-400 text-slate-400',  num: 'text-slate-300' },
 ];
 
-export function LinkChips({ counts }: { counts: ChipCounts }) {
+/** `counts` is null while the link readings have not synced yet: each count
+ *  then shows the not-yet-known glyph, never a zero. */
+export function LinkChips({ counts }: { counts: ChipCounts | null }) {
+  if (counts === null) {
+    return (
+      <div className="grid grid-cols-3 gap-1.5" role="group" aria-label={`link counts ${NOT_YET_LABEL}`}>
+        {CHIPS.slice(0, 3).map((c) => (
+          <div
+            key={c.key}
+            data-testid={`link-chip-${c.key}`}
+            className="min-w-0 flex flex-col items-center px-1 py-1.5 rounded bg-white/[0.03] font-mono text-slate-300"
+          >
+            <span className="flex items-center gap-1.5">
+              <span aria-hidden="true" className={`inline-block w-[7px] h-[7px] rounded-full opacity-[0.35] ${c.dot}`} />
+              <span aria-label={NOT_YET_LABEL} className="text-base font-bold tabular-nums leading-tight text-slate-400">{NOT_YET}</span>
+            </span>
+            <span className="text-[9px] tracking-wider text-slate-400">{c.word}</span>
+          </div>
+        ))}
+      </div>
+    );
+  }
   const label =
     `${counts.up} UP · ${counts.idle} IDLE · ${counts.down} DOWN` +
     (counts.unknown > 0 ? ` · ${counts.unknown} UNKNOWN` : '') +
