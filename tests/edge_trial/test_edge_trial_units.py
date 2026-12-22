@@ -118,7 +118,7 @@ def test_proposed_profile_sets_p1_to_seven_days():
     assert shares.configs(topics, "today")[1] is None
 
 
-@pytest.mark.parametrize("name", ["as-built", "lane02-arithmetic"])
+@pytest.mark.parametrize("name", ["as-built", "planning-arithmetic"])
 def test_mappings_name_only_known_topics(name):
     known = load_json("topics", "edge-topics")["topics"]
     m = load_json("mappings", name)

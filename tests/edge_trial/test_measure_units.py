@@ -211,8 +211,8 @@ def test_writer_keys_match_schema():
     json.dumps(doc)
 
 
-# Lane 02's names, written out here so the check does not depend on a copy of SCHEMA.md being on the
-# machine (in CI it is not). Values are what full_m() gives.
+# The schema's optional names, written out here as a second check beside the repo copy.
+# Values are what full_m() gives.
 SCHEMA_OPTIONAL = {
     "cpu_cores_per_mb_s_write": 0.15,
     "cpu_cores_per_mb_s_read": 0.05,
@@ -224,7 +224,7 @@ SCHEMA_OPTIONAL = {
 }
 
 
-def test_writer_writes_lane02_optional_names():
+def test_writer_writes_schema_optional_names():
     doc = measure.build_candidate(full_m(), CAND, "full", "/run", "2026-12-19", "abc1234")
     assert set(measure.DERIVED_OPTIONAL) == set(SCHEMA_OPTIONAL)
     assert set(measure.OPTIONAL_FIELDS) == set(SCHEMA_OPTIONAL) | {
@@ -236,7 +236,7 @@ def test_writer_writes_lane02_optional_names():
     assert doc["cpu_cores_per_mb_s"] is not None  # the single figure is still written
 
 
-def test_lane02_optional_names_null_when_not_measured():
+def test_schema_optional_names_null_when_not_measured():
     m = full_m()
     del m["scenarios"]["5"]
     m["fill"]["random"]["restarts"] = []

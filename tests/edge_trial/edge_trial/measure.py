@@ -1,6 +1,6 @@
 """The broker yardstick's meter: one scenario (or one fill step) per invocation, merged into measure.json.
 
-Design: DESIGN-2026-12-19-broker-yardstick-harness.md. Every Docker object this module touches is named
+Design and use: see tests/edge_trial/README.md. Every Docker object this module touches is named
 l03-ys-*; it never prunes. Memory figures come from the broker's own accounting where the image has it,
 and from the container's cgroup v2 files otherwise; both are kept in measure.json.
 """
@@ -33,7 +33,7 @@ EDGE_PARTITIONS, EDGE_CONNECTIONS = 120, 40  # yardstick/tiers.json, edge tier
 SCHEMA_FIELDS = ("name", "version", "measured", "source", "storage_bytes_per_data_byte", "mem_baseline_mib",
                  "mem_per_partition_mib", "mem_per_connection_mib", "cpu_cores_per_mb_s", "restart_seconds_base",
                  "restart_seconds_per_gb", "drain_mb_s")
-# Lane 02's yardstick/SCHEMA.md optional fields, by name. measured_on is left out: it is not set for H1 runs.
+# The candidate schema's optional fields (testdata/candidate-schema.md), by name. measured_on is left out: it is not set for H1 runs.
 DERIVED_OPTIONAL = ("cpu_cores_per_mb_s_write", "cpu_cores_per_mb_s_read", "restart_seconds_clean_base",
                     "restart_seconds_clean_per_gb", "storage_bytes_per_data_byte_text", "ingest_mb_s_max",
                     "restart_max_measured_gb")

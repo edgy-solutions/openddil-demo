@@ -1,4 +1,4 @@
-"""The "proposed" retention profile: a size limit per topic from lane 01's class shares."""
+"""The "proposed" retention profile: a size limit per topic from the retention class shares."""
 
 CLASS_SHARES = {"P0": 0.25, "P1": 0.13, "P2": 0.33, "compacted": 0.29}
 OVERHEAD = 0.07

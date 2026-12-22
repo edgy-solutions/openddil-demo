@@ -10,7 +10,7 @@ def load_scenario(name):
 
 
 def totals(scenario, mode):
-    """Per type and total. D and the heartbeat are excluded, as lane 02 counts."""
+    """Per type and total. D and the heartbeat are excluded, as the sizing model counts."""
     out = {}
     for t in TYPES:
         spec = scenario["types"][t]

@@ -1,5 +1,5 @@
 {
-  "name": "lane02-arithmetic",
+  "name": "planning-arithmetic",
   "note": "Every type writes to a delete topic kept for seven days, which reproduces the 187 GB week. D keeps its P0 topic.",
   "topics": {
     "A": {"raw": "trial-a", "refined": "trial-a"},

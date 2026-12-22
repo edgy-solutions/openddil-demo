@@ -1,7 +1,7 @@
 {
   "source": "openddil-helm openddil-demo/templates/_helpers.tpl topicInitCreateLoop, read 2026-12-19T04:50:06Z",
   "helm_commit": "1183490 (last commit touching _helpers.tpl; helm HEAD ff287a4)",
-  "note": "Class is lane 01's retention class. The trial-* topics are classed P1 (an assumption: they stand for refined data). link-heartbeat has no class and gets no size limit.",
+  "note": "Class is the topic's retention class. The trial-* topics are classed P1 (an assumption: they stand for refined data). link-heartbeat has no class and gets no size limit.",
   "topics": {
     "raw-sensor-stream": {
       "partitions": 1,
