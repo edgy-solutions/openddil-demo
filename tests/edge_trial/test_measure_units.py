@@ -321,6 +321,13 @@ def test_docker_wrapper_refuses_foreign_objects():
         measure.dk("kill", "-s", "KILL", "some-other-container")
 
 
+def test_docker_wrapper_allows_the_yardstick_prefix(monkeypatch):
+    seen = []
+    monkeypatch.setattr(measure, "sh", lambda cmd, **k: seen.append(cmd))
+    measure.dk("kill", "-s", "KILL", "yardstick-redpanda-broker")
+    assert seen == [["docker", "kill", "-s", "KILL", "yardstick-redpanda-broker"]]
+
+
 # ---- durability settings ---------------------------------------------------------
 
 BROKER_DIR = HERE / "brokers"

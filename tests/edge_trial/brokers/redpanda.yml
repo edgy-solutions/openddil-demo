@@ -11,10 +11,10 @@
 # --overprovisioned is kept: without it Seastar busy-polls its cores and the CPU figures would measure polling, not work.
 # The start arguments rpk actually passes are recorded in each run's run.json (broker_settings).
 # BROKER_CPUSET is required (no default) and is set by the harness from the cores this host really has (see measure.plan_cpus).
-name: l03-ys-redpanda
+name: yardstick-redpanda
 services:
   broker:
-    container_name: l03-ys-redpanda-broker
+    container_name: yardstick-redpanda-broker
     image: docker.redpanda.com/redpandadata/redpanda:v26.1.7@sha256:70e28c21d23e222efbe45eb862b65792507c1928675d52ed1aa72ac642ef12da
     entrypoint:
       - bash
