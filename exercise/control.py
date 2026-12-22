@@ -98,6 +98,26 @@ TOKEN_DEFAULT_TTL_S = 60.0
 ON_BEHALF_MAX = 128
 
 
+class RedirectRefused(Exception):
+    """A request that carried credentials was answered with a redirect. The
+    message names the status and the Location host only: never the path or
+    query, which could carry anything."""
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        target = urllib.parse.urljoin(req.full_url, newurl)
+        host = urllib.parse.urlsplit(target).hostname or "unknown host"
+        raise RedirectRefused(f"redirect refused: status {code} to host {host}")
+
+
+# The opener for every request that carries credentials (the token fetch, which
+# sends the client secret, and every link step). urllib would otherwise follow a
+# 3xx and copy the request's headers, Authorization included, to the new place.
+# This one reports the 3xx as a failure and sends nothing further.
+_CREDENTIALED_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
 class LinkControlError(RuntimeError):
     """A link-control credential could not be obtained. The message is safe to
     record: it never carries the client secret or a token."""
@@ -190,8 +210,10 @@ class LinkControl:
         # Errors below name the failure class or status only: an exception's
         # own text could echo the request.
         try:
-            with urllib.request.urlopen(req, timeout=TOKEN_TIMEOUT_S) as resp:
+            with _CREDENTIALED_OPENER.open(req, timeout=TOKEN_TIMEOUT_S) as resp:
                 answer = json.loads(resp.read())
+        except RedirectRefused as exc:
+            raise LinkControlError(f"token endpoint {exc}") from None
         except urllib.error.HTTPError as exc:
             exc.read()
             raise LinkControlError(f"token endpoint answered {exc.code}") from None
@@ -997,12 +1019,14 @@ class AppState:
 
     @staticmethod
     def _send_call(url: str, method: str, body: dict[str, Any],
-                   extra_headers: dict[str, str] | None = None) -> tuple[int | None, str | None]:
+                   extra_headers: dict[str, str] | None = None, *,
+                   credentialed: bool = False) -> tuple[int | None, str | None]:
         data = json.dumps(body).encode("utf-8")
         headers = {"Content-Type": "application/json", **(extra_headers or {})}
         req = urllib.request.Request(url, data=data, method=method, headers=headers)
         try:
-            with urllib.request.urlopen(req, timeout=5) as resp:
+            opener = _CREDENTIALED_OPENER.open if credentialed else urllib.request.urlopen
+            with opener(req, timeout=5) as resp:
                 resp.read()
                 return resp.status, None
         except urllib.error.HTTPError as exc:
@@ -1025,7 +1049,7 @@ class AppState:
                     raise LinkControlError("link control credentials are not configured")
             except LinkControlError as exc:
                 return None, f"link control credentials unavailable: {exc}"
-            status, error = self._send_call(url, method, body, headers)
+            status, error = self._send_call(url, method, body, headers, credentialed=True)
             if status == 401 and attempt == 0 and lc.mode() == "oidc":
                 lc.drop_token()
                 continue
