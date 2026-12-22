@@ -7,6 +7,7 @@
 // shape small enough that this is cheap.
 import { useMemo } from 'react';
 import { useTableShape, type ShapeResult } from './electric';
+import { classifySeverity, type SeverityAxis, type SeverityBand } from '../lib/eventSeverity';
 
 export interface TacticalEvent {
   id: string;
@@ -16,18 +17,26 @@ export interface TacticalEvent {
   subject: string;
   /** best-effort severity extracted from the CloudEvent data. */
   severity: string | null;
+  /** which vocabulary the severity token belongs to. */
+  severityAxis?: SeverityAxis;
+  /** the token's comparable band within that axis. */
+  severityBand?: SeverityBand;
   time: string;
   /** the CloudEvent `data` payload. */
   data: Record<string, any>;
 }
 
 function mapEvent(row: Record<string, any>): TacticalEvent {
+  const severity: string | null = row.severity ?? null;
+  const { axis, band } = classifySeverity(severity);
   return {
     id: row.id,
     source: row.source ?? '',
     type: row.type ?? '',
     subject: row.subject ?? '',
-    severity: row.severity ?? null,
+    severity,
+    severityAxis: axis,
+    severityBand: band,
     time: row.time ?? '',
     data: row.data ?? {},
   };

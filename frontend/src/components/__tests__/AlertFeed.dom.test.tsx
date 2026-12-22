@@ -36,3 +36,38 @@ describe('AlertFeed', () => {
     expect(screen.getByTitle('pump seized').textContent).toBe('pump seized');
   });
 });
+
+describe('AlertFeed severity axis', () => {
+  const withSeverity = (id: string, severity: string | null): TacticalEvent => ({
+    ...ev(id, '2026-01-01T12:00:00Z'),
+    type: 'openddil.test.v1.other',
+    data: {},
+    severity,
+  });
+  const amber = 'text-amber-400';
+
+  it('tags the axis, so the same band under two axes is told apart', () => {
+    render(
+      <AlertFeed
+        events={[
+          withSeverity('a', 'LOGISTICS_SEVERITY_DEGRADED'),
+          withSeverity('b', 'CONFIG_STATUS_MAJOR_DISCREPANCY'),
+        ]}
+      />,
+    );
+    expect(screen.getByTestId('alert-axis-a').textContent).toBe('LOGISTICS');
+    expect(screen.getByTestId('alert-axis-b').textContent).toBe('CONFIG');
+  });
+
+  it('an unreported severity is neutral, not amber or ok-green', () => {
+    const { container } = render(
+      <AlertFeed events={[withSeverity('c', 'LOGISTICS_SEVERITY_UNSPECIFIED')]} />,
+    );
+    const row = container.querySelector('.border-l-2')!;
+    expect(row.className).toContain('text-slate-300');
+    expect(row.className).not.toContain(amber);
+    expect(row.className).not.toContain('emerald');
+    expect(screen.queryByTestId('alert-axis-c')).toBeNull();
+  });
+});
+
