@@ -904,3 +904,20 @@ def test_run_isolated_kills_what_the_child_left_running(tmp_path):
         time.sleep(0.05)
     else:
         pytest.fail("the child's worker outlived it")
+
+
+def test_host_info_platform_from_environment(monkeypatch):
+    import platform
+    monkeypatch.setenv("EDGE_TRIAL_PLATFORM", "container, not a VM")
+    assert measure.host_info()["platform"] == "container, not a VM"
+    monkeypatch.delenv("EDGE_TRIAL_PLATFORM")
+    assert measure.host_info()["platform"] == platform.platform()
+
+
+def test_compose_files_require_broker_cpuset():
+    files = sorted((HERE / "brokers").glob("*.yml"))
+    assert len(files) == 5
+    for f in files:
+        text = f.read_text()
+        assert "${BROKER_CPUSET:?" in text, f.name
+        assert "BROKER_CPUSET:-" not in text, f.name

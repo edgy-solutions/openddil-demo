@@ -9,6 +9,7 @@ import json
 import math
 import os
 import pathlib
+import platform
 import re
 import shutil
 import subprocess
@@ -217,7 +218,7 @@ def host_info():
         k, v = line.split(":")
         mem[k] = int(v.split()[0]) * 1024
     return {"nproc": os.cpu_count(), "affinity": sorted(os.sched_getaffinity(0)), "meminfo_bytes": mem,
-            "platform": "LXC container 311 (not a VM)"}
+            "platform": os.environ.get("EDGE_TRIAL_PLATFORM") or platform.platform()}
 
 
 # ---- the broker under test ---------------------------------------------------

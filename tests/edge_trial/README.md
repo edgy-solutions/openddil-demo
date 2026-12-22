@@ -52,6 +52,9 @@ bytes-per-topic estimates and the data-volume size, and any run longer than the 
 the yardstick. Both write to `measure.json` under the scenario number. Both need a broker, so neither runs in the
 unit tests; `test_round2_units.py` covers the decisions and arithmetic without one.
 
+`EDGE_TRIAL_PLATFORM` describes the box in run.json (for example "container, not a VM"); when it is unset the
+kernel's platform string (`platform.platform()`) is used.
+
 - **10, saturation (maximum intake).** Scenario 5's mix and generator, write only, random filler. The write
   multiplier rises through 40, 60, 90, 135, 200, 300, 450, 675 and 1000 (reduced: 4 and 6), each with a warm-up
   (30 s, reduced 10 s) and a hold (300 s, reduced 30 s). The generator takes one worker per harness core.

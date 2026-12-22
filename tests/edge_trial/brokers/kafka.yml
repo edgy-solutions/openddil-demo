@@ -1,5 +1,5 @@
 # Apache Kafka (JVM), KRaft, combined controller and broker, one node, tuned small.
-# Kafka listener on 127.0.0.1:39092 only. BROKER_CPUSET is set by the harness.
+# Kafka listener on 127.0.0.1:39092 only. BROKER_CPUSET is required (no default) and is set by the harness.
 name: l03-ys-kafka
 services:
   broker:
@@ -26,7 +26,7 @@ services:
       KAFKA_LOG_DIRS: /var/lib/kafka/data
       KAFKA_HEAP_OPTS: -Xms1g -Xmx1g
     cpus: "4"
-    cpuset: "${BROKER_CPUSET:-0,6,7,19}"
+    cpuset: "${BROKER_CPUSET:?BROKER_CPUSET must name the broker's cores; the harness sets it}"
     mem_limit: ${MEM_LIMIT:-8g}
     memswap_limit: ${MEM_LIMIT:-8g}
     # The images start with a soft open-file limit of 1024. Redpanda budgets

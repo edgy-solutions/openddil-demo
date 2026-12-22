@@ -1,5 +1,5 @@
 # REFERENCE ROW, not a candidate: Apache calls this image experimental, for local development and testing only. Same KRaft settings, no heap options.
-# Kafka listener on 127.0.0.1:39092 only. BROKER_CPUSET is set by the harness.
+# Kafka listener on 127.0.0.1:39092 only. BROKER_CPUSET is required (no default) and is set by the harness.
 name: l03-ys-kafka-native
 services:
   # The native image runs as appuser (uid 1000) and, unlike the JVM image, declares no
@@ -39,7 +39,7 @@ services:
       KAFKA_NUM_IO_THREADS: "4"
       KAFKA_LOG_DIRS: /var/lib/kafka/data
     cpus: "4"
-    cpuset: "${BROKER_CPUSET:-0,6,7,19}"
+    cpuset: "${BROKER_CPUSET:?BROKER_CPUSET must name the broker's cores; the harness sets it}"
     mem_limit: ${MEM_LIMIT:-8g}
     memswap_limit: ${MEM_LIMIT:-8g}
     # The images start with a soft open-file limit of 1024. Redpanda budgets

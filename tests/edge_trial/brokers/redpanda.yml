@@ -10,7 +10,7 @@
 # "Memory: '536870912' below recommended: '1073741824'". The cgroup limit stays 8g.
 # --overprovisioned is kept: without it Seastar busy-polls its cores and the CPU figures would measure polling, not work.
 # The start arguments rpk actually passes are recorded in each run's run.json (broker_settings).
-# BROKER_CPUSET is set by the harness from the cores this host really has (see measure.plan_cpus).
+# BROKER_CPUSET is required (no default) and is set by the harness from the cores this host really has (see measure.plan_cpus).
 name: l03-ys-redpanda
 services:
   broker:
@@ -41,7 +41,7 @@ services:
       - --set
       - redpanda.auto_create_topics_enabled=false
     cpus: "4"
-    cpuset: "${BROKER_CPUSET:-0,6,7,19}"
+    cpuset: "${BROKER_CPUSET:?BROKER_CPUSET must name the broker's cores; the harness sets it}"
     mem_limit: ${MEM_LIMIT:-8g}
     memswap_limit: ${MEM_LIMIT:-8g}
     # The images start with a soft open-file limit of 1024. Redpanda budgets

@@ -33,7 +33,7 @@ services:
       - --set
       - redpanda.auto_create_topics_enabled=false
     cpus: "1"
-    cpuset: "${BROKER_CPUSET:-0,6,7,19}"
+    cpuset: "${BROKER_CPUSET:?BROKER_CPUSET must name the broker's cores; the harness sets it}"
     mem_limit: ${MEM_LIMIT:-8g}
     memswap_limit: ${MEM_LIMIT:-8g}
     # The images start with a soft open-file limit of 1024. Redpanda budgets
