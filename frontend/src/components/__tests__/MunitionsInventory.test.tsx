@@ -4,6 +4,7 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { MunitionsLedgerView } from '../hq/MunitionsInventory';
+import { NOT_YET } from '../../lib/notYetKnown';
 import { buildMunitionsLedger } from '../../lib/munitionsLedger';
 
 const KEY = '2.1.225.1.0.0.0';
@@ -116,5 +117,17 @@ describe('MunitionsLedgerView', () => {
     const done = html({ ledger: empty });
     expect(done).toContain('data-reason="no-launchers"');
     expect(done).toContain('No launcher in this scope has a declared load or a recorded fire/resupply');
+  });
+
+  it('shows the not-yet-known glyph, not 0, for an all-null second source', () => {
+    const h = html({
+      capability: {
+        byType: [{ munition_type: 'SOME_TYPE', available: null, expended: null, initial: 0, launcher_count: 1 }],
+        totals: { available: null, expended: null, initial: 0 },
+        reset: () => {},
+      },
+    });
+    expect(h.split(`>${NOT_YET}<`).length - 1).toBe(4);
+    expect(h).not.toContain('tabular-nums text-emerald-400 font-bold">0<');
   });
 });

@@ -38,6 +38,7 @@ import { moveInputs } from '../deployment';
 import { displayMunitionType } from '../lib/munitionType';
 import { usePostureClock } from '../lib/posture';
 import { isAbsent } from '../lib/movePanel';
+import { formatCount } from '../lib/notYetKnown';
 import {
   buildMunitionsLedger,
   type MunitionsLedger,
@@ -153,7 +154,7 @@ export function MunitionsLoadoutView({
               <span className="truncate" title={e.munition_type}>
                 {displayMunitionType(e.munition_type)}
               </span>
-              <span className="tabular-nums">{e.current_ammo} / {e.initial_ammo}</span>
+              <span className="tabular-nums">{formatCount(e.current_ammo)} / {e.initial_ammo}</span>
             </div>
           ))}
         </div>
