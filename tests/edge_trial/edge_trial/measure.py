@@ -1579,7 +1579,9 @@ def run_isolated(fn, arg):
     reader, writer = mp.get_context("fork").Pipe(duplex=False)
 
     def child():
+        import faulthandler
         os.setsid()
+        faulthandler.enable(file=sys.stderr, all_threads=True)  # a crash leaves its Python stacks in the step's log
         try:
             out = ("ok", fn(arg))
         except BaseException as e:

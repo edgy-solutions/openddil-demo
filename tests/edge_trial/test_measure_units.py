@@ -780,10 +780,11 @@ def test_run_isolated_reports_an_exception():
     assert measure.run_isolated(_raises, "s8") == (None, "RuntimeError: no broker for s8")
 
 
-def test_run_isolated_survives_a_segfault():
+def test_run_isolated_survives_a_segfault(capfd):
     summary, err = measure.run_isolated(_segfaults, None)
     assert summary is None
     assert err == "runner died with signal 11 (SIGSEGV)"
+    assert "_segfaults" in capfd.readouterr().err  # the child's stack, for the step's log
 
 
 def test_run_isolated_kills_what_the_child_left_running(tmp_path):
