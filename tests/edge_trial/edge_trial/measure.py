@@ -72,20 +72,20 @@ KAFKA_NOTE = "Kafka with log.flush.interval.messages=1: each append is fsynced b
 CANDIDATES = {
     "redpanda": {"name": "Redpanda", "version": "26.1.7", "compose": "redpanda.yml", "reference": False,
                  "containers": {"broker": "l03-ys-redpanda-broker"}, "start_order": ["broker"],
-                 "data": ("broker", "/var/lib/redpanda/data"), "mem": "redpanda", "min_limit_mib": 4608,  # --memory 4G plus 512 MiB
+                 "data": ("broker", "/var/lib/redpanda/data"), "mem": "redpanda", "min_limit_mib": 4608, "min_limit_why": "--memory 4G plus 512 MiB",
                  "mem_floor_mib_per_core": 1024,  # 1 GiB per shard outside developer mode (ruled 21 December)
                  "note": "Redpanda with developer mode off, fsync on, --memory 4G (1 GiB per shard minimum), --overprovisioned, "
                          "write_caching_default false (write caching off). Start arguments in run.json."},
     "redpanda-edge": {"name": "Redpanda, edge-sized", "version": "26.1.7", "compose": "redpanda-edge.yml", "reference": False,
                       "containers": {"broker": "l03-ys-redpanda-edge-broker"}, "start_order": ["broker"],
-                      "data": ("broker", "/var/lib/redpanda/data"), "mem": "redpanda", "min_limit_mib": 1536,  # --memory 1G plus 512 MiB
+                      "data": ("broker", "/var/lib/redpanda/data"), "mem": "redpanda", "min_limit_mib": 1536, "min_limit_why": "--memory 1G plus 512 MiB",
                       "mem_floor_mib_per_core": 1024, "box": "1 core (cpus 1), 8 GiB cgroup limit, --memory 1G", "cpus_limit": 1,
                       "broker_cores": 1, "tiers": ["edge"],  # one core, and sized for the edge tier only
                       "note": "Redpanda as in the redpanda row (developer mode off, fsync on, write caching off) at the edge "
                               "size: --smp 1 --memory 1G, one CPU. Start arguments in run.json."},
     "kafka": {"name": "Apache Kafka (JVM, tuned small)", "version": "4.4.0", "compose": "kafka.yml", "reference": False,
               "containers": {"broker": "l03-ys-kafka-broker"}, "start_order": ["broker"],
-              "data": ("broker", "/var/lib/kafka/data"), "mem": "jcmd", "min_limit_mib": 1536,  # -Xmx1g heap plus 512 MiB
+              "data": ("broker", "/var/lib/kafka/data"), "mem": "jcmd", "min_limit_mib": 1536, "min_limit_why": "-Xmx1g heap plus 512 MiB",
               "note": KAFKA_NOTE},
     "kafka-native": {"name": "Apache Kafka native image (reference)", "version": "4.4.0", "compose": "kafka-native.yml",
                      "reference": True, "containers": {"broker": "l03-ys-kafka-native-broker"},
@@ -1733,8 +1733,15 @@ def build_candidate(m, cand, profile, run_folder, date, commit, provenance=None)
         src.append(cand["note"])
     if reference:
         src.append(NATIVE_REASON)
-    if complete and not fit_passed:
+    s8 = m.get("scenarios", {}).get("8", {})
+    if s8.get("run_error"):
+        src.append(f"Fit check (scenario 8) not run: the meter's own client crashed ({s8['run_error']}), "
+                   "so there is no fit verdict.")
+    elif complete and not fit_passed:
         src.append("Fit check (scenario 8) did not pass or has not run.")
+    if cand.get("min_limit_mib"):
+        src.append(f"This candidate's minimum memory is {cand['min_limit_mib']} MiB ({cand['min_limit_why']}); "
+                   "the fit check starts the broker no lower than that.")
     low = [f"{k} (R2 {v['r2']:.2f})" for k, v in all_fits(m).items() if v and "r2" in v and v["r2"] < 0.9]
     if low:
         src.append("WARNING: fit with R2 below 0.9: " + "; ".join(low) + ".")

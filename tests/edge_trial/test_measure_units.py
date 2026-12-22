@@ -597,6 +597,34 @@ def test_build_candidate_missing_cpu_mode_is_incomplete():
     assert doc["measured"] is False
 
 
+def test_build_candidate_records_a_crashed_fit_check_as_not_run():
+    m = full_m()
+    m["scenarios"]["8"] = {"passed": False, "run_error": "runner died with signal 11 (SIGSEGV)", "why": ["run failed"]}
+    src = measure.build_candidate(m, CAND, "full", "/run", "2026-12-19", "abc1234")["source"]
+    assert "Fit check (scenario 8) not run: the meter's own client crashed (runner died with signal 11 (SIGSEGV))" in src
+    assert "did not pass or has not run" not in src
+
+
+def test_build_candidate_keeps_the_fit_line_without_a_crash():
+    m = full_m()
+    m["scenarios"]["8"] = {"passed": False, "why": ["OOM kill"]}
+    src = measure.build_candidate(m, CAND, "full", "/run", "2026-12-19", "abc1234")["source"]
+    assert "not run: the meter's own client crashed" not in src
+
+
+def test_build_candidate_records_the_candidates_minimum_memory():
+    cand = dict(CAND, min_limit_mib=1536, min_limit_why="-Xmx1g heap plus 512 MiB")
+    src = measure.build_candidate(full_m(), cand, "full", "/run", "2026-12-19", "abc1234")["source"]
+    assert "This candidate's minimum memory is 1536 MiB (-Xmx1g heap plus 512 MiB)" in src
+    assert "minimum memory" not in measure.build_candidate(full_m(), CAND, "full", "/r", "d", "c")["source"]
+
+
+def test_every_minimum_says_why():
+    for key, cand in measure.CANDIDATES.items():
+        if cand.get("min_limit_mib"):
+            assert cand.get("min_limit_why"), key
+
+
 # ---- fill state across a fresh volume ----------------------------------------------
 
 class FillCtx:
