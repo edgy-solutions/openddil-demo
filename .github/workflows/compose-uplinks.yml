@@ -1,0 +1,33 @@
+name: Compose uplinks
+
+# docker-compose.yml, toxiproxy.json and the edge bridge configs each name the
+# same uplink ports. scripts/check-compose-uplinks.py fails when they drift
+# apart. It uses only the standard library.
+on:
+  push:
+    branches: [ "master" ]
+    paths:
+      - "docker-compose.yml"
+      - "toxiproxy.json"
+      - "redpanda-connect*.yaml"
+      - "scripts/check-compose-uplinks.py"
+      - ".github/workflows/compose-uplinks.yml"
+  pull_request:
+    branches: [ "master" ]
+    paths:
+      - "docker-compose.yml"
+      - "toxiproxy.json"
+      - "redpanda-connect*.yaml"
+      - "scripts/check-compose-uplinks.py"
+      - ".github/workflows/compose-uplinks.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  drift:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the uplink wiring
+        run: python3 scripts/check-compose-uplinks.py
