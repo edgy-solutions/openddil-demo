@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import itertools
 import json
 import sys
 from pathlib import Path
@@ -417,6 +418,46 @@ def test_wear_absent_mean_leaves_the_row_out_as_today():
     assert regions[0]["components"] is None and regions[0]["rows_left_out"] == 1
 
 
+def test_wear_absent_asset_count_leaves_the_row_out_as_today():
+    # Pins today's behaviour; it is not a statement that it is right. The
+    # same writer rule would leave an asset count of exactly 0 out of the
+    # stored JSON. The aggregator writes no such component today (a
+    # component is made from at least one asset), so this row is not known
+    # to occur. If one did, its whole row is left out and counted.
+    row = wear_row([{"component_id": "c", "unit": "h", "mean_rul_remaining": 4.0}])
+    regions, left = combine_wear_trends([row])
+    assert left == ["components[]:asset_count:not-a-count"]
+    assert regions[0]["components"] is None and regions[0]["rows_left_out"] == 1
+
+
+def test_wear_written_zero_asset_count_is_read_and_its_mean_is_null():
+    # The other side of the pin above: a 0 that is written is a count, and
+    # a component with no asset behind it has a mean that is not known.
+    regions, left = combine_wear_trends([wear_row([comp("c", 4.0, 0)])])
+    assert left == []
+    assert regions[0]["components"] == [
+        {"component_id": "c", "unit": "h", "mean_rul_remaining": None, "asset_count": 0}]
+
+
+def test_factors_absent_count_leaves_the_row_out_as_today():
+    # Pins today's behaviour; it is not a statement that it is right. The
+    # same writer rule would leave a factor's count of exactly 0 out of the
+    # stored JSON. The aggregator writes no such factor today (a factor is
+    # made by counting its first asset), so this row is not known to occur.
+    # If one did, its whole row is left out and counted.
+    row = factor_row([{"factor_id": "a", "severity_breakdown": {"HIGH": 1}}])
+    regions, left = combine_top_factors([row])
+    assert left == ["factors[]:count:not-a-count"]
+    assert regions[0]["factors"] is None and regions[0]["rows_left_out"] == 1
+
+
+def test_factors_written_zero_count_is_read():
+    regions, left = combine_top_factors([factor_row([fac("a", 0)])])
+    assert left == []
+    assert regions[0]["factors"] == [
+        {"factor_id": "a", "count": 0, "severity_breakdown": {}}]
+
+
 @pytest.mark.parametrize("mean,count", [
     (1e308, 10),                # the product is past the largest float
     ("1e308", "10"),
@@ -440,6 +481,30 @@ def test_wear_sums_of_two_rows_past_a_float_give_a_null_mean():
     assert regions[0]["components"] == [
         {"component_id": "c", "unit": "h", "mean_rul_remaining": None, "asset_count": 2}]
     json.dumps(regions, allow_nan=False)
+
+
+@pytest.mark.parametrize("order", list(itertools.permutations(range(3))))
+def test_wear_sums_past_a_float_give_a_null_mean_in_any_row_order(order):
+    # Means of one sign: the null does not depend on the order of the rows.
+    rows = [wear_row([comp("c", 1e308, 1)]), wear_row([comp("c", 1e308, 1)]),
+            wear_row([comp("c", 5, 2)])]
+    regions, left = combine_wear_trends([rows[i] for i in order])
+    assert left == []
+    assert regions[0]["components"][0]["mean_rul_remaining"] is None
+    assert regions[0]["components"][0]["asset_count"] == 4
+
+
+def test_wear_means_of_both_signs_near_the_largest_float_depend_on_row_order_as_today():
+    # Pins today's behaviour; it is not a statement that it is right. The
+    # sums are added as the rows come. With means of both signs whose size
+    # is near the largest float, one order passes the bound on the way and
+    # gives null, and another does not and gives a number.
+    up, up2, down = (wear_row([comp("c", 1.7e308, 1)]), wear_row([comp("c", 1.7e308, 1)]),
+                     wear_row([comp("c", -1.7e308, 1)]))
+    first, _ = combine_wear_trends([up, up2, down])
+    second, _ = combine_wear_trends([up, down, up2])
+    assert first[0]["components"][0]["mean_rul_remaining"] is None
+    assert second[0]["components"][0]["mean_rul_remaining"] == pytest.approx(1.7e308 / 3)
 
 
 def test_wear_components_sorted_by_id_then_unit():
