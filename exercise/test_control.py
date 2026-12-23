@@ -2387,6 +2387,20 @@ def test_l1_address_past_the_pep_with_a_query_is_told_before_the_query(tmp_path)
             _one_step_file(tmp_path, TPX + "/proxies/p1?x=1"), _lc(subject="svc"))
 
 
+@pytest.mark.parametrize("plain, extra", [("/proxies/p1;x", "?x=1"),
+                                          ("/proxies/p1/other/t1", "?x=1"),
+                                          ("/proxies/p1/toxics/t1/more", "#f")])
+def test_l1_link_step_wrong_in_a_second_way_is_told_of_the_query_first(tmp_path, plain, extra):
+    # Without the query or fragment the address is refused for its name or its shape.
+    with pytest.raises(control.AdapterConfigError) as exc:
+        control.load_sequences(_one_step_file(tmp_path, PEP + plain), _lc(subject="svc"))
+    assert "query" not in str(exc.value)
+    # With it, the query or fragment is what the message names.
+    with pytest.raises(control.AdapterConfigError,
+                       match="a link step's address must not carry a query or a fragment"):
+        control.load_sequences(_one_step_file(tmp_path, PEP + plain + extra), _lc(subject="svc"))
+
+
 @pytest.mark.parametrize("path", ["/proxies/p1/x", "/proxies/p1/x/y/z",
                                   "/proxies/p1/toxics/t/extra", "/proxies/p1/Toxics"])
 def test_l1_link_path_of_an_unknown_shape_is_refused(tmp_path, path):
