@@ -8,6 +8,11 @@ export const REGION_READ_ERROR = 'Region rollup unavailable';
  *  does not say it is awaiting a first row. */
 export const REGION_READ_ABSENT = 'Region rollup not offered here';
 
+/** Shown before the first answer of a region read has arrived. */
+export const REGION_READ_LOADING = 'Loading region rollup…';
+/** The answer holds regions, and none of them gave this panel anything readable. */
+export const REGION_NONE_READABLE = 'No region could be read';
+
 /** A count that may be unknown. */
 export function figure(n: number | null): string {
   return n === null ? NO_FIGURE : String(n);
@@ -43,6 +48,7 @@ export const UNIT_NOT_STATED = 'unit not stated';
 
 /** What a panel needs from a region read. */
 export interface PanelRead {
+  isLoading: boolean;
   absent: boolean;
   isError: boolean;
   rowsLeftOut: number;

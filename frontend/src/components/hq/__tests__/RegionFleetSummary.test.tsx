@@ -32,6 +32,7 @@ vi.mock('../../../hooks', () => ({
 }));
 
 import RegionFleetSummary from '../RegionFleetSummary';
+import { REGION_READ_LOADING } from '../../../lib/regionFormat';
 import { elementCountsByRegion } from '../../../hooks/useTelemetryWindows';
 
 const win = (
@@ -148,6 +149,18 @@ describe('RegionFleetSummary unknown figures', () => {
     const err = renderToStaticMarkup(<RegionFleetSummary />);
     expect(err).toContain('Region rollup unavailable');
     expect(err).not.toContain('Awaiting first emission');
+    ROLLUP = {};
+  });
+});
+
+describe('RegionFleetSummary loading', () => {
+  it('before the first answer it says loading, and does not mention a shape', () => {
+    ROLLUP = { data: [], isLoading: true };
+    const html = renderToStaticMarkup(<RegionFleetSummary />);
+    expect(html).toContain('data-testid="region-fleet-summary-loading"');
+    expect(html).toContain(REGION_READ_LOADING);
+    expect(html).not.toContain('syncing region shape');
+    expect(html).not.toContain('Awaiting first emission');
     ROLLUP = {};
   });
 });

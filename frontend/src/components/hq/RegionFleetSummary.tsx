@@ -26,7 +26,7 @@ import { useRegionFleetSummary, useAllTelemetryWindows, useFleetAssets, type Fle
 import { POSTURE_ORDER, countPosture, postureLabel, type PostureStatus } from '../../lib/posture';
 import { elementCountsByRegion } from '../../hooks/useTelemetryWindows';
 import {
-  NO_FIGURE, NO_READABLE_ROWS, REGION_READ_ABSENT, REGION_READ_ERROR, figure,
+  NO_FIGURE, NO_READABLE_ROWS, REGION_READ_ABSENT, REGION_READ_ERROR, REGION_READ_LOADING, figure,
   rowsNamingNoRegion, rowsNamingNoRegionText,
 } from '../../lib/regionFormat';
 import RowsLeftOutNote from '../RowsLeftOutNote';
@@ -93,7 +93,7 @@ export default function RegionFleetSummary() {
         </span>
       </h3>
       {rollup.isLoading && rows.length === 0 ? (
-        <div className="text-xs text-slate-500">syncing region shape…</div>
+        <div className="text-xs text-slate-500" data-testid="region-fleet-summary-loading">{REGION_READ_LOADING}</div>
       ) : rollup.absent ? (
         <div className="text-xs text-slate-500" data-testid="region-fleet-summary-absent">{REGION_READ_ABSENT}</div>
       ) : rollup.isError ? (

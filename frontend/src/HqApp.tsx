@@ -47,7 +47,8 @@ import {
 } from './hooks';
 import { sumFleetBuckets, mergeTopFactors, mergeWearTrends } from './lib/regionMerge';
 import {
-  NO_FIGURE, REGION_READ_ABSENT, REGION_READ_ERROR, UNIT_NOT_STATED, regionsWithoutRowsText,
+  NO_FIGURE, REGION_NONE_READABLE, REGION_READ_ABSENT, REGION_READ_ERROR, REGION_READ_LOADING,
+  UNIT_NOT_STATED, regionsWithoutRowsText,
   type PanelRead,
 } from './lib/regionFormat';
 import RowsLeftOutNote from './components/RowsLeftOutNote';
@@ -68,7 +69,7 @@ const HQ_TOP_FACTORS_N = 10;
 
 // --- panels (inline — HQ-specific rollup displays) -------------------------
 
-function FleetReadiness({
+export function FleetReadiness({
   fleetSummary, read,
 }: {
   fleetSummary: ReturnType<typeof useRegionFleetSummary>['data'];
@@ -78,12 +79,15 @@ function FleetReadiness({
   const empty = fleetSummary.length === 0;
   const t = sum.totals;
   const cell = (n: number | undefined) => (t ? String(n) : NO_FIGURE);
+  const noneReadable = !empty && t === null;
   return (
     <div className="panel shrink-0 p-3">
       <h2 className="text-sm text-slate-400 tracking-wider uppercase mb-2">
         Fleet-Wide Readiness (theater)
       </h2>
-      {read.absent ? (
+      {read.isLoading ? (
+        <div className="text-xs text-slate-500" data-testid="hq-fleet-loading">{REGION_READ_LOADING}</div>
+      ) : read.absent ? (
         <div className="text-xs text-slate-500" data-testid="hq-fleet-absent">{REGION_READ_ABSENT}</div>
       ) : read.isError ? (
         <div className="text-xs text-slate-500" data-testid="hq-fleet-error">{REGION_READ_ERROR}</div>
@@ -91,6 +95,8 @@ function FleetReadiness({
         <div className="text-xs text-slate-500">
           Awaiting first emission — no region rollup observed yet
         </div>
+      ) : noneReadable ? (
+        <div className="text-xs text-slate-500" data-testid="hq-fleet-none-readable">{REGION_NONE_READABLE}</div>
       ) : (
         <div className="grid grid-cols-2 gap-3 text-xs">
           <div className="flex justify-between">
@@ -125,7 +131,7 @@ function FleetReadiness({
   );
 }
 
-function TopFactorsTheater({
+export function TopFactorsTheater({
   topFactors, read,
 }: {
   topFactors: ReturnType<typeof useRegionTopFactors>['data'];
@@ -140,10 +146,15 @@ function TopFactorsTheater({
       <h2 className="text-sm text-slate-400 tracking-wider uppercase mb-2">
         Top Constraining Factors (theater)
       </h2>
-      {read.absent ? (
+      {read.isLoading ? (
+        <div className="text-xs text-slate-500" data-testid="hq-factors-loading">{REGION_READ_LOADING}</div>
+      ) : read.absent ? (
         <div className="text-xs text-slate-500" data-testid="hq-factors-absent">{REGION_READ_ABSENT}</div>
       ) : read.isError ? (
         <div className="text-xs text-slate-500" data-testid="hq-factors-error">{REGION_READ_ERROR}</div>
+      ) : merged.factors.length === 0 && topFactors.length > 0
+        && merged.regionsWithoutFactors === topFactors.length ? (
+        <div className="text-xs text-slate-500" data-testid="hq-factors-none-readable">{REGION_NONE_READABLE}</div>
       ) : merged.factors.length === 0 ? (
         <div className="text-xs text-slate-500">
           Awaiting first emission — no factors observed yet
@@ -206,7 +217,7 @@ function ConfigurationPosture({
   );
 }
 
-function WearTrendsTheater({
+export function WearTrendsTheater({
   wearTrends, read,
 }: {
   wearTrends: ReturnType<typeof useRegionWearTrends>['data'];
@@ -218,10 +229,15 @@ function WearTrendsTheater({
       <h2 className="text-sm text-slate-400 tracking-wider uppercase mb-2">
         Fleet Wear Trends (theater)
       </h2>
-      {read.absent ? (
+      {read.isLoading ? (
+        <div className="text-xs text-slate-500" data-testid="hq-wear-loading">{REGION_READ_LOADING}</div>
+      ) : read.absent ? (
         <div className="text-xs text-slate-500" data-testid="hq-wear-absent">{REGION_READ_ABSENT}</div>
       ) : read.isError ? (
         <div className="text-xs text-slate-500" data-testid="hq-wear-error">{REGION_READ_ERROR}</div>
+      ) : merged.components.length === 0 && wearTrends.length > 0
+        && merged.regionsWithoutComponents === wearTrends.length ? (
+        <div className="text-xs text-slate-500" data-testid="hq-wear-none-readable">{REGION_NONE_READABLE}</div>
       ) : merged.components.length === 0 ? (
         <div className="text-xs text-slate-500">
           Awaiting first emission — no wear components observed yet

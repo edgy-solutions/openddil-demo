@@ -10,6 +10,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import RegionalApp from '../RegionalApp';
+import { REGION_READ_LOADING } from '../lib/regionFormat';
 import { __setReportsForTest } from '../deployment';
 import type { Session } from '../hooks/useSession';
 import type { UseLinkControlResult } from '../hooks/useLinkControl';
@@ -299,5 +300,22 @@ describe('RegionalApp region panels', () => {
     const p2 = await panel(/Fleet Severity/);
     expect((await within(p2).findByTestId('region-fleet-error')).textContent).toBe('Region rollup unavailable');
     expect(p2.textContent).not.toContain('Awaiting first emission');
+  });
+
+  it.each([
+    [/Fleet Severity/, 'region-fleet-loading'],
+    [/Top Constraining Factors/, 'region-factors-loading'],
+    [/Wear Trends/, 'region-wear-loading'],
+  ])('before the first answer, %s says loading, not "Awaiting first emission"', async (title, id) => {
+    // The three region reads never answer.
+    vi.stubGlobal('fetch', vi.fn((url: string) => (
+      url.startsWith('/region/')
+        ? new Promise<Response>(() => {})
+        : Promise.resolve(new Response(JSON.stringify({ reports: [], unmatched_ledger: [] }), { status: 200 }))
+    )));
+    render(<RegionalApp />);
+    const p = await panel(title);
+    expect(within(p).getByTestId(id).textContent).toBe(REGION_READ_LOADING);
+    expect(p.textContent).not.toContain('Awaiting first emission');
   });
 });
