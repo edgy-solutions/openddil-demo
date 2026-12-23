@@ -331,6 +331,47 @@ def test_adopted_handle_presented_again_reports_true_age_and_rotates(env):
     assert DELETES == ["old"]                              # once
 
 
+def test_shared_handle_rotated_before_a_restart_is_not_deleted_again_after_it(env):
+    """A handle a browser bound first, rotated by the PEP's read, then a restart with the state
+    file present: it is re-adopted as proxy-first and rotated, so neither the PEP's read nor the
+    browser presenting it sends a second DELETE."""
+    pep, _m, mono, wall, _f, wipe = env
+    pep.note_handle_born(TABLE, "shared")
+    mono.t += PERIOD + 10
+    wall.t += PERIOD + 10
+    _new, rot, age = pep.note_handle_born(TABLE, "shared", source="bounded")
+    assert rot
+    pep._rotate_handle(TABLE, "shared", age, source="bounded")
+    assert DELETES == ["shared"] and "shared" in pep._rotated
+    _bounce(pep, mono, wall, wipe, gap=60)
+    assert pep.adopt_handle_state() == 1
+    assert pep._handle_born["shared"][3] == "proxy" and pep._rotated == {"shared"}
+    assert pep.note_handle_born(TABLE, "shared", source="bounded")[1] is False
+    pep.shape_age_check(TABLE, "shared")
+    assert DELETES == []                              # the bounce cleared the stub's record
+    assert pep._rotations["deleted"] == 0
+
+
+def test_shared_handle_not_yet_rotated_before_a_restart_is_rotated_once_after_it(env):
+    """The restart keeps the handle's true birth, so the PEP's next read past the period rotates
+    it, once, keeping the first source."""
+    pep, _m, mono, wall, _f, wipe = env
+    pep.note_handle_born(TABLE, "shared")
+    mono.t += PERIOD - 30
+    wall.t += PERIOD - 30
+    assert pep.note_handle_born(TABLE, "shared", source="bounded")[1] is False
+    _bounce(pep, mono, wall, wipe, gap=60)            # born PERIOD + 30 ago in wall terms
+    assert pep.adopt_handle_state() == 1
+    assert pep._rotated == set()
+    _new, rot, age = pep.note_handle_born(TABLE, "shared", source="bounded")
+    assert rot and age > PERIOD
+    pep._rotate_handle(TABLE, "shared", age, source="bounded")
+    assert DELETES == ["shared"]
+    assert pep._handle_born["shared"][3] == "proxy" and "shared" in pep._rotated
+    assert pep.note_handle_born(TABLE, "shared", source="bounded")[1] is False
+    assert DELETES == ["shared"] and pep._rotations["deleted"] == 1
+
+
 def test_metrics_over_http(env):
     pep, murl, mono, wall, _f, wipe = env
     s = _series(murl)
