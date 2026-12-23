@@ -77,10 +77,14 @@ A fault in the record code itself is reported the same way, with its traceback.
 helpers run compose in a folder they work out for themselves;
 `compose_dir_is_repo_dir` is `false` when that is another checkout, and then
 the commit is the tests' and not the composition's. `images` is what the
-composition was running either way.
+composition was running either way: one entry per container, with
+`container`, `repository`, `tag` and `id` as `docker compose images` prints
+them, sorted by container. `id` is the local image id; no registry digest is
+recorded.
 
-The record is written at the end of a run. A run that is interrupted writes
-none.
+The record is written at the end of a run, and nothing is written when a run
+starts. So a run that is interrupted or killed leaves no trace in the records
+folder: no record, and no start marker saying it began.
 
 ## Test Index
 
