@@ -1,7 +1,8 @@
 // =============================================================================
 // RegionFleetSummary — Phase 6b §B observable checkpoint panel
 // =============================================================================
-// Reads region_fleet_summary (populated by the projector's
+// Reads GET /region/fleet-summary (the gateway's combined read of
+// region_fleet_summary, populated by the projector's
 // region_fleet_summary handler from faust-regional's RegionFleetSummary
 // emits — see ADR-0023 §B). One row per region; renders severity counts
 // per region as a colored chip bar.
@@ -24,6 +25,8 @@ import { useMemo } from 'react';
 import { useRegionFleetSummary, useAllTelemetryWindows, useFleetAssets, type FleetAsset } from '../../hooks';
 import { POSTURE_ORDER, countPosture, postureLabel, type PostureStatus } from '../../lib/posture';
 import { elementCountsByRegion } from '../../hooks/useTelemetryWindows';
+import { NO_FIGURE, NO_READABLE_ROWS, REGION_READ_ERROR, figure } from '../../lib/regionFormat';
+import RowsLeftOutNote from '../RowsLeftOutNote';
 
 function relativeAge(iso: string | null): string {
   if (!iso) return '—';
@@ -88,6 +91,10 @@ export default function RegionFleetSummary() {
       </h3>
       {rollup.isLoading && rows.length === 0 ? (
         <div className="text-xs text-slate-500">syncing region shape…</div>
+      ) : rollup.isError ? (
+        <div className="text-xs text-slate-500" data-testid="region-fleet-summary-error">
+          {REGION_READ_ERROR}
+        </div>
       ) : rows.length === 0 ? (
         <div className="text-xs text-slate-500">
           Awaiting first emission — no region has been observed yet
@@ -137,15 +144,33 @@ export default function RegionFleetSummary() {
               </tr>
             </thead>
             <tbody>
-              {rows.map((r) => (
+              {rows.map((r) => {
+                // A region whose rows were all left out has no figures: every
+                // count is a dash, never a zero.
+                const f = (n: number | null) => (r.partial_count === 0 ? NO_FIGURE : figure(n));
+                return (
                 <tr
                   key={r.region_id}
                   className="text-slate-300 border-t border-slate-800"
                 >
-                  <td className="py-1 text-cyan-300">{r.region_id}</td>
-                  <td className="py-1 pl-3 text-right text-emerald-300">{r.nominal}</td>
-                  <td className="py-1 pl-3 text-right text-amber-300">{r.degraded}</td>
-                  <td className="py-1 pl-3 text-right text-orange-300">{r.critical}</td>
+                  <td className="py-1 text-cyan-300">
+                    {r.region_id}
+                    {r.partial_count === 0 && (
+                      <div
+                        className="text-[10px] text-slate-500"
+                        data-testid={`region-no-rows-${r.region_id}`}
+                      >
+                        {NO_READABLE_ROWS}
+                      </div>
+                    )}
+                    <RowsLeftOutNote
+                      n={r.rows_left_out}
+                      testId={`region-rows-left-out-${r.region_id}`}
+                    />
+                  </td>
+                  <td className="py-1 pl-3 text-right text-emerald-300">{f(r.nominal)}</td>
+                  <td className="py-1 pl-3 text-right text-amber-300">{f(r.degraded)}</td>
+                  <td className="py-1 pl-3 text-right text-orange-300">{f(r.critical)}</td>
                   <td
                     className="py-1 pl-3 text-right text-rose-300"
                     data-testid={`region-elements-critical-${r.region_id}`}
@@ -158,11 +183,11 @@ export default function RegionFleetSummary() {
                   >
                     {elementCounts.get(r.region_id)?.degraded ?? '—'}
                   </td>
-                  <td className="py-1 pl-3 text-right text-red-300">{r.non_operational}</td>
-                  <td className="py-1 pl-3 text-right text-slate-300">{r.destroyed}</td>
-                  <td className="py-1 pl-3 text-right text-slate-300">{r.deactivated}</td>
-                  <td className="py-1 pl-3 text-right text-slate-300">{r.removed}</td>
-                  <td className="py-1 pl-3 text-right">{r.asset_count}</td>
+                  <td className="py-1 pl-3 text-right text-red-300">{f(r.non_operational)}</td>
+                  <td className="py-1 pl-3 text-right text-slate-300">{f(r.destroyed)}</td>
+                  <td className="py-1 pl-3 text-right text-slate-300">{f(r.deactivated)}</td>
+                  <td className="py-1 pl-3 text-right text-slate-300">{f(r.removed)}</td>
+                  <td className="py-1 pl-3 text-right">{f(r.asset_count)}</td>
                   {POSTURE_ORDER.map((s) => (
                     <td
                       key={s}
@@ -176,11 +201,13 @@ export default function RegionFleetSummary() {
                     {relativeAge(r.observed_at)}
                   </td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
         </div>
       )}
+      <RowsLeftOutNote n={rollup.rowsLeftOut} testId="region-fleet-summary-rows-left-out" />
       {unattributed > 0 && (
         <div
           className="mt-1 text-[10px] text-slate-500"

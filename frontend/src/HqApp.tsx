@@ -44,9 +44,12 @@ import {
   useRegionFleetSummary,
   useRegionTopFactors,
   useRegionWearTrends,
-  type RegionFactor,
-  type ComponentWearTrend,
 } from './hooks';
+import { sumFleetBuckets, mergeTopFactors, mergeWearTrends } from './lib/regionMerge';
+import {
+  NO_FIGURE, REGION_READ_ERROR, regionsWithoutRowsText, type PanelRead,
+} from './lib/regionFormat';
+import RowsLeftOutNote from './components/RowsLeftOutNote';
 import {
   mwoComplianceByFamily,
   baselineDistribution,
@@ -58,109 +61,30 @@ import { allLinksDown, classifyLink } from './lib/linkStatus';
 // needed.
 const HQ_TOP_FACTORS_N = 10;
 
-// --- HQ-level region-merge helpers (per recipe decision 6) -----------------
-//
-// These collapse N per-region aggregator rows into a single theater-level
-// view. They're inline (not in fleetAggregates.ts) because they're
-// tightly coupled to the new hook shapes and to HQ's display semantics.
-
-function sumFleetBuckets(
-  rows: ReturnType<typeof useRegionFleetSummary>['data'],
-): { nominal: number; degraded: number; critical: number; non_operational: number; asset_count: number } {
-  // Column-wise sum across regions. Trivial.
-  return rows.reduce(
-    (acc, r) => ({
-      nominal:         acc.nominal + r.nominal,
-      degraded:        acc.degraded + r.degraded,
-      critical:        acc.critical + r.critical,
-      non_operational: acc.non_operational + r.non_operational,
-      asset_count:     acc.asset_count + r.asset_count,
-    }),
-    { nominal: 0, degraded: 0, critical: 0, non_operational: 0, asset_count: 0 },
-  );
-}
-
-function mergeTopFactors(
-  rows: ReturnType<typeof useRegionTopFactors>['data'],
-  n: number,
-): RegionFactor[] {
-  // Merge by factor_id, sum counts across regions, merge severity_breakdown
-  // additively. Sort DESC by merged count, take top-N.
-  const merged = new Map<string, RegionFactor>();
-  for (const row of rows) {
-    for (const f of row.factors) {
-      const existing = merged.get(f.factor_id);
-      if (existing) {
-        existing.count += f.count;
-        for (const [sev, c] of Object.entries(f.severity_breakdown)) {
-          existing.severity_breakdown[sev] = (existing.severity_breakdown[sev] ?? 0) + c;
-        }
-      } else {
-        merged.set(f.factor_id, {
-          factor_id: f.factor_id,
-          count: f.count,
-          severity_breakdown: { ...f.severity_breakdown },
-        });
-      }
-    }
-  }
-  return Array.from(merged.values())
-    .sort((a, b) => b.count - a.count)
-    .slice(0, n);
-}
-
-function mergeWearTrends(
-  rows: ReturnType<typeof useRegionWearTrends>['data'],
-): ComponentWearTrend[] {
-  // Merge by (component_id, unit) per the mixed-unit handling rule (Q3).
-  // mean_rul_remaining is a weighted mean — each region's contribution
-  // weighted by its asset_count, so a region with 10 assets contributes
-  // more to the theater mean than a region with 1. Never collapses across
-  // units; the same component_id appears multiple times if regions
-  // reported in different units.
-  type Accum = { sum_weighted_rul: number; sum_assets: number };
-  const acc = new Map<string, Accum>();
-  for (const row of rows) {
-    for (const c of row.components) {
-      const key = `${c.component_id}|${c.unit}`;
-      const existing = acc.get(key);
-      if (existing) {
-        existing.sum_weighted_rul += c.mean_rul_remaining * c.asset_count;
-        existing.sum_assets += c.asset_count;
-      } else {
-        acc.set(key, {
-          sum_weighted_rul: c.mean_rul_remaining * c.asset_count,
-          sum_assets: c.asset_count,
-        });
-      }
-    }
-  }
-  return Array.from(acc.entries()).map(([key, v]) => {
-    const [component_id, unit] = key.split('|');
-    return {
-      component_id,
-      unit,
-      mean_rul_remaining: v.sum_assets > 0 ? v.sum_weighted_rul / v.sum_assets : 0,
-      asset_count: v.sum_assets,
-    };
-  });
-}
+// The theater-level merges (sumFleetBuckets, mergeTopFactors,
+// mergeWearTrends) live in lib/regionMerge.ts, where they test without
+// rendering.
 
 // --- panels (inline — HQ-specific rollup displays) -------------------------
 
 function FleetReadiness({
-  fleetSummary,
+  fleetSummary, read,
 }: {
   fleetSummary: ReturnType<typeof useRegionFleetSummary>['data'];
+  read: PanelRead;
 }) {
-  const totals = useMemo(() => sumFleetBuckets(fleetSummary), [fleetSummary]);
+  const sum = useMemo(() => sumFleetBuckets(fleetSummary), [fleetSummary]);
   const empty = fleetSummary.length === 0;
+  const t = sum.totals;
+  const cell = (n: number | undefined) => (t ? String(n) : NO_FIGURE);
   return (
     <div className="panel shrink-0 p-3">
       <h2 className="text-sm text-slate-400 tracking-wider uppercase mb-2">
         Fleet-Wide Readiness (theater)
       </h2>
-      {empty ? (
+      {read.isError ? (
+        <div className="text-xs text-slate-500" data-testid="hq-fleet-error">{REGION_READ_ERROR}</div>
+      ) : empty ? (
         <div className="text-xs text-slate-500">
           Awaiting first emission — no region rollup observed yet
         </div>
@@ -168,34 +92,41 @@ function FleetReadiness({
         <div className="grid grid-cols-2 gap-3 text-xs">
           <div className="flex justify-between">
             <span className="text-emerald-300">nominal</span>
-            <span className="text-slate-200 font-bold">{totals.nominal}</span>
+            <span className="text-slate-200 font-bold">{cell(t?.nominal)}</span>
           </div>
           <div className="flex justify-between">
             <span className="text-amber-300">degraded</span>
-            <span className="text-slate-200 font-bold">{totals.degraded}</span>
+            <span className="text-slate-200 font-bold">{cell(t?.degraded)}</span>
           </div>
           <div className="flex justify-between">
             <span className="text-orange-300">critical</span>
-            <span className="text-slate-200 font-bold">{totals.critical}</span>
+            <span className="text-slate-200 font-bold">{cell(t?.critical)}</span>
           </div>
           <div className="flex justify-between">
             <span className="text-red-300">non-operational</span>
-            <span className="text-slate-200 font-bold">{totals.non_operational}</span>
+            <span className="text-slate-200 font-bold">{cell(t?.non_operational)}</span>
           </div>
           <div className="flex justify-between col-span-2 border-t border-slate-800 pt-1">
             <span className="text-slate-400">total assets</span>
-            <span className="text-slate-200 font-bold">{totals.asset_count}</span>
+            <span className="text-slate-200 font-bold">{cell(t?.asset_count)}</span>
           </div>
         </div>
       )}
+      {!read.isError && sum.regionsWithoutCounts > 0 && (
+        <div className="text-[10px] text-amber-400 mt-1" data-testid="hq-fleet-regions-without">
+          {regionsWithoutRowsText(sum.regionsWithoutCounts)}
+        </div>
+      )}
+      <RowsLeftOutNote n={read.rowsLeftOut} testId="hq-fleet-rows-left-out" />
     </div>
   );
 }
 
 function TopFactorsTheater({
-  topFactors,
+  topFactors, read,
 }: {
   topFactors: ReturnType<typeof useRegionTopFactors>['data'];
+  read: PanelRead;
 }) {
   const merged = useMemo(
     () => mergeTopFactors(topFactors, HQ_TOP_FACTORS_N),
@@ -206,13 +137,15 @@ function TopFactorsTheater({
       <h2 className="text-sm text-slate-400 tracking-wider uppercase mb-2">
         Top Constraining Factors (theater)
       </h2>
-      {merged.length === 0 ? (
+      {read.isError ? (
+        <div className="text-xs text-slate-500" data-testid="hq-factors-error">{REGION_READ_ERROR}</div>
+      ) : merged.factors.length === 0 ? (
         <div className="text-xs text-slate-500">
           Awaiting first emission — no factors observed yet
         </div>
       ) : (
         <div className="space-y-1">
-          {merged.map((f) => (
+          {merged.factors.map((f) => (
             <div key={f.factor_id} className="flex items-center justify-between text-xs">
               <span className="text-slate-300">{f.factor_id}</span>
               <span className="text-[10px] px-1.5 py-0.5 rounded-sm border border-slate-700 text-slate-300">
@@ -222,6 +155,12 @@ function TopFactorsTheater({
           ))}
         </div>
       )}
+      {!read.isError && merged.regionsWithoutFactors > 0 && (
+        <div className="text-[10px] text-amber-400 mt-1" data-testid="hq-factors-regions-without">
+          {regionsWithoutRowsText(merged.regionsWithoutFactors)}
+        </div>
+      )}
+      <RowsLeftOutNote n={read.rowsLeftOut} testId="hq-factors-rows-left-out" />
     </div>
   );
 }
@@ -263,9 +202,10 @@ function ConfigurationPosture({
 }
 
 function WearTrendsTheater({
-  wearTrends,
+  wearTrends, read,
 }: {
   wearTrends: ReturnType<typeof useRegionWearTrends>['data'];
+  read: PanelRead;
 }) {
   const merged = useMemo(() => mergeWearTrends(wearTrends), [wearTrends]);
   return (
@@ -273,15 +213,17 @@ function WearTrendsTheater({
       <h2 className="text-sm text-slate-400 tracking-wider uppercase mb-2">
         Fleet Wear Trends (theater)
       </h2>
-      {merged.length === 0 ? (
+      {read.isError ? (
+        <div className="text-xs text-slate-500" data-testid="hq-wear-error">{REGION_READ_ERROR}</div>
+      ) : merged.components.length === 0 ? (
         <div className="text-xs text-slate-500">
           Awaiting first emission — no wear components observed yet
         </div>
       ) : (
         <div className="space-y-1 text-xs font-mono">
-          {merged.map((c) => (
+          {merged.components.map((c) => (
             <div
-              key={`${c.component_id}|${c.unit}`}
+              key={JSON.stringify([c.component_id, c.unit])}
               className="flex items-center justify-between"
             >
               <span className="text-slate-300">
@@ -289,13 +231,19 @@ function WearTrendsTheater({
                 {c.unit ? <span className="text-slate-500"> ({c.unit})</span> : null}
               </span>
               <span className="text-slate-200">
-                mean RUL {c.mean_rul_remaining.toFixed(1)}
+                mean RUL {c.mean_rul_remaining === null ? NO_FIGURE : c.mean_rul_remaining.toFixed(1)}
                 <span className="text-slate-500"> · {c.asset_count} asset{c.asset_count === 1 ? '' : 's'}</span>
               </span>
             </div>
           ))}
         </div>
       )}
+      {!read.isError && merged.regionsWithoutComponents > 0 && (
+        <div className="text-[10px] text-amber-400 mt-1" data-testid="hq-wear-regions-without">
+          {regionsWithoutRowsText(merged.regionsWithoutComponents)}
+        </div>
+      )}
+      <RowsLeftOutNote n={read.rowsLeftOut} testId="hq-wear-rows-left-out" />
     </div>
   );
 }
@@ -356,7 +304,7 @@ export default function HqApp() {
           <UnitMovePanels tierKind="hq" />
           <RegionFleetSummary />
           <ArrivalsSummary />
-          <FleetReadiness fleetSummary={regionFleet.data} />
+          <FleetReadiness fleetSummary={regionFleet.data} read={regionFleet} />
           {/* MunitionsInventory: theater-wide effector rollup by munition
               type. Sibling to FORCE POSTURE (hardware axis) -- this is the
               EFFECTOR axis. The primary source is the effector ledger
@@ -365,12 +313,12 @@ export default function HqApp() {
               only when it carries data. See components/hq/MunitionsInventory.tsx
               and lib/munitionsLedger.ts. */}
           <MunitionsInventory />
-          <TopFactorsTheater topFactors={regionTopFactors.data} />
+          <TopFactorsTheater topFactors={regionTopFactors.data} read={regionTopFactors} />
           <ConfigurationPosture
             cm={cm.data}
             fleet={classifiedFleet.data.filter((a) => a.asset_class !== 'MUNITION')}
           />
-          <WearTrendsTheater wearTrends={regionWearTrends.data} />
+          <WearTrendsTheater wearTrends={regionWearTrends.data} read={regionWearTrends} />
           <HqDigitalTwin wanActive={!severed} />
           <HqWorkOrders wanActive={!severed} />
           {/* What the egress gate admitted to a destination and why the rest

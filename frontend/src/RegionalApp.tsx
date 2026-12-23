@@ -57,6 +57,10 @@ import {
 } from './lib/fleetAggregates';
 import { assetCallsign } from './lib/assetLabel';
 import {
+  NO_FIGURE, NO_READABLE_ROWS, REGION_READ_ERROR, figure, type PanelRead,
+} from './lib/regionFormat';
+import RowsLeftOutNote from './components/RowsLeftOutNote';
+import {
   POSTURE_ORDER, countPosture, postureClass, postureLabel, postureText, usePostureClock,
 } from './lib/posture';
 import { deployment } from './deployment';
@@ -177,10 +181,11 @@ function AorAssetList({
 }
 
 function RegionFleetBuckets({
-  row, fleet,
+  row, fleet, read,
 }: {
   row: RegionFleetSummary | undefined;
   fleet: ReturnType<typeof useFleetAssetsForRegion>['data'];
+  read: PanelRead;
 }) {
   // Replaces the old CmComplianceSummary panel. Severity buckets here are
   // the WORST-of(logistics, cm) combined buckets the aggregator computes
@@ -191,12 +196,18 @@ function RegionFleetBuckets({
   // Posture counts come from the asset rows, not the aggregator rollup, so
   // they render even before the first rollup arrives.
   const posture = useMemo(() => countPosture(fleet), [fleet]);
+  const noRows = !!row && row.partial_count === 0;
+  const count = (n: number | null) => (noRows ? NO_FIGURE : figure(n));
   return (
     <div className="panel shrink-0 p-3">
       <h2 className="text-sm text-slate-400 tracking-wider uppercase mb-2">
         Fleet Severity (region)
       </h2>
-      {!row ? (
+      {read.isError ? (
+        <div className="text-xs text-slate-500" data-testid="region-fleet-error">
+          {REGION_READ_ERROR}
+        </div>
+      ) : !row ? (
         <div className="text-xs text-slate-500">
           Awaiting first emission — no region rollup observed yet
         </div>
@@ -204,26 +215,33 @@ function RegionFleetBuckets({
         <div className="space-y-1 text-xs">
           <div className="flex justify-between">
             <span className="text-emerald-300">nominal</span>
-            <span className="text-slate-200 font-bold">{row.nominal}</span>
+            <span className="text-slate-200 font-bold">{count(row.nominal)}</span>
           </div>
           <div className="flex justify-between">
             <span className="text-amber-300">degraded</span>
-            <span className="text-slate-200 font-bold">{row.degraded}</span>
+            <span className="text-slate-200 font-bold">{count(row.degraded)}</span>
           </div>
           <div className="flex justify-between">
             <span className="text-orange-300">critical</span>
-            <span className="text-slate-200 font-bold">{row.critical}</span>
+            <span className="text-slate-200 font-bold">{count(row.critical)}</span>
           </div>
           <div className="flex justify-between">
             <span className="text-red-300">non-operational</span>
-            <span className="text-slate-200 font-bold">{row.non_operational}</span>
+            <span className="text-slate-200 font-bold">{count(row.non_operational)}</span>
           </div>
           <div className="flex justify-between border-t border-slate-800 pt-1">
             <span className="text-slate-400">assets</span>
-            <span className="text-slate-200 font-bold">{row.asset_count}</span>
+            <span className="text-slate-200 font-bold">{count(row.asset_count)}</span>
           </div>
+          {noRows && (
+            <div className="text-[10px] text-slate-500" data-testid="region-fleet-no-rows">
+              {NO_READABLE_ROWS}
+            </div>
+          )}
+          <RowsLeftOutNote n={row.rows_left_out} testId="region-fleet-row-left-out" />
         </div>
       )}
+      <RowsLeftOutNote n={read.rowsLeftOut} testId="region-fleet-rows-left-out" />
       <div className="space-y-1 text-xs border-t border-slate-800 mt-2 pt-2">
         {POSTURE_ORDER.map((s) => (
           <div key={s} className="flex justify-between">
@@ -241,13 +259,22 @@ function RegionFleetBuckets({
   );
 }
 
-function TopFactors({ row }: { row: RegionTopFactors | undefined }) {
+function TopFactors({ row, read }: { row: RegionTopFactors | undefined; read: PanelRead }) {
+  const noRows = !!row && row.partial_count === 0;
   return (
     <div className="panel shrink-0 p-3">
       <h2 className="text-sm text-slate-400 tracking-wider uppercase mb-2">
         Top Constraining Factors (region)
       </h2>
-      {!row || row.factors.length === 0 ? (
+      {read.isError ? (
+        <div className="text-xs text-slate-500" data-testid="region-factors-error">
+          {REGION_READ_ERROR}
+        </div>
+      ) : noRows || (row && row.factors === null) ? (
+        <div className="text-xs text-slate-500" data-testid="region-factors-no-rows">
+          {NO_FIGURE} {NO_READABLE_ROWS}
+        </div>
+      ) : !row || !row.factors || row.factors.length === 0 ? (
         <div className="text-xs text-slate-500">
           Awaiting first emission — no factors observed yet
         </div>
@@ -263,17 +290,28 @@ function TopFactors({ row }: { row: RegionTopFactors | undefined }) {
           ))}
         </div>
       )}
+      {row && <RowsLeftOutNote n={row.rows_left_out} testId="region-factors-row-left-out" />}
+      <RowsLeftOutNote n={read.rowsLeftOut} testId="region-factors-rows-left-out" />
     </div>
   );
 }
 
-function WearTrends({ row }: { row: RegionWearTrends | undefined }) {
+function WearTrends({ row, read }: { row: RegionWearTrends | undefined; read: PanelRead }) {
+  const noRows = !!row && row.partial_count === 0;
   return (
     <div className="panel shrink-0 p-3">
       <h2 className="text-sm text-slate-400 tracking-wider uppercase mb-2">
         Wear Trends (region)
       </h2>
-      {!row || row.components.length === 0 ? (
+      {read.isError ? (
+        <div className="text-xs text-slate-500" data-testid="region-wear-error">
+          {REGION_READ_ERROR}
+        </div>
+      ) : noRows || (row && row.components === null) ? (
+        <div className="text-xs text-slate-500" data-testid="region-wear-no-rows">
+          {NO_FIGURE} {NO_READABLE_ROWS}
+        </div>
+      ) : !row || !row.components || row.components.length === 0 ? (
         <div className="text-xs text-slate-500">
           Awaiting first emission — no wear components observed yet
         </div>
@@ -281,7 +319,7 @@ function WearTrends({ row }: { row: RegionWearTrends | undefined }) {
         <div className="space-y-1 text-xs font-mono">
           {row.components.map((c) => (
             <div
-              key={`${c.component_id}|${c.unit}`}
+              key={JSON.stringify([c.component_id, c.unit])}
               className="flex items-center justify-between"
             >
               <span className="text-slate-300">
@@ -289,13 +327,15 @@ function WearTrends({ row }: { row: RegionWearTrends | undefined }) {
                 {c.unit ? <span className="text-slate-500"> ({c.unit})</span> : null}
               </span>
               <span className="text-slate-200">
-                mean RUL {c.mean_rul_remaining.toFixed(1)}
+                mean RUL {c.mean_rul_remaining === null ? NO_FIGURE : c.mean_rul_remaining.toFixed(1)}
                 <span className="text-slate-500"> · {c.asset_count} asset{c.asset_count === 1 ? '' : 's'}</span>
               </span>
             </div>
           ))}
         </div>
       )}
+      {row && <RowsLeftOutNote n={row.rows_left_out} testId="region-wear-row-left-out" />}
+      <RowsLeftOutNote n={read.rowsLeftOut} testId="region-wear-rows-left-out" />
     </div>
   );
 }
@@ -532,10 +572,10 @@ export default function RegionalApp({ tierScopeValue = null, onOpenHq }: TierSco
                 title={`Munitions Inventory (${(selectedRegion ?? '—').toUpperCase()})`}
                 launcherIdFilter={regionLauncherIds}
               />
-              <RegionFleetBuckets row={scopedFleetSummary} fleet={fleet.data} />
+              <RegionFleetBuckets row={scopedFleetSummary} fleet={fleet.data} read={fleetSummary} />
               <EngagementWatchlist regionId={selectedRegion} />
-              <TopFactors row={scopedTopFactors} />
-              <WearTrends row={scopedWearTrends} />
+              <TopFactors row={scopedTopFactors} read={topFactors} />
+              <WearTrends row={scopedWearTrends} read={wearTrends} />
               <WorkOrders />
               <div>
                 <div className="flex items-center gap-2 mb-1">
