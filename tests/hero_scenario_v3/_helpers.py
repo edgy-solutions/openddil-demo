@@ -43,11 +43,11 @@ TOPIC_SILVER    = "raw-sensor-stream"
 TOPIC_DLQ       = "ingress-dlq"
 TOPIC_EFFECTOR  = "effector-events"
 
-# Redpanda Connect's own Prometheus endpoint. It is NOT published to the host
+# Bento's own Prometheus endpoint. It is NOT published to the host
 # in docker-compose (only the diagnostic 9999 is), so it is scraped by shelling
 # into the container the same way topic_high_watermark shells in for rpk.
-CONNECT_SVC          = "redpanda-connect-01"
-CONNECT_METRICS_PORT = 4196
+RELAY_SVC          = "relay-01"
+RELAY_METRICS_PORT = 4196
 
 # ADR-0023 Phase 6a: 3-edge topology. Default rpk targets edge-01 broker
 # (existing tests 35-39 are pinned to edge-01 by convention); multi-edge
@@ -819,9 +819,9 @@ def scrape_metrics(url: str = METRICS_URL, timeout_s: int = 5) -> str:
         return resp.read().decode()
 
 
-def scrape_connect_metrics(service: str = CONNECT_SVC,
+def scrape_relay_metrics(service: str = RELAY_SVC,
                           timeout_s: int = 10) -> str:
-    """Scrape Redpanda Connect's /metrics from inside the container.
+    """Scrape the relay's /metrics from inside the container.
 
     Connect exposes Prometheus on its http port by default -- there is no
     `metrics:` block in openddil-base-connect.yaml and none is needed. The port
@@ -831,7 +831,7 @@ def scrape_connect_metrics(service: str = CONNECT_SVC,
     """
     cmd = _docker_compose_cmd() + [
         "exec", "-T", service,
-        "wget", "-qO-", f"http://localhost:{CONNECT_METRICS_PORT}/metrics",
+        "wget", "-qO-", f"http://localhost:{RELAY_METRICS_PORT}/metrics",
     ]
     try:
         proc = subprocess.run(cmd, cwd=str(COMPOSE_DIR), capture_output=True,
@@ -846,7 +846,7 @@ def scrape_service_metrics(service: str, port: int,
     """Scrape a Python service's prometheus_client endpoint from inside its
     container. The projector and the Restate services do not publish their
     metrics ports to the host, and their images carry python but not wget.
-    Returns "" on any failure, as scrape_connect_metrics does.
+    Returns "" on any failure, as scrape_relay_metrics does.
     """
     script = ("import urllib.request;print(urllib.request.urlopen("
               f"'http://localhost:{port}/metrics',timeout=5).read().decode())")
@@ -877,7 +877,7 @@ def metric_value_labeled(text: str, name: str,
     """Like metric_value, but matches a SUBSET of the labels present.
 
     metric_value builds the label block as an exact string, which cannot match
-    a Redpanda Connect metric: Connect appends its own `label` and `path`
+    a Bento metric: Bento appends its own `label` and `path`
     labels to every series a `metric` processor emits, e.g.
 
       dis_ingress_kind_dropped{kind="2",label="",path="root.processor_..."} 1
@@ -968,7 +968,7 @@ def sensor_alive() -> bool:
 # test would send a PDU before connect-dis-mapper had finished joining its
 # group and then time out waiting for a Silver record that was never consumed.
 #
-#   connect-dis-mapper    redpanda-connect: ingress-dis-raw -> raw-sensor-stream
+#   connect-dis-mapper    relay: ingress-dis-raw -> raw-sensor-stream
 #   cm-service-silver     cm-service Restate sub: raw-sensor-stream -> AssetCM
 #   cm-service-cm-events  cm-service Restate sub: cm-events        -> AssetCM
 #   fusion-service-derived  logistics-fusion Restate sub: derived-sustainment

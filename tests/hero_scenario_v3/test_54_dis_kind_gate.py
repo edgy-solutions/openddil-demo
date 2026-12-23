@@ -53,7 +53,7 @@ from _helpers import (  # noqa: E402
     metric_value_labeled,
     pass_,
     query_postgres,
-    scrape_connect_metrics,
+    scrape_relay_metrics,
     scrape_service_metrics,
     send_udp_bytes,
     skip_,
@@ -139,7 +139,7 @@ def _pdu(kind: int, entity: int, marking: str) -> bytes:
 
 
 def main() -> None:
-    baseline_text = scrape_connect_metrics()
+    baseline_text = scrape_relay_metrics()
     if not baseline_text:
         # Distinguished from "series absent" deliberately: an unreachable
         # endpoint would otherwise read as a zero counter and this test would
@@ -158,7 +158,7 @@ def main() -> None:
     send_udp_bytes(_pdu(TRACK_KIND, TRACK_ENTITY, "GATE-MUNITION"))
     time.sleep(3.0)
 
-    after_text = scrape_connect_metrics()
+    after_text = scrape_relay_metrics()
     tracked_after = metric_value_labeled(after_text, METRIC_TRACKED,
                                          {"kind": str(TRACK_KIND)})
     if tracked_after <= tracked_before:
@@ -207,11 +207,11 @@ def main() -> None:
                     f"projector had time to consume {TOPIC_TRACKS}")
 
     # --- 6: a kind that is neither admitted nor tracked is still dropped --
-    gated_before = metric_value_labeled(scrape_connect_metrics(), METRIC,
+    gated_before = metric_value_labeled(scrape_relay_metrics(), METRIC,
                                         {"kind": str(GATED_KIND)})
     send_udp_bytes(_pdu(GATED_KIND, GATED_ENTITY, "GATE-OTHER"))
     time.sleep(3.0)
-    gated_after = metric_value_labeled(scrape_connect_metrics(), METRIC,
+    gated_after = metric_value_labeled(scrape_relay_metrics(), METRIC,
                                        {"kind": str(GATED_KIND)})
     if gated_after <= gated_before:
         fail_(NAME,

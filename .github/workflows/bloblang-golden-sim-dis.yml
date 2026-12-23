@@ -1,11 +1,10 @@
 name: Bloblang golden files (sim-dis)
 
 # Runs dynamic-mappings/sim-dis-mapping.yaml over committed input/expected
-# pairs with the pinned Redpanda Connect 4.91.0. The runner downloads the
+# pairs with the pinned Bento 1.23.0. The runner downloads the
 # tarball, checks it against a pinned sha256 and only then extracts it.
 # No broker, no daemon, no containers. The /ontology files are frozen copies
-# under tests/bloblang-golden/ontology/. Connect only; Bento is checked by
-# hand with `run.sh --bin`.
+# under tests/bloblang-golden/ontology/. The goldens were blessed with Connect and are unchanged.
 
 on:
   push:
@@ -40,6 +39,6 @@ jobs:
       - name: Assert the suite actually ran every case
         run: |
           n=$(find tests/bloblang-golden/cases -mindepth 1 -maxdepth 1 -type d | wc -l)
-          p=$(awk '/^goldens \(connect\): /{print $3}' /tmp/golden.out)
+          p=$(awk '/^goldens \(bento\): /{print $3}' /tmp/golden.out)
           echo "case directories: $n  passed: $p"
           [ "$n" -ge 1 ] && [ "$p" = "$n" ] || { echo "ran $p of $n cases" >&2; exit 1; }

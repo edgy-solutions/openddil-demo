@@ -7,7 +7,7 @@ as written. A text guard cannot show this: `cached` reads a stored failure back
 with no error flag, so a branch that reads correctly can still overwrite the
 known answer on the second record of an outage.
 
-OPENDDIL_BLOBL names the redpanda-connect binary and is skipped otherwise. The
+OPENDDIL_BLOBL names the bento binary and is skipped otherwise. The
 config goes in on /dev/stdin, so this needs a Linux binary.
 """
 import json
@@ -90,7 +90,7 @@ def _config(cases, ttl):
     return yaml.safe_dump(doc)
 
 
-@pytest.mark.skipif(not BLOBL, reason="set OPENDDIL_BLOBL to the redpanda-connect binary to run the branch")
+@pytest.mark.skipif(not BLOBL, reason="set OPENDDIL_BLOBL to the bento binary to run the branch")
 @pytest.mark.parametrize("cases,ttl", [
     (ANSWERS_THEN_FAILURES, "1ms"),
     (INSIDE_THE_FILE_TTL, None),

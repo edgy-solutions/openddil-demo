@@ -11,7 +11,7 @@ You are an AI agent working on the `openddil-demo` repository. This repository h
    - Aesthetic: High-stakes, Tier-1 military display. Stark contrasts, slate/zinc backgrounds, neon accents (emerald/nominal, amber/degraded, rose/critical). Sharp edges only.
 
 2. **Simulation & Orchestration**:
-   - `docker-compose.yml` sets up `redpanda-edge`, `redpanda-hq`, `postgres-hq`, `electric-sync`, `toxiproxy`, and `redpanda-connect`.
+   - `docker-compose.yml` sets up `redpanda-edge`, `redpanda-hq`, `postgres-hq`, `electric-sync`, `toxiproxy`, and `relay-01`, `relay-02`, and `relay-03`.
    - Network simulation is driven by Toxiproxy (port 8474 for proxy, 8475 for control API).
    - The LTAMDS Simulator generates 10Hz telemetry and exposes an anomaly trigger endpoint.
 

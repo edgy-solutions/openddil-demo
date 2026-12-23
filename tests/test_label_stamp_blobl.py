@@ -5,7 +5,7 @@ library publishes (tests/fixtures/labels, byte-exact copies, hashes in SOURCE.md
 run through the maps extracted from the YAML itself, never a copy, and must give the
 same key, the same body, or the same refusal and dimension.
 
-OPENDDIL_BLOBL names the redpanda-connect binary. Unset, the tests that run Bloblang
+OPENDDIL_BLOBL names the bento binary. Unset, the tests that run Bloblang
 skip, unless OPENDDIL_BLOBL_REQUIRED=1, which makes them fail (CI sets both, so a
 missing binary cannot read as a pass). The static test at the end always runs.
 """
@@ -36,7 +36,7 @@ def blobl():
     if not BLOBL:
         if REQUIRED:
             pytest.fail("OPENDDIL_BLOBL_REQUIRED=1 but OPENDDIL_BLOBL is not set")
-        pytest.skip("set OPENDDIL_BLOBL to the redpanda-connect binary to execute the mapping")
+        pytest.skip("set OPENDDIL_BLOBL to the bento binary to execute the mapping")
     return BLOBL
 
 
@@ -279,7 +279,7 @@ def test_fixture_hashes_match_source_md():
     if not BLOBL:
         if REQUIRED:
             pytest.fail("OPENDDIL_BLOBL_REQUIRED=1 but OPENDDIL_BLOBL is not set")
-        pytest.skip("set OPENDDIL_BLOBL to the redpanda-connect binary to execute the mapping")
+        pytest.skip("set OPENDDIL_BLOBL to the bento binary to execute the mapping")
     listed = {}
     for ln in (FIX / "SOURCE.md").read_text(encoding="utf-8").splitlines():
         m = re.match(r"- (\S+): .*contracts commit 9855f2a, sha256 ([0-9a-f]{64})$", ln)

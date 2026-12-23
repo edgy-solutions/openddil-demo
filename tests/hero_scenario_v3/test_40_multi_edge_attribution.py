@@ -3,7 +3,7 @@ Test 40 — Multi-edge attribution via Provenance message-field (ADR-0023 §6a).
 
 Verifies the end-to-end edge_id field-read path:
     sensor-ingest-NN stamps origin_node in Bronze JSON
-      -> redpanda-connect-NN Bloblang preserves to Silver Provenance.edge_id
+      -> relay-NN Bloblang preserves to Silver Provenance.edge_id
       -> faust-edge-NN forwards bytes to telemetry-latest-state (per-edge)
       -> projector-NN's telemetry_latest handler reads message-field edge_id
       -> postgres-hq.telemetry_latest_state row carries the real edge_id

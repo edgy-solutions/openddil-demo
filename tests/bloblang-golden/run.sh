@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # Golden-file (characterisation) runner for dynamic-mappings/sim-dis-mapping.yaml.
 #
-#   ./run.sh                       verify every case against its golden (Connect 4.91.0)
-#   ./run.sh --bless               regenerate goldens (Connect only; REVIEW the diff)
+#   ./run.sh                       verify every case against its golden (Bento 1.23.0)
+#   ./run.sh --bless               regenerate goldens (Connect only, as blessed; REVIEW the diff)
 #   ./run.sh --case NAME           run one case
 #   ./run.sh --bin PATH [--flavour connect|bento]
 #                                  use a local binary instead of the pinned download
+#                                  (the flavour defaults to bento)
 #   env: GOLDEN_BIN, GOLDEN_FLAVOUR do the same as the flags.
 #
 # Layout: cases/<name>/{input.json, expected.json, README} plus optional
@@ -25,7 +26,7 @@ MAPPING_SRC="$REPO/dynamic-mappings/sim-dis-mapping.yaml"
 FIXTURES="$HERE/ontology"
 TOOL="$HERE/golden_tool.py"
 BIN_DIR="$HERE/.bin"
-VERSION="${CONNECT_VERSION:-4.91.0}"   # pinned; matches the chart's connect image
+VERSION="${BENTO_VERSION:-1.23.0}"   # pinned; matches the chart's relay image
 
 BIN="${GOLDEN_BIN:-}"
 FLAVOUR="${GOLDEN_FLAVOUR:-}"
@@ -42,11 +43,11 @@ while [ $# -gt 0 ]; do
   shift
 done
 if [ -z "$FLAVOUR" ]; then
-  case "$(basename "${BIN:-redpanda-connect}")" in *bento*) FLAVOUR=bento ;; *) FLAVOUR=connect ;; esac
+  case "$(basename "${BIN:-bento}")" in *connect*) FLAVOUR=connect ;; *) FLAVOUR=bento ;; esac
 fi
 case "$FLAVOUR" in connect|bento) ;; *) echo "flavour must be connect or bento" >&2; exit 2 ;; esac
 if [ "$BLESS" -eq 1 ] && [ "$FLAVOUR" != connect ]; then
-  echo "goldens are blessed with Connect only; Bento is checked against them" >&2; exit 2
+  echo "goldens were blessed with Connect; Bento is checked against them unchanged" >&2; exit 2
 fi
 
 WORK="$(mktemp -d)"
@@ -54,10 +55,10 @@ trap 'rm -rf "$WORK"' EXIT
 
 # The tarball is downloaded to a file, checked against a pinned sha256, and only
 # then extracted. Any other version, os or arch fails closed: there is no hash
-# to check it against. Hashes are those of the v4.91.0 release assets (the
-# release's per-asset .sha256 files and the GitHub API digests agree).
+# to check it against. Hashes are those of the v1.23.0 release assets
+# (bento_1.23.0_checksums.txt).
 fetch_binary() {
-  local dest="$BIN_DIR/redpanda-connect"
+  local dest="$BIN_DIR/bento"
   if [ -x "$dest" ]; then BIN="$dest"; return 0; fi
   local os arch want url tgz
   os="$(uname -s | tr '[:upper:]' '[:lower:]')"
@@ -66,28 +67,28 @@ fetch_binary() {
     aarch64|arm64) arch=arm64 ;;
     *) echo "unsupported arch: $(uname -m)" >&2; return 1 ;;
   esac
-  [ "$VERSION" = "4.91.0" ] || { echo "no pinned sha256 for version $VERSION" >&2; return 1; }
+  [ "$VERSION" = "1.23.0" ] || { echo "no pinned sha256 for version $VERSION" >&2; return 1; }
   case "${os}_${arch}" in
-    linux_amd64)  want=fafd3262fe52848cf7da415ddc891f7abb1ad73f6c929ea28696efaf7c0da2cf ;;
-    linux_arm64)  want=6fc2e2e1b78f4a09629cd33564e5179ccfacc3584b98cfe1f524e328d900dafb ;;
-    darwin_amd64) want=9f75b77e85fdf58d3f0fb22aaf3771f83921d2f7c414d5c15d56af29dc46b82e ;;
-    darwin_arm64) want=fbde99b7252893fb15067f5a755653beec19c9f31b9b893c76c60f17b8ea92ee ;;
+    linux_amd64)  want=b34c10a3f215458a20cfa96c1ef5c639cb6033425e5249ca647a542ec40bbb56 ;;
+    linux_arm64)  want=457bfa6f9fdb64b9b41adde30d5b193f7bd7394d2bb6d30a1161f4f4ae8f6f83 ;;
+    darwin_amd64) want=a42e6a68098a580968e92c87d0660eaf49d9fd824f90cabb6950e7415af35396 ;;
+    darwin_arm64) want=f61f2cf653a35b65d77489bb783a9281d1effbaa41b3ca4a81e4aded915d520c ;;
     *) echo "no pinned sha256 for ${os}/${arch}" >&2; return 1 ;;
   esac
   mkdir -p "$BIN_DIR"
-  tgz="$WORK/redpanda-connect.tar.gz"
-  url="https://github.com/redpanda-data/connect/releases/download/v${VERSION}/redpanda-connect_${VERSION}_${os}_${arch}.tar.gz"
-  echo "fetching redpanda-connect ${VERSION} (${os}/${arch})"
+  tgz="$WORK/bento.tar.gz"
+  url="https://github.com/warpstreamlabs/bento/releases/download/v${VERSION}/bento_${VERSION}_${os}_${arch}.tar.gz"
+  echo "fetching bento ${VERSION} (${os}/${arch})"
   curl -fsSL -o "$tgz" "$url" || { echo "fetch failed: $url" >&2; return 1; }
   echo "$want  $tgz" | sha256sum -c - >/dev/null 2>&1 || \
     echo "$want  $tgz" | shasum -a 256 -c - >/dev/null 2>&1 || {
       echo "sha256 mismatch for $url (want $want); refusing to extract" >&2; return 1; }
-  tar -xzf "$tgz" -C "$BIN_DIR" redpanda-connect || return 1
+  tar -xzf "$tgz" -C "$BIN_DIR" bento || return 1
   chmod +x "$dest"; BIN="$dest"
 }
 
 if [ -z "$BIN" ]; then
-  [ "$FLAVOUR" = connect ] || { echo "--flavour bento needs --bin PATH" >&2; exit 2; }
+  [ "$FLAVOUR" = bento ] || { echo "--flavour connect needs --bin PATH" >&2; exit 2; }
   fetch_binary || exit 1
 fi
 [ -x "$BIN" ] || { echo "not executable: $BIN" >&2; exit 1; }

@@ -1,14 +1,14 @@
 # =============================================================================
 # Unit tests for dynamic-mappings/dis-event-report.yaml.
 # =============================================================================
-# Run via ./run.sh (wraps `connect test`, the pinned image, and
+# Run via ./run.sh (wraps `bento test`, the pinned image, and
 # MSYS_NO_PATHCONV=1 on the docker call). This directory is deliberately NOT
 # dynamic-mappings/: that directory is loaded wholesale as a processor
 # resources glob by openddil-base-connect.yaml (and by cm-intake's
 # neighbours), so a *_test.yaml file dropped in there would be parsed as a
 # resource file too.
 #
-# TARGETING, AND WHY IT LOOKS LIKE THIS: `connect test` cannot target a
+# TARGETING, AND WHY IT LOOKS LIKE THIS: `bento test` cannot target a
 # label imported via -r/--resources ("it is not currently possible to
 # target resources imported separate to the test file" -- confirmed against
 # this exact pinned image). The supported alternative is a JSON Pointer

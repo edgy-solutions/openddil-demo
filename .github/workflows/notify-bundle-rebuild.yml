@@ -5,8 +5,8 @@ name: Notify openddil-helm to rebuild runtime-bundle
 # this repo into the bundle image:
 #
 #   openddil-base-connect.yaml
-#   redpanda-connect-{edge-01,edge-02,edge-03}.yaml
-#   redpanda-connect.yaml
+#   relay-edge-{01,02,03}.yaml
+#   relay.yaml
 #   restate-config.toml
 #   toxiproxy.json
 #   dynamic-mappings/

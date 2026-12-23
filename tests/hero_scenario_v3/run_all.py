@@ -208,7 +208,7 @@ def main() -> int:
     if not wait_for_pipeline_ready():
         print()
         print("GATE FAILED — pipeline did not warm up; not running tests.")
-        print("Check `docker compose ps` and the redpanda-connect / cm-service logs.")
+        print("Check `docker compose ps` and the relay / cm-service logs.")
         return 2
 
     results = []

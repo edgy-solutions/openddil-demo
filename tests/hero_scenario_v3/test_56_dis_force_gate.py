@@ -50,7 +50,7 @@ from _helpers import (  # noqa: E402
     metric_value_labeled,
     pass_,
     query_postgres,
-    scrape_connect_metrics,
+    scrape_relay_metrics,
     send_udp_bytes,
     skip_,
     topic_high_watermark,
@@ -101,7 +101,7 @@ def _pdu(kind: int, force: int, entity: int, marking: str) -> bytes:
 
 
 def main() -> None:
-    baseline_text = scrape_connect_metrics()
+    baseline_text = scrape_relay_metrics()
     if not baseline_text:
         # Distinguished from "series absent" deliberately: an unreachable
         # endpoint would otherwise read as a zero counter and this test
@@ -121,7 +121,7 @@ def main() -> None:
     time.sleep(3.0)
 
     force_dropped_after = metric_value_labeled(
-        scrape_connect_metrics(), METRIC_FORCE, {"force": str(REFUSED_FORCE)})
+        scrape_relay_metrics(), METRIC_FORCE, {"force": str(REFUSED_FORCE)})
     delta = force_dropped_after - force_dropped_before
     if delta != 1:
         fail_(NAME,
@@ -163,7 +163,7 @@ def main() -> None:
     time.sleep(3.0)
 
     kind_dropped_after = metric_value_labeled(
-        scrape_connect_metrics(), METRIC_KIND, {"kind": str(GATED_KIND)})
+        scrape_relay_metrics(), METRIC_KIND, {"kind": str(GATED_KIND)})
     if kind_dropped_after <= kind_dropped_before:
         fail_(NAME,
               f'{METRIC_KIND}{{kind="{GATED_KIND}"}} did not increase '
@@ -171,7 +171,7 @@ def main() -> None:
               f"from a refused force was not counted at all")
 
     force_dropped_final = metric_value_labeled(
-        scrape_connect_metrics(), METRIC_FORCE, {"force": str(REFUSED_FORCE)})
+        scrape_relay_metrics(), METRIC_FORCE, {"force": str(REFUSED_FORCE)})
     if force_dropped_final != force_dropped_after:
         fail_(NAME,
               f'{METRIC_FORCE}{{force="{REFUSED_FORCE}"}} moved on a '

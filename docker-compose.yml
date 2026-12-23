@@ -560,11 +560,11 @@ services:
   # side is verified via the EDGE ATTRIBUTION panel which reads
   # telemetry_latest_state.edge_id directly (independent path).
   edge-hq-bridge-01:
-    image: docker.redpanda.com/redpandadata/connect:latest
+    image: ghcr.io/warpstreamlabs/bento:1.23.0@sha256:a5f9ae46fd29216e23004e0ae2c8a606942807a939a60f2b036a746edf8831b1
     container_name: openddil-demo-edge-hq-bridge-01
     volumes:
-      - ./redpanda-connect-edge-01.yaml:/connect.yaml:ro
-    command: ["--chilled", "run", "/connect.yaml"]
+      - ./relay-edge-01.yaml:/relay.yaml:ro
+    command: ["--chilled", "run", "/relay.yaml"]
     depends_on:
       redpanda-edge-01:
         condition: service_healthy
@@ -577,11 +577,11 @@ services:
     restart: unless-stopped
 
   edge-hq-bridge-02:
-    image: docker.redpanda.com/redpandadata/connect:latest
+    image: ghcr.io/warpstreamlabs/bento:1.23.0@sha256:a5f9ae46fd29216e23004e0ae2c8a606942807a939a60f2b036a746edf8831b1
     container_name: openddil-demo-edge-hq-bridge-02
     volumes:
-      - ./redpanda-connect-edge-02.yaml:/connect.yaml:ro
-    command: ["--chilled", "run", "/connect.yaml"]
+      - ./relay-edge-02.yaml:/relay.yaml:ro
+    command: ["--chilled", "run", "/relay.yaml"]
     depends_on:
       redpanda-edge-02:
         condition: service_healthy
@@ -594,11 +594,11 @@ services:
     restart: unless-stopped
 
   edge-hq-bridge-03:
-    image: docker.redpanda.com/redpandadata/connect:latest
+    image: ghcr.io/warpstreamlabs/bento:1.23.0@sha256:a5f9ae46fd29216e23004e0ae2c8a606942807a939a60f2b036a746edf8831b1
     container_name: openddil-demo-edge-hq-bridge-03
     volumes:
-      - ./redpanda-connect-edge-03.yaml:/connect.yaml:ro
-    command: ["--chilled", "run", "/connect.yaml"]
+      - ./relay-edge-03.yaml:/relay.yaml:ro
+    command: ["--chilled", "run", "/relay.yaml"]
     depends_on:
       redpanda-edge-03:
         condition: service_healthy
@@ -732,9 +732,9 @@ services:
   # edge-01 instance maps host port 9999 for the diagnostic HTTP input;
   # the other two listen internally without host exposure.
   # =============================================================================
-  redpanda-connect-01:
-    container_name: openddil-demo-redpanda-connect-01
-    image: docker.redpanda.com/redpandadata/connect:latest
+  relay-01:
+    container_name: openddil-demo-relay-01
+    image: ghcr.io/warpstreamlabs/bento:1.23.0@sha256:a5f9ae46fd29216e23004e0ae2c8a606942807a939a60f2b036a746edf8831b1
     ports:
       - "9999:9999"
     environment:
@@ -747,11 +747,11 @@ services:
       PGDATABASE: openddil
       PGSSLMODE: disable
     volumes:
-      - ./openddil-base-connect.yaml:/connect.yaml
+      - ./openddil-base-connect.yaml:/relay.yaml
       - ./dynamic-mappings:/mappings
       - ../openddil-contracts/proto:/proto
       - ontology:/ontology:ro
-    command: ["--chilled", "run", "-r", "/mappings/*.yaml", "/connect.yaml"]
+    command: ["--chilled", "run", "-r", "/mappings/*.yaml", "/relay.yaml"]
     depends_on:
       redpanda-edge-01:
         condition: service_healthy
@@ -760,9 +760,9 @@ services:
       ontology-overlay:
         condition: service_completed_successfully
 
-  redpanda-connect-02:
-    container_name: openddil-demo-redpanda-connect-02
-    image: docker.redpanda.com/redpandadata/connect:latest
+  relay-02:
+    container_name: openddil-demo-relay-02
+    image: ghcr.io/warpstreamlabs/bento:1.23.0@sha256:a5f9ae46fd29216e23004e0ae2c8a606942807a939a60f2b036a746edf8831b1
     environment:
       REDPANDA_BROKER: redpanda-edge-02:9092
       # declared_label lookup (ADR-0050); dev-compose store, same creds as the rest of this file
@@ -773,11 +773,11 @@ services:
       PGDATABASE: openddil
       PGSSLMODE: disable
     volumes:
-      - ./openddil-base-connect.yaml:/connect.yaml
+      - ./openddil-base-connect.yaml:/relay.yaml
       - ./dynamic-mappings:/mappings
       - ../openddil-contracts/proto:/proto
       - ontology:/ontology:ro
-    command: ["--chilled", "run", "-r", "/mappings/*.yaml", "/connect.yaml"]
+    command: ["--chilled", "run", "-r", "/mappings/*.yaml", "/relay.yaml"]
     depends_on:
       redpanda-edge-02:
         condition: service_healthy
@@ -786,9 +786,9 @@ services:
       ontology-overlay:
         condition: service_completed_successfully
 
-  redpanda-connect-03:
-    container_name: openddil-demo-redpanda-connect-03
-    image: docker.redpanda.com/redpandadata/connect:latest
+  relay-03:
+    container_name: openddil-demo-relay-03
+    image: ghcr.io/warpstreamlabs/bento:1.23.0@sha256:a5f9ae46fd29216e23004e0ae2c8a606942807a939a60f2b036a746edf8831b1
     environment:
       REDPANDA_BROKER: redpanda-edge-03:9092
       # declared_label lookup (ADR-0050); dev-compose store, same creds as the rest of this file
@@ -799,11 +799,11 @@ services:
       PGDATABASE: openddil
       PGSSLMODE: disable
     volumes:
-      - ./openddil-base-connect.yaml:/connect.yaml
+      - ./openddil-base-connect.yaml:/relay.yaml
       - ./dynamic-mappings:/mappings
       - ../openddil-contracts/proto:/proto
       - ontology:/ontology:ro
-    command: ["--chilled", "run", "-r", "/mappings/*.yaml", "/connect.yaml"]
+    command: ["--chilled", "run", "-r", "/mappings/*.yaml", "/relay.yaml"]
     depends_on:
       redpanda-edge-03:
         condition: service_healthy
@@ -822,19 +822,19 @@ services:
   # There is no PEP service in this compose file, so nothing proxies to
   # these in the demo stack today; a compose proof posts straight to
   # cm-intake. Only the -01 instance maps a host port, mirroring
-  # redpanda-connect-01's diagnostic-port convention above.
+  # relay-01's diagnostic-port convention above.
   # =============================================================================
   cm-intake-01:
     container_name: openddil-demo-cm-intake-01
-    image: docker.redpanda.com/redpandadata/connect:latest
+    image: ghcr.io/warpstreamlabs/bento:1.23.0@sha256:a5f9ae46fd29216e23004e0ae2c8a606942807a939a60f2b036a746edf8831b1
     ports:
       - "4197:4197"
     environment:
       REDPANDA_BROKER: redpanda-edge-01:9092
     volumes:
-      - ./cm-intake.yaml:/connect.yaml
+      - ./cm-intake.yaml:/relay.yaml
       - ../openddil-contracts/proto:/proto
-    command: ["--chilled", "run", "/connect.yaml"]
+    command: ["--chilled", "run", "/relay.yaml"]
     depends_on:
       redpanda-edge-01:
         condition: service_healthy
@@ -843,13 +843,13 @@ services:
 
   cm-intake-02:
     container_name: openddil-demo-cm-intake-02
-    image: docker.redpanda.com/redpandadata/connect:latest
+    image: ghcr.io/warpstreamlabs/bento:1.23.0@sha256:a5f9ae46fd29216e23004e0ae2c8a606942807a939a60f2b036a746edf8831b1
     environment:
       REDPANDA_BROKER: redpanda-edge-02:9092
     volumes:
-      - ./cm-intake.yaml:/connect.yaml
+      - ./cm-intake.yaml:/relay.yaml
       - ../openddil-contracts/proto:/proto
-    command: ["--chilled", "run", "/connect.yaml"]
+    command: ["--chilled", "run", "/relay.yaml"]
     depends_on:
       redpanda-edge-02:
         condition: service_healthy
@@ -858,13 +858,13 @@ services:
 
   cm-intake-03:
     container_name: openddil-demo-cm-intake-03
-    image: docker.redpanda.com/redpandadata/connect:latest
+    image: ghcr.io/warpstreamlabs/bento:1.23.0@sha256:a5f9ae46fd29216e23004e0ae2c8a606942807a939a60f2b036a746edf8831b1
     environment:
       REDPANDA_BROKER: redpanda-edge-03:9092
     volumes:
-      - ./cm-intake.yaml:/connect.yaml
+      - ./cm-intake.yaml:/relay.yaml
       - ../openddil-contracts/proto:/proto
-    command: ["--chilled", "run", "/connect.yaml"]
+    command: ["--chilled", "run", "/relay.yaml"]
     depends_on:
       redpanda-edge-03:
         condition: service_healthy
@@ -875,14 +875,14 @@ services:
   # PEP is the gate. Edge-01 only; the PEP posts here.
   declaration-intake-01:
     container_name: openddil-demo-declaration-intake-01
-    image: docker.redpanda.com/redpandadata/connect:latest
+    image: ghcr.io/warpstreamlabs/bento:1.23.0@sha256:a5f9ae46fd29216e23004e0ae2c8a606942807a939a60f2b036a746edf8831b1
     ports:
       - "4198:4198"
     environment:
       REDPANDA_BROKER: redpanda-edge-01:9092
     volumes:
-      - ./declaration-intake.yaml:/connect.yaml
-    command: ["--chilled", "run", "/connect.yaml"]
+      - ./declaration-intake.yaml:/relay.yaml
+    command: ["--chilled", "run", "/relay.yaml"]
     depends_on:
       redpanda-edge-01:
         condition: service_healthy

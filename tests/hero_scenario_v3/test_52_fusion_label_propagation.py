@@ -44,7 +44,7 @@ matter what the chain did.
                    indistinguishable at the gate from an undeclared one.
 
 Run: `python tests/hero_scenario_v3/test_52_fusion_label_propagation.py`
-Needs: sensor-ingest-01, redpanda-connect-01, restate-server,
+Needs: sensor-ingest-01, relay-01, restate-server,
 logistics-fusion-service (+ its bootstrap), redpanda-edge-01, redpanda-hq,
 topaz, egress-gate-c2. Skips cleanly when any of them is down.
 """
@@ -92,7 +92,7 @@ GATE_CONTAINER = "openddil-demo-egress-gate-c2"
 
 REQUIRED = [
     "openddil-demo-sensor-ingest-01",
-    "openddil-demo-redpanda-connect-01",
+    "openddil-demo-relay-01",
     "openddil-demo-restate-server",
     "openddil-demo-logistics-fusion-service",
     GATE_CONTAINER,
