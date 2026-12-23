@@ -16,7 +16,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from startup import require_tables, require_topics, store_dsn_from_env  # noqa: E402
+from startup import require_columns, require_tables, require_topics, store_dsn_from_env  # noqa: E402
 
 
 # --- require_topics -----------------------------------------------------
@@ -207,3 +207,92 @@ def test_store_neither_set_exits(monkeypatch):
     with pytest.raises(SystemExit) as exc:
         store_dsn_from_env()
     assert exc.value.code == 2
+
+
+# --- require_columns ------------------------------------------------------
+
+
+class _ColumnsConn:
+    def __init__(self, columns: dict[str, set[str]]) -> None:
+        self._columns = columns
+        self.closed = False
+
+    async def fetch(self, query: str, table: str) -> list[dict]:
+        return [{"attname": c} for c in sorted(self._columns.get(table, ()))]
+
+    async def close(self) -> None:
+        self.closed = True
+
+
+def _columns_connect(columns: dict[str, set[str]], holder: list | None = None):
+    async def connect(dsn: str) -> _ColumnsConn:
+        conn = _ColumnsConn(columns)
+        if holder is not None:
+            holder.append(conn)
+        return conn
+    return connect
+
+
+def test_require_columns_all_present_proceeds():
+    asyncio.run(require_columns(
+        "postgres://stand-in", {"intake_records": ["label", "label_key"]},
+        connect=_columns_connect({"intake_records": {"kind", "label", "label_key"}}),
+    ))  # must not raise/exit
+
+
+def test_require_columns_names_every_missing_column_and_exits_3(caplog):
+    with pytest.raises(SystemExit) as exc_info:
+        asyncio.run(require_columns(
+            "postgres://stand-in", {"intake_records": ["kind", "label", "label_key"]},
+            connect=_columns_connect({"intake_records": {"kind"}}),
+        ))
+    assert exc_info.value.code == 3
+    lines = [r.message for r in caplog.records if "STARTUP_REFUSED" in r.message]
+    assert lines == ["STARTUP_REFUSED missing_column intake_records.label",
+                     "STARTUP_REFUSED missing_column intake_records.label_key"]
+
+
+def test_require_columns_one_missing_names_only_that_one(caplog):
+    with pytest.raises(SystemExit):
+        asyncio.run(require_columns(
+            "postgres://stand-in", {"intake_records": ["label", "label_key"]},
+            connect=_columns_connect({"intake_records": {"label"}}),
+        ))
+    lines = [r.message for r in caplog.records if "STARTUP_REFUSED" in r.message]
+    assert lines == ["STARTUP_REFUSED missing_column intake_records.label_key"]
+
+
+def test_require_columns_a_missing_table_is_left_to_require_tables():
+    asyncio.run(require_columns(
+        "postgres://stand-in", {"ghost_table": ["label_key"]},
+        connect=_columns_connect({}),
+    ))  # no such table: require_tables reports it, this does not
+
+
+def test_require_columns_closes_the_connection_even_when_missing():
+    holder: list[_ColumnsConn] = []
+    with pytest.raises(SystemExit):
+        asyncio.run(require_columns(
+            "postgres://stand-in", {"intake_records": ["label_key"]},
+            connect=_columns_connect({"intake_records": {"kind"}}, holder)))
+    assert holder[0].closed is True
+
+
+def test_require_columns_unreachable_postgres_exits_3(caplog):
+    with pytest.raises(SystemExit) as exc_info:
+        asyncio.run(require_columns(
+            "postgres://stand-in", {"intake_records": ["label_key"]},
+            connect=_unreachable_connect()))
+    assert exc_info.value.code == 3
+
+
+def test_require_columns_nothing_wanted_proceeds():
+    asyncio.run(require_columns("postgres://stand-in", {}, connect=_unreachable_connect()))
+
+
+def test_the_intake_checks_every_column_its_insert_writes():
+    import intake
+    src = Path(intake.__file__).read_text()
+    insert = src.split("INSERT INTO intake_records (", 1)[1].split(")", 1)[0]
+    written = {c.strip() for c in insert.split(",")}
+    assert written == set(intake.INTAKE_RECORD_COLUMNS)

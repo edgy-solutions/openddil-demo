@@ -74,7 +74,7 @@ def _stream(tmp_path, rel, records, pipeline):
            "input": {"generate": {"count": len(lines), "interval": "50ms", "mapping":
                                   f"root = {json.dumps(lines)}.index(counter() - 1).parse_json()"}},
            "pipeline": {"threads": 1, "processors": pipeline + [{"mapping": 'root = this\n'
-                        'root.is_dlq = meta("is_dlq")\nroot.is_effector = meta("is_effector")\n'}]},
+                        'root.is_dlq = meta("is_dlq")\nroot.dlq_reason = meta("dlq_reason")\nroot.is_effector = meta("is_effector")\n'}]},
            "output": {"stdout": {}}}
     path = tmp_path / "stream.yaml"
     path.write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8", newline="\n")
@@ -164,3 +164,36 @@ def test_the_effector_arm_runs_the_lookup_and_the_stamp_in_order():
     steps = _doc("dis-effector.yaml")["processor_resources"][0]["switch"][1]["processors"]
     names = [s.get("resource") or ("mapping" if "mapping" in s else next(iter(s))) for s in steps]
     assert names == ["metric", "declared_label", "mapping", "label_stamp"]
+
+
+
+@pytest.mark.parametrize("pdu", ["fire", "detonation", "resupply_received"])
+def test_an_effector_record_with_a_null_launcher_goes_to_the_dlq_unlabelled(blobl, tmp_path, pdu):
+    # launcher_urn present but null: the malformed arm takes it before the lookup or the stamp run, so
+    # it is dead-lettered with its reason, is not flagged as an effector record, and carries no label.
+    rec = _effector(pdu, None)
+    assert rec["launcher_urn"] is None
+    out = _run(tmp_path, [rec], [{"resource": "dis_effector"}])
+    assert len(out) == 1 and out[0]["pdu_type"] == pdu
+    assert out[0]["is_dlq"] == "true" and out[0]["is_effector"] is None
+    assert out[0]["dlq_reason"] == "effector record missing event_urn or launcher_urn"
+    assert _label_of(out[0]) is None
+    assert "originator_nation" not in out[0]["provenance"]
+
+
+def test_an_effector_record_with_an_empty_launcher_is_handled_like_the_null_one(blobl, tmp_path):
+    null = _effector("fire", None)
+    empty = _effector("fire", "")
+    assert empty["launcher_urn"] == ""
+    a, b = (_run(tmp_path, [r], [{"resource": "dis_effector"}])[0] for r in (null, empty))
+    assert b["is_dlq"] == "true" and b["is_effector"] is None
+    assert b["dlq_reason"] == "effector record missing event_urn or launcher_urn"
+    assert _label_of(b) is None
+    assert (a["is_dlq"], a["dlq_reason"], _label_of(a)) == (b["is_dlq"], b["dlq_reason"], _label_of(b))
+
+
+def test_an_effector_record_with_no_launcher_field_is_handled_like_the_null_one(blobl, tmp_path):
+    null = _effector("fire", None)
+    absent = {k: v for k, v in null.items() if k != "launcher_urn"}
+    a, b = (_run(tmp_path, [r], [{"resource": "dis_effector"}])[0] for r in (null, absent))
+    assert (a["is_dlq"], a["dlq_reason"], _label_of(a)) == (b["is_dlq"], b["dlq_reason"], _label_of(b))
