@@ -761,6 +761,23 @@ async def run_poll(
             startup_versions=startup_versions)
 
 
+def _short(value: Any, limit: int = 40) -> str:
+    """A log-safe rendering of a record-controlled value that never
+    serializes more than it shows: a string is cut before it is dumped, a
+    container is named by its size, and nothing is walked."""
+    if isinstance(value, str):
+        return json.dumps(value[:limit])
+    if isinstance(value, dict):
+        return f"<object, {len(value)} keys>"
+    if isinstance(value, list):
+        return f"<array, {len(value)} items>"
+    if value is None or isinstance(value, (bool, float)):
+        return json.dumps(value)[:limit]
+    if isinstance(value, int):
+        return str(value)[:limit]
+    return f"<{type(value).__name__}>"
+
+
 def _count_contract_version(
     entry: IntakeEntry, status: tuple[str, Any] | None, counters: dict[str, int],
 ) -> None:
@@ -784,8 +801,17 @@ def _count_contract_version(
             log.warning(
                 "intake entry=%s: contract version undeclared (report mode, admitted): "
                 "version=%s count=%d",
-                entry.name, json.dumps(value)[:40], count,
+                entry.name, _short(value), count,
             )
+
+
+def _log_declared_versions(entry: IntakeEntry, decl: Declarations) -> None:
+    """The startup line for an entry whose kind declares contract versions."""
+    if decl.versions is not None:
+        log.info(
+            "intake entry=%s: contract versions pointer=%s accepts=%s mode=report",
+            entry.name, decl.versions.pointer, json.dumps(list(decl.versions.accepts)),
+        )
 
 
 async def _process_artifact(
@@ -1429,11 +1455,7 @@ async def _main_async() -> int:
         decl = declarations_map[entry.kind]
         answers_decl = declarations_map[entry.answers.kind]
         validator = known[entry.kind]
-        if decl.versions is not None:
-            log.info(
-                "intake entry=%s: contract versions pointer=%s accepts=%s mode=report",
-                entry.name, decl.versions.pointer, json.dumps(list(decl.versions.accepts)),
-            )
+        _log_declared_versions(entry, decl)
         consumer = Consumer({
             "bootstrap.servers": BROKERS,
             "group.id": f"egress-intake-{entry.name}-{secrets.token_hex(4)}",

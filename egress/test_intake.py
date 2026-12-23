@@ -39,6 +39,8 @@ from intake import (  # noqa: E402
     ADMIT,
     AnsweredMap,
     _AnswersConsumer,
+    _log_declared_versions,
+    _short,
     ApproversSpec,
     AnswersSpec,
     ExistingRecord,
@@ -1421,3 +1423,62 @@ def test_undeclared_warning_truncates_a_long_version_value(caplog):
                    if "contract version undeclared" in r.getMessage())
     assert json.dumps(long_value)[:40] in message
     assert "v" * 41 not in message
+
+
+# --- _short: never serializes more than it shows -----------------------------
+
+def test_short_leaves_short_scalars_as_before():
+    assert _short("v1") == json.dumps("v1")
+    assert _short(7) == "7"
+    assert _short(1.5) == "1.5"
+    assert _short(True) == "true"
+    assert _short(None) == "null"
+
+
+def test_short_cuts_a_long_int_and_a_long_string():
+    assert _short(10 ** 100) == str(10 ** 100)[:40]
+    assert _short("a" * 100) == json.dumps("a" * 40)
+
+
+def test_short_huge_string_is_fast_and_bounded():
+    import time
+    big = "a" * 5_000_000
+    t0 = time.perf_counter()
+    out = _short(big)
+    assert time.perf_counter() - t0 < 0.2
+    assert len(out) <= 60
+
+
+def test_short_deeply_nested_list_is_fast_bounded_and_does_not_raise():
+    import time
+    deep: list = []
+    for _ in range(100_000):
+        deep = [deep]
+    t0 = time.perf_counter()
+    out = _short(deep)
+    assert time.perf_counter() - t0 < 0.2
+    assert len(out) <= 60
+    assert out == "<array, 1 items>"
+
+
+def test_short_names_objects_and_unknown_types_without_walking_them():
+    assert _short({"a": 1, "b": 2}) == "<object, 2 keys>"
+    assert _short(b"xx") == "<bytes>"
+
+
+# --- startup log line per versioned entry ------------------------------------
+
+def test_startup_line_names_the_versions_of_a_versioned_entry(caplog):
+    with caplog.at_level("INFO"):
+        _log_declared_versions(make_entry(), VERSIONED_DECL)
+    messages = [r.getMessage() for r in caplog.records]
+    assert len(messages) == 1
+    assert "entry=quotes" in messages[0]
+    assert "/contract_version" in messages[0]
+    assert '["1", "2"]' in messages[0]
+
+
+def test_startup_line_is_not_emitted_for_an_unversioned_entry(caplog):
+    with caplog.at_level("INFO"):
+        _log_declared_versions(make_entry(), QUOTE_DECL)
+    assert not caplog.records
