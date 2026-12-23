@@ -328,6 +328,48 @@ def test_docker_wrapper_allows_the_yardstick_prefix(monkeypatch):
     assert seen == [["docker", "kill", "-s", "KILL", "yardstick-redpanda-broker"]]
 
 
+def _guard_accepts(monkeypatch, name):
+    """True when the docker wrapper's guard lets `name` through. The guard is the oracle, so these
+    tests follow its prefix and never repeat it."""
+    monkeypatch.setattr(measure, "sh", lambda cmd, **k: None)
+    try:
+        measure.dk("inspect", name)
+    except RuntimeError:
+        return False
+    return True
+
+
+def test_every_compose_name_passes_the_docker_guard(monkeypatch):
+    import yaml
+    files = sorted((HERE / "brokers").glob("*.yml"))
+    assert files, "no compose files found"
+    for f in files:
+        compose = yaml.safe_load(f.read_text())
+        assert _guard_accepts(monkeypatch, compose.get("name", "")), f"{f.name}: project name"
+        for service, spec in compose["services"].items():
+            # A service with no container_name would get a name Docker Compose makes up, which the
+            # wrapper could then not stop or remove.
+            assert "container_name" in spec, f"{f.name}: service {service} has no container_name"
+            assert _guard_accepts(monkeypatch, spec["container_name"]), f"{f.name}: {service}"
+
+
+def test_every_candidate_container_is_in_its_compose_file_and_passes_the_guard(monkeypatch):
+    import yaml
+    used = set()
+    for row, cand in measure.CANDIDATES.items():
+        used.add(cand["compose"])
+        compose = yaml.safe_load((HERE / "brokers" / cand["compose"]).read_text())
+        declared = {spec.get("container_name") for spec in compose["services"].values()}
+        for role, name in cand["containers"].items():
+            assert name in declared, f"{row}: {role} container {name} is not in {cand['compose']}"
+            assert _guard_accepts(monkeypatch, name), f"{row}: {role}"
+    assert used == {f.name for f in (HERE / "brokers").glob("*.yml")}, "a compose file no candidate uses"
+
+
+def test_the_guard_refuses_a_name_without_the_prefix(monkeypatch):
+    assert not _guard_accepts(monkeypatch, "some-other-container")
+
+
 # ---- durability settings ---------------------------------------------------------
 
 BROKER_DIR = HERE / "brokers"
