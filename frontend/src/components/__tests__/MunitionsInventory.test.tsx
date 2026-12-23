@@ -122,12 +122,13 @@ describe('MunitionsLedgerView', () => {
   it('shows the not-yet-known glyph, not 0, for an all-null second source', () => {
     const h = html({
       capability: {
-        byType: [{ munition_type: 'SOME_TYPE', available: null, expended: null, initial: 0, launcher_count: 1 }],
-        totals: { available: null, expended: null, initial: 0 },
+        byType: [{ munition_type: 'SOME_TYPE', available: null, expended: null, initial: null, launcher_count: 1 }],
+        totals: { available: null, expended: null, initial: null },
         reset: () => {},
       },
     });
-    expect(h.split(`>${NOT_YET}<`).length - 1).toBe(4);
+    expect(h.split(`>${NOT_YET}<`).length - 1).toBe(6);
     expect(h).not.toContain('tabular-nums text-emerald-400 font-bold">0<');
+    expect(h).not.toContain('text-slate-500">0<');
   });
 });

@@ -108,10 +108,11 @@ describe('MunitionsLoadoutView', () => {
       ledger: ledger(FIVE),
       secondSource: [{
         launcher_asset_id: 'L1', capability_id: 'c1', munition_type: 'SOME_TYPE',
-        current_ammo: null, initial_ammo: 0, expended: null,
+        current_ammo: null, initial_ammo: null, expended: null,
       }],
     });
-    expect(h).toContain(`${NOT_YET} / 0`);
+    expect(h).toContain(`${NOT_YET} / ${NOT_YET}`);
+    expect(h).not.toContain('/ 0');
     expect(h).not.toContain('>0 / 0');
   });
 });

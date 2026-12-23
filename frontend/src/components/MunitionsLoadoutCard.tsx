@@ -154,7 +154,7 @@ export function MunitionsLoadoutView({
               <span className="truncate" title={e.munition_type}>
                 {displayMunitionType(e.munition_type)}
               </span>
-              <span className="tabular-nums">{formatCount(e.current_ammo)} / {e.initial_ammo}</span>
+              <span className="tabular-nums">{formatCount(e.current_ammo)} / {formatCount(e.initial_ammo)}</span>
             </div>
           ))}
         </div>

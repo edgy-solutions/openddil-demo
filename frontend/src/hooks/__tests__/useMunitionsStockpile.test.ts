@@ -23,7 +23,7 @@ describe('useMunitionsStockpile ammo reading', () => {
     const e = entriesFor([undefined, null, '', 'abc', NaN, Infinity]);
     expect(e.map((x) => x.current_ammo)).toEqual([null, null, null, null, null, null]);
     expect(e.map((x) => x.expended)).toEqual([null, null, null, null, null, null]);
-    expect(e.map((x) => x.initial_ammo)).toEqual([0, 0, 0, 0, 0, 0]);
+    expect(e.map((x) => x.initial_ammo)).toEqual([null, null, null, null, null, null]);
   });
 
   it('keeps a real 0 as 0 and parses a numeric string', () => {
@@ -43,22 +43,44 @@ describe('useMunitionsStockpile ammo reading', () => {
   });
 });
 
+describe('useMunitionsStockpile initial ammo', () => {
+  it('is null for a store never read, and keeps the max for a store read then lost', () => {
+    rows = [{ asset_id: 'L1', capabilities: [{ capability_id: 'a', ammo: 6 }, { capability_id: 'b' }] }];
+    const { result, rerender } = renderHook(() => useMunitionsStockpile());
+    expect(result.current.entries.map((x) => x.initial_ammo)).toEqual([6, null]);
+    rows = [{ asset_id: 'L1', capabilities: [{ capability_id: 'a' }, { capability_id: 'b' }] }];
+    rerender();
+    expect(result.current.entries.map((x) => x.initial_ammo)).toEqual([6, null]);
+  });
+
+  it('rolls initial up from the known stores, null when none is known', () => {
+    const mk = (init: number | null) => ({
+      launcher_asset_id: 'L', capability_id: 'c', munition_type: 'T',
+      current_ammo: null, initial_ammo: init, expended: null,
+    });
+    expect(rollupByType([mk(4), mk(null)])[0].initial).toBe(4);
+    const unknown = rollupByType([mk(null)]);
+    expect(unknown[0].initial).toBeNull();
+    expect(totalsOf(unknown).initial).toBeNull();
+  });
+});
+
 describe('stockpile rollups leave nulls out of totals', () => {
-  const e = (cur: number | null, init: number, exp: number | null) => ({
+  const e = (cur: number | null, init: number | null, exp: number | null) => ({
     launcher_asset_id: 'L', capability_id: 'c', munition_type: 'T',
     current_ammo: cur, initial_ammo: init, expended: exp,
   });
 
   it('sums only known values', () => {
-    const [row] = rollupByType([e(3, 4, 1), e(null, 0, null)]);
+    const [row] = rollupByType([e(3, 4, 1), e(null, null, null)]);
     expect(row).toMatchObject({ available: 3, expended: 1, initial: 4, launcher_count: 2 });
   });
 
   it('is null, not 0, when every value is null', () => {
-    const byType = rollupByType([e(null, 0, null)]);
+    const byType = rollupByType([e(null, null, null)]);
     expect(byType[0].available).toBeNull();
     expect(byType[0].expended).toBeNull();
-    expect(totalsOf(byType)).toEqual({ available: null, expended: null, initial: 0 });
+    expect(totalsOf(byType)).toEqual({ available: null, expended: null, initial: null });
   });
 
   it('keeps a real 0 total as 0', () => {

@@ -40,7 +40,7 @@ export function calloutAmmo(
     const known = stores.filter((r) => r.current_ammo != null);
     if (known.length === 0) return null;
     const cur = known.reduce((s, r) => s + (r.current_ammo ?? 0), 0);
-    const max = known.reduce((s, r) => s + r.initial_ammo, 0);
+    const max = known.reduce((s, r) => s + (r.initial_ammo ?? 0), 0);
     return { text: `${cur}/${max}`, depleted: cur === 0 && max > 0, source: 'feed' };
   }
   return null;

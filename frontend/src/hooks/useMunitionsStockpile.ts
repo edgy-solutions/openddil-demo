@@ -50,8 +50,8 @@ export interface StockpileEntry {
   munition_type:     string;
   /** Null when the feed carries no usable ammo reading for this store. */
   current_ammo:      number | null;
-  /** Max current_ammo seen so far; 0 when no reading has been seen. */
-  initial_ammo:      number;
+  /** Max current_ammo seen so far; null when no reading has been seen. */
+  initial_ammo:      number | null;
   /** Null whenever current_ammo is null. */
   expended:          number | null;
 }
@@ -61,7 +61,7 @@ export interface MunitionTypeRollup {
   munition_type: string;
   available:     number | null;   // sum of known current_ammo; null when none is known
   expended:      number | null;   // sum of known expended; null when none is known
-  initial:       number;   // sum of initial_ammo (= available + expended)
+  initial:       number | null;   // sum of known initial_ammo; null when none is known
   launcher_count: number;  // number of distinct launchers carrying this type
 }
 
@@ -81,7 +81,7 @@ export interface MunitionsStockpileResult {
 export interface StockpileTotals {
   available: number | null;
   expended: number | null;
-  initial: number;
+  initial: number | null;
 }
 
 /** Sum of the known values; null when there are none (never a zero). */
@@ -110,11 +110,11 @@ export function rollupByType(entries: StockpileEntry[]): MunitionTypeRollup[] {
     munition_type,
     available:      sumKnown(g.map((e) => e.current_ammo)),
     expended:       sumKnown(g.map((e) => e.expended)),
-    initial:        g.reduce((s, e) => s + e.initial_ammo, 0),
+    initial:        sumKnown(g.map((e) => e.initial_ammo)),
     launcher_count: g.length,
   }));
   // Largest-stockpile types first (typical operator scan order).
-  return rows.sort((a, b) => b.initial - a.initial || a.munition_type.localeCompare(b.munition_type));
+  return rows.sort((a, b) => (b.initial ?? 0) - (a.initial ?? 0) || a.munition_type.localeCompare(b.munition_type));
 }
 
 /** Fleet-wide totals over rollup rows; null when no row has a known value. */
@@ -122,7 +122,7 @@ export function totalsOf(byType: MunitionTypeRollup[]): StockpileTotals {
   return {
     available: sumKnown(byType.map((r) => r.available)),
     expended:  sumKnown(byType.map((r) => r.expended)),
-    initial:   byType.reduce((s, r) => s + r.initial, 0),
+    initial:   sumKnown(byType.map((r) => r.initial)),
   };
 }
 
@@ -165,9 +165,11 @@ export function useMunitionsStockpile(): MunitionsStockpileResult {
         // non-numeric reading is unknown (null), not an empty store.
         const currentAmmo = readAmmo(store?.ammo);
         const key = cacheKey(launcherId, capId);
-        const prevMax = maxSeen.get(key) ?? 0;
-        const nextMax = currentAmmo == null ? prevMax : Math.max(prevMax, currentAmmo);
-        if (currentAmmo != null && nextMax !== prevMax) {
+        const prevMax = maxSeen.get(key);
+        const nextMax = currentAmmo == null
+          ? (prevMax ?? null)
+          : Math.max(prevMax ?? currentAmmo, currentAmmo);
+        if (nextMax != null && nextMax !== prevMax) {
           maxSeen.set(key, nextMax);
         }
         out.push({
@@ -176,7 +178,7 @@ export function useMunitionsStockpile(): MunitionsStockpileResult {
           munition_type:     extractMunitionType(capId, launcherId),
           current_ammo:      currentAmmo,
           initial_ammo:      nextMax,
-          expended:          currentAmmo == null ? null : Math.max(0, nextMax - currentAmmo),
+          expended:          currentAmmo == null || nextMax == null ? null : Math.max(0, nextMax - currentAmmo),
         });
       }
     }

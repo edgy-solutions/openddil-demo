@@ -193,7 +193,7 @@ function SecondSource({ capability }: { capability: CapabilitySecondSource }) {
         {capability.byType.map((row) => {
           // Color the available count by consumption fraction: full
           // = emerald, drained past 75% = amber, fully drained = rose.
-          const drainFrac = row.initial > 0 && row.available != null
+          const drainFrac = row.initial != null && row.initial > 0 && row.available != null
             ? (row.initial - row.available) / row.initial
             : 0;
           const availClass = row.available == null
@@ -213,7 +213,7 @@ function SecondSource({ capability }: { capability: CapabilitySecondSource }) {
               </div>
               <div className={`text-right tabular-nums ${availClass}`}>{formatCount(row.available)}</div>
               <div className="text-right tabular-nums text-slate-300">{formatCount(row.expended)}</div>
-              <div className="text-right tabular-nums text-slate-500">{row.initial}</div>
+              <div className="text-right tabular-nums text-slate-500">{formatCount(row.initial)}</div>
             </div>
           );
         })}
@@ -227,7 +227,7 @@ function SecondSource({ capability }: { capability: CapabilitySecondSource }) {
           {formatCount(capability.totals.expended)}
         </div>
         <div className="border-t border-slate-800 pt-1 mt-1 text-right tabular-nums text-slate-500">
-          {capability.totals.initial}
+          {formatCount(capability.totals.initial)}
         </div>
       </div>
     </div>
