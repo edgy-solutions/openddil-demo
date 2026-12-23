@@ -51,3 +51,4 @@ toxiproxy.json
 frontend/node_modules/
 frontend/dist/
 frontend/.next/
+tests/hero_scenario_v3/run-records/

@@ -22,13 +22,15 @@ import re
 import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 HERE = Path(__file__).parent
 PY = sys.executable
 
 sys.path.insert(0, str(HERE))
-from _helpers import wait_for_pipeline_ready  # noqa: E402
+from _helpers import COMPOSE_DIR, wait_for_pipeline_ready  # noqa: E402
+import run_record  # noqa: E402
 
 # --------------------------------------------------------------------------
 # Discovery, not registration.
@@ -183,7 +185,26 @@ def run_one(script: str, timeout_s: int = TEST_TIMEOUT_S) -> tuple[str, str, str
     return script, verdict, last or "<no output>"
 
 
+def _write_record(started_at, gate, entries, exit_code) -> None:
+    """Build and write the run record. A failed write never changes the exit code."""
+    versions = run_record.collect_versions(
+        repo_dir=HERE.parents[1], compose_dir=COMPOSE_DIR,
+        env=os.environ, run=run_record.run)
+    record = run_record.build_record(
+        started_at=started_at, finished_at=time.time(), gate=gate,
+        tests=entries, timeout_s=TEST_TIMEOUT_S, exit_code=exit_code,
+        versions=versions)
+    directory = os.getenv("HERO_RUN_RECORD_DIR") or (HERE / "run-records")
+    try:
+        path = run_record.write_record(record, directory)
+    except OSError as exc:
+        print(f"RUN RECORD NOT WRITTEN: {type(exc).__name__}", file=sys.stderr)
+        return
+    print(f"Run record: {path}")
+
+
 def main() -> int:
+    started_at = time.time()
     print("Hero Scenario v3 (OSS) — DIS Ingestion + CM Lifecycle + Fusion Rules")
     print("=" * 60)
 
@@ -205,16 +226,26 @@ def main() -> int:
     # just races. A gate timeout is a hard stop (exit 2), distinct from a
     # test failure (exit 1).
     print("... warm-up gate: waiting for pipeline consumer groups")
-    if not wait_for_pipeline_ready():
+    gate_t0 = time.monotonic()
+    gate_ok = wait_for_pipeline_ready()
+    gate = {"outcome": "passed" if gate_ok else "failed",
+            "duration_s": round(time.monotonic() - gate_t0, 3)}
+    if not gate_ok:
         print()
         print("GATE FAILED — pipeline did not warm up; not running tests.")
         print("Check `docker compose ps` and the redpanda-connect / cm-service logs.")
+        _write_record(started_at, gate,
+                      [run_record.entry_for(t, "NOT_RUN", "", None)
+                       for t in tests], 2)
         return 2
 
     results = []
+    durations = []
     for t in tests:
         print(f"... running {t}")
+        t0 = time.monotonic()
         results.append(run_one(t))
+        durations.append(time.monotonic() - t0)
 
     print()
     print("Summary")
@@ -235,7 +266,11 @@ def main() -> int:
         print("says nothing about the code it was meant to check -- treat the")
         print("test as the first suspect, usually a consumer waiting on records")
         print("that will never arrive.")
-    return 0 if (n_fail + n_timeout) == 0 else 1
+    code = 0 if (n_fail + n_timeout) == 0 else 1
+    _write_record(started_at, gate,
+                  [run_record.entry_for(n, v, line, d)
+                   for (n, v, line), d in zip(results, durations)], code)
+    return code
 
 
 if __name__ == "__main__":

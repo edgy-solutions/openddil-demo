@@ -42,6 +42,36 @@ python tests\hero_scenario_v3\test_01_binary_pdu_acceptance.py
 Each test exits with code `0` on PASS and `1` on FAIL, printing a single
 `PASS:` or `FAIL:` line plus diagnostic context.
 
+## Run record
+
+Each `run_all.py` run writes one JSON record, so a later document can cite what
+ran. It is written to `tests/hero_scenario_v3/run-records/` (git-ignored) as
+`hero-run-<start time>-<pid>.json`, and the last line printed is
+`Run record: <path>`. It is written on the gate-failure path too, with every
+discovered test recorded as `NOT_RUN`.
+
+Environment variables:
+
+- `HERO_RUN_RECORD_DIR`: folder to write the record to (default as above).
+- `HERO_CHART_VERSION`: the chart version, when the run is against a chart
+  deployment. The compose suite deploys no chart, so it is normally unset.
+
+Shape (schema 1): `schema`, `suite`, `started_at`, `finished_at` (UTC,
+`YYYY-MM-DDTHH:MM:SSZ`), `duration_s`, `exit_code`, `timeout_s`, `gate`
+(`outcome` `passed` or `failed`, `duration_s`), `counts` (one key per outcome:
+`PASS`, `SKIP`, `FAIL`, `TIMEOUT`, `NOT_RUN`), `tests` (per test: `name`,
+`outcome`, `duration_s`, `skip_reason`, `last_line`) and `versions`.
+
+`versions` always has `repo_commit`, `repo_dirty`, `chart_version` and
+`images`, each as `{"value": ..., "unknown_because": ...}`. "Unknown" means the
+value could not be read (git or docker missing, a non-zero exit, an unset
+variable, unrecognised output): `value` is `null` and `unknown_because` says
+why. An unknown is never left out and never guessed.
+
+If the record cannot be written, the runner prints
+`RUN RECORD NOT WRITTEN: <exception class name>` to stderr and the exit code is
+unchanged: a record problem never turns a passing suite into a failing one.
+
 ## Test Index
 
 | # | Test                                | What it asserts                                                              |
