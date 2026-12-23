@@ -414,7 +414,7 @@ def test_load_kinds_passes_kind_name_and_testdata_loads(tmp_path):
     assert load_kinds(Path(__file__).parent / "testdata")
 
 
-# --- the pointer named is the schema's, never a record's field name (ADR-0061)
+# --- the pointer named is the schema's, never a record's field name (ADR-0060)
 
 NAME = "SECRET-NAME-123"
 DT = {"type": "string", "format": "date-time"}
@@ -472,10 +472,12 @@ def test_pointer_escapes_slash_and_tilde_in_schema_keys():
     assert list(v._counts) == [("KindT", "/properties/a~1b~0c", "date-time")]
 
 
-def test_anyof_value_failing_every_branch_counts_nothing():
-    # Pinned: the format pass sees only a top-level `anyOf` error, never the
-    # `format` errors inside it, and the structural pass has no format
-    # checker, so the record is accepted and the failure is not counted.
+def test_known_gap_anyof_format_failure_is_accepted_and_uncounted():
+    # KNOWN GAP: a format inside `anyOf` is not checked. The format pass sees
+    # only a top-level `anyOf` error, never the `format` errors inside it, and
+    # the structural pass has no format checker, so the record is accepted and
+    # the failure is not counted. This pins today's behaviour, not intent; a
+    # fix should flip these assertions on purpose.
     schema = {"anyOf": [DT, {"type": "string", "format": "date"}]}
     v = _v(schema, "report")
     assert v("yesterday") is None
@@ -497,13 +499,43 @@ def test_oneof_failing_one_branch_and_passing_another_counts_nothing():
     assert v.format_failures == {}
 
 
-def test_oneof_failing_its_only_format_branch_counts_nothing():
-    # Pinned under-count: the only branch that fits by type fails its
-    # format, but the failure sits inside the combinator, so it is not seen.
+def test_known_gap_oneof_format_failure_is_accepted_and_uncounted():
+    # KNOWN GAP: a format inside `oneOf` is not checked. The only branch that
+    # fits by type fails its format, but the failure sits inside the
+    # combinator, so the record is accepted and nothing is counted. This pins
+    # today's behaviour, not intent; a fix should flip these assertions on
+    # purpose.
     schema = {"oneOf": [DT, {"type": "integer"}]}
     v = _v(schema, "report")
     assert v("yesterday") is None
     assert v.format_failures == {}
+
+
+def test_known_gap_anyof_format_failure_is_accepted_in_enforce_mode():
+    # KNOWN GAP: a format inside `anyOf` is not checked, even in enforce mode:
+    # the record is accepted and nothing is counted. A fix should flip these
+    # assertions on purpose.
+    schema = {"anyOf": [DT, {"type": "string", "format": "date"}]}
+    v = _v(schema, "enforce")
+    assert v("yesterday") is None
+    assert v.format_failures == {}
+
+
+def test_known_gap_oneof_format_failure_is_accepted_in_enforce_mode():
+    # KNOWN GAP: a format inside `oneOf` is not checked, even in enforce mode:
+    # the record is accepted and nothing is counted. A fix should flip these
+    # assertions on purpose.
+    schema = {"oneOf": [DT, {"type": "integer"}]}
+    v = _v(schema, "enforce")
+    assert v("yesterday") is None
+    assert v.format_failures == {}
+
+
+def test_plain_format_schema_refuses_the_same_bad_value_in_enforce_mode():
+    # Contrast for the known gaps above: without a combinator it is refused.
+    v = _v(DT, "enforce")
+    assert v("yesterday") is not None
+    assert v.format_failures == {"date-time": 1}
 
 
 def test_load_kinds_with_a_bad_mode_raises_at_load(tmp_path, monkeypatch):

@@ -98,6 +98,12 @@ def _resolve_mode(format_mode: str | None) -> str:
     return format_mode
 
 
+def format_mode_from_env() -> str:
+    """The configured mode, read from the environment; raises ValueError if
+    it is not one of `FORMAT_MODES`."""
+    return _resolve_mode(None)
+
+
 def _declares_time_format(node: Any) -> bool:
     """True when `"format"` names one of the three checked formats anywhere."""
     if isinstance(node, Mapping):
