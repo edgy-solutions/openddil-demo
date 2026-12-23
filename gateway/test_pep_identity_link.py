@@ -4,6 +4,7 @@ Reuses the fake provider of test_pep_login_state.
 """
 from __future__ import annotations
 
+import base64
 import json
 import os
 import sys
@@ -22,12 +23,19 @@ def oidc(monkeypatch):
     return _fresh_oidc(monkeypatch)
 
 
-def _signin(monkeypatch, oidc, claims):
-    """Run the real callback and the real _deny; capture the response and the
-    decision records."""
+def _gateway():
+    """The gateway module. It reads two addresses at import, so they get a
+    default first: every test here must pass when it is the only one run."""
     os.environ.setdefault("OPENDDIL_ELECTRIC_URL", "http://127.0.0.1:9")
     os.environ.setdefault("OPENDDIL_TOPAZ_URL", "http://127.0.0.1:9")
     import pep as _pep
+    return _pep
+
+
+def _signin(monkeypatch, oidc, claims):
+    """Run the real callback and the real _deny; capture the response and the
+    decision records."""
+    _pep = _gateway()
     _, state, _, nv = _begin(oidc)
     monkeypatch.setattr(oidc, "verify_id_token",
                         lambda tok, nonce=None: dict(claims))
@@ -99,15 +107,19 @@ def test_refused(monkeypatch, oidc, value, fields):
     assert json.loads(out["body"])["cause"] == "identity_link_mismatch"
 
 
-def test_refusal_writes_no_token_code_or_secret(monkeypatch, oidc):
-    """The refusal's log line, its decision record and its response carry the
-    two identities and nothing from the token exchange: not the id token, the
-    refresh token, the authorization code or the client secret."""
+def test_refusal_writes_no_token_code_or_secret(monkeypatch, oidc, capfd):
+    """The refusal's log line, its decision record, its response and anything
+    it prints carry the two identities and nothing from the token exchange:
+    not the id token, the access token, the refresh token, the authorization
+    code, the state value or the client secret (plain, or as the Basic header
+    carries it)."""
     import logging
-    import pep as _pep
+    _pep = _gateway()
     idt, rt, code = "IDT-MARKER-5f1c", "RT-MARKER-9a2e", "CODE-MARKER-77d0"
+    at = "AT-MARKER-c41b"
     monkeypatch.setattr(oidc, "_http_json", lambda *a, **k: {
-        "id_token": idt, "refresh_token": rt, "refresh_expires_in": 60})
+        "id_token": idt, "access_token": at, "refresh_token": rt,
+        "refresh_expires_in": 60})
     monkeypatch.setattr(oidc, "verify_id_token",
                         lambda tok, nonce=None: {"sub": "s",
                                                  "upstream_sub": "other"})
@@ -131,9 +143,11 @@ def test_refusal_writes_no_token_code_or_secret(monkeypatch, oidc):
         def send(status, body, headers=None):
             out.update(status=status, body=body, headers=list(headers or []))
         h._send = send
+        capfd.readouterr()  # drop what was printed before the callback
         h._handle_auth(urllib.parse.urlparse(
             "/auth/callback?" + urllib.parse.urlencode(
                 {"code": code, "state": state})))
+        printed = "".join(capfd.readouterr())
     finally:
         for lg, level in before:
             lg.removeHandler(keep)
@@ -144,9 +158,16 @@ def test_refusal_writes_no_token_code_or_secret(monkeypatch, oidc):
     assert "cause=identity_link_mismatch" in text
     assert "DECISION " in text and '"upstream_sub": "other"' in text
     sent = out["body"].decode() + repr(out["headers"])
-    for secret in (idt, rt, code, "test-only-secret"):
+    basic = base64.b64encode(
+        f"{oidc.CLIENT_ID}:test-only-secret".encode()).decode()
+    # The state value is the provider's to send back: the whole value must
+    # not be written. Its first 16 characters are, on purpose: they name the
+    # login cookie that the refusal clears.
+    assert len(state) > 16 and state[:16] in sent
+    for secret in (idt, at, rt, code, state, "test-only-secret", basic):
         assert secret not in text
         assert secret not in sent
+        assert secret not in printed
 
 
 # --- the pure function -------------------------------------------------------
