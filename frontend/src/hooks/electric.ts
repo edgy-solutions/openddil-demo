@@ -82,6 +82,13 @@ interface TableShapeOptions {
 }
 
 /**
+ * A row as Electric delivers it: any column may be absent or null, except the
+ * keys `K`, which the server always fills (NOT NULL or primary key columns
+ * that a mapper reads without a default).
+ */
+export type ShapeRow<T, K extends keyof T = never> = { [P in keyof T]?: T[P] | null } & Pick<T, K>;
+
+/**
  * Subscribe to one Postgres table as an Electric Shape. `map` normalises
  * each raw row (string-numeric coercion, jsonb passthrough) into T.
  */

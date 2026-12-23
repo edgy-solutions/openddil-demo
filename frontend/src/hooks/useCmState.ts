@@ -5,7 +5,7 @@
 // the projector's cm_state handler maps cm-service's integer enums back to
 // names (see ADR-0018). discrepancies / manual_discrepancies are separate
 // jsonb lists (ADR-0009): analyzer-rebuilt vs human-raised.
-import { useTableShape, sqlLiteral, type ShapeResult } from './electric';
+import { useTableShape, sqlLiteral, type ShapeResult, type ShapeRow } from './electric';
 import type { AdvisoryProvenance } from '../lib/valueBasis';
 import type { ManualDiscrepancy } from '../lib/cmReport';
 
@@ -37,7 +37,7 @@ export interface CmState {
   manual_discrepancies: ManualDiscrepancy[];
 }
 
-function mapCmState(row: CmState): CmState {
+export function mapCmState(row: ShapeRow<CmState, 'asset_id'>): CmState {
   return {
     asset_id: row.asset_id,
     baseline_id: row.baseline_id ?? null,

@@ -5,7 +5,7 @@
 // the same path as the data. Read the rows through classifyLink
 // (lib/linkStatus.ts): a stale or missing row is 'unknown', never 'up'.
 import { declaredLinkIds } from '../deployment';
-import { num, sqlLiteral, useTableShape, type ShapeResult } from './electric';
+import { num, sqlLiteral, useTableShape, type ShapeResult, type ShapeRow } from './electric';
 import type { LinkStatusRow } from '../lib/linkStatus';
 
 function nullableNum(v: unknown): number | null {
@@ -14,7 +14,7 @@ function nullableNum(v: unknown): number | null {
 
 type RawRow = Omit<LinkStatusRow, 'declared_idle'> & { declared_idle: boolean | string };
 
-function mapLinkStatus(row: RawRow): LinkStatusRow {
+function mapLinkStatus(row: ShapeRow<RawRow, 'id'>): LinkStatusRow {
   return {
     id: String(row.id),
     link_state: String(row.link_state ?? ''),

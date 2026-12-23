@@ -7,7 +7,7 @@
 // severed (the edge-hq-bridge can't drain) and falls when it's restored.
 // Replaces the client-side setBuffer simulations that presented synthetic
 // numbers as real.
-import { num, useTableShape, type ShapeResult } from './electric';
+import { num, useTableShape, type ShapeResult, type ShapeRow } from './electric';
 
 export interface EdgeBufferStatus {
   bridge_group_lag: number;
@@ -22,7 +22,7 @@ type RawRow = Omit<EdgeBufferStatus, 'hq_link_severed' | 'probe_healthy'> & {
   probe_healthy: boolean | string;
 };
 
-function mapEdgeBuffer(row: RawRow): EdgeBufferStatus {
+function mapEdgeBuffer(row: ShapeRow<RawRow>): EdgeBufferStatus {
   return {
     bridge_group_lag: num(row.bridge_group_lag),
     // Electric returns booleans as the literal strings "t"/"f".

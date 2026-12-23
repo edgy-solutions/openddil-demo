@@ -1,6 +1,6 @@
 // useFleetAssets — every asset the pipeline has seen telemetry for.
 // Backs the fleet picker / asset list. Source: telemetry_latest_state.
-import { num, sqlLiteral, useTableShape, type ShapeResult } from './electric';
+import { num, sqlLiteral, useTableShape, type ShapeResult, type ShapeRow } from './electric';
 import type { OperationalState } from './useTelemetryLatest';
 import { ecefToWgs84 } from '../lib/geoProjection';
 import { normalizePosture, type PostureStatus } from '../lib/posture';
@@ -115,7 +115,7 @@ type RawRow = Omit<FleetAsset, 'position' | 'operational_state' | 'releasable_to
     releasable_to?: string[] | string;
   };
 
-function mapFleetAsset(row: RawRow): FleetAsset {
+function mapFleetAsset(row: ShapeRow<RawRow, 'asset_id'>): FleetAsset {
   return {
     asset_id: row.asset_id,
     platform_variant: row.platform_variant ?? null,

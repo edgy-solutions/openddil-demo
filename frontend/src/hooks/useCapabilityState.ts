@@ -9,7 +9,7 @@
 // metadata.
 //
 // Same shape pattern as useCmState. Returns at most one row per asset.
-import { useTableShape, sqlLiteral, type ShapeResult } from './electric';
+import { useTableShape, sqlLiteral, type ShapeResult, type ShapeRow } from './electric';
 
 /** One weapon/store entry in capabilities[]. Flat JSON from Bloblang. */
 export interface CapabilityStore {
@@ -35,7 +35,9 @@ export interface CapabilityState {
   updated_at: string;
 }
 
-function mapCapabilityState(row: CapabilityState): CapabilityState {
+export function mapCapabilityState(
+  row: ShapeRow<CapabilityState, 'asset_id' | 'updated_at'>,
+): CapabilityState {
   return {
     asset_id: row.asset_id,
     capabilities: row.capabilities ?? [],

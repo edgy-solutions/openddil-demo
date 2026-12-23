@@ -7,7 +7,7 @@
 // The row is read for its operational, profile and time columns only.
 // Multi-profile: profile_name tells consumers which asset_profiles[].name in
 // the sim config this asset routed to.
-import { useTableShape, sqlLiteral, type ShapeResult } from './electric';
+import { useTableShape, sqlLiteral, type ShapeResult, type ShapeRow } from './electric';
 import type { Condition } from '../lib/condition';
 
 export interface AssetElementOperational {
@@ -49,7 +49,9 @@ function _parseJsonbCol<T>(value: unknown, fallback: T): T {
   return value as T;
 }
 
-function mapRow(row: AssetElementTelemetryRow): AssetElementTelemetryRow {
+function mapRow(
+  row: ShapeRow<AssetElementTelemetryRow, 'asset_id' | 'updated_at'>,
+): AssetElementTelemetryRow {
   return {
     asset_id: row.asset_id,
     platform_variant: row.platform_variant ?? '',

@@ -13,7 +13,7 @@
 // DELETE for the same definition so the server can drop it.
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useShape } from '@electric-sql/react';
-import { COMPACTION_PARAMS, ELECTRIC_URL, num, sqlLiteral } from './electric';
+import { COMPACTION_PARAMS, ELECTRIC_URL, num, sqlLiteral, type ShapeRow } from './electric';
 
 export const ELEMENT_TABLE = 'asset_element_state';
 
@@ -116,7 +116,7 @@ function sendDelete(params: ElementLevelParams, keepalive: boolean) {
   }
 }
 
-function mapRow(r: ElementRow): ElementRow {
+function mapRow(r: ShapeRow<ElementRow, 'element_path'>): ElementRow {
   const n = (v: unknown) => (v == null || v === '' ? null : num(v));
   return {
     element_path: String(r.element_path),

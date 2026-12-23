@@ -5,7 +5,7 @@
 // EntityTelemetryEvent proto. Quantity-typed leaves arrive as
 // { value, unit } objects (ADR-0013) — consumers read `.value` for the
 // number and `.unit` for the label.
-import { num, useTableShape, sqlLiteral, type ShapeResult } from './electric';
+import { num, useTableShape, sqlLiteral, type ShapeResult, type ShapeRow } from './electric';
 import { normalizePosture, type PostureStatus } from '../lib/posture';
 
 /** A Quantity proto leaf: { value, unit }. */
@@ -73,7 +73,7 @@ export interface TelemetryLatest {
 
 type RawRow = Omit<TelemetryLatest, 'operational_state'> & OperationalState;
 
-function mapTelemetry(row: RawRow): TelemetryLatest {
+function mapTelemetry(row: ShapeRow<RawRow, 'asset_id'>): TelemetryLatest {
   return {
     asset_id: row.asset_id,
     platform_variant: row.platform_variant ?? null,

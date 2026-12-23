@@ -6,7 +6,7 @@
 // descending + slices client-side. The 24h projector retention keeps the
 // shape small enough that this is cheap.
 import { useMemo } from 'react';
-import { useTableShape, type ShapeResult } from './electric';
+import { useTableShape, type ShapeResult, type ShapeRow } from './electric';
 import { classifySeverity, type SeverityAxis, type SeverityBand } from '../lib/eventSeverity';
 
 export interface TacticalEvent {
@@ -26,7 +26,7 @@ export interface TacticalEvent {
   data: Record<string, unknown>;
 }
 
-function mapEvent(row: TacticalEvent): TacticalEvent {
+export function mapEvent(row: ShapeRow<TacticalEvent, 'id'>): TacticalEvent {
   const severity: string | null = row.severity ?? null;
   const { axis, band } = classifySeverity(severity);
   return {

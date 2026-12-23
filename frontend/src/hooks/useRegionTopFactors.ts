@@ -7,7 +7,7 @@
 // Empty under cold start — faust-regional skips emit when no factors
 // observed; the UI cold-state renders "Awaiting first emission — no
 // factors observed yet" (locked in pre-§A as the cold-start disposition).
-import { num, useTableShape, type ShapeResult } from './electric';
+import { num, useTableShape, type ShapeResult, type ShapeRow } from './electric';
 
 export interface RegionFactor {
   factor_id: string;
@@ -29,7 +29,7 @@ export interface RegionTopFactors {
 
 type RawRow = Omit<RegionTopFactors, 'factors'> & { factors?: Array<Record<string, unknown>> };
 
-function mapRow(row: RawRow): RegionTopFactors {
+function mapRow(row: ShapeRow<RawRow, 'region_id'>): RegionTopFactors {
   const raw = row.factors ?? [];
   return {
     region_id: row.region_id,
@@ -59,7 +59,7 @@ function mapRow(row: RawRow): RegionTopFactors {
  * keeps recording under a different name each time.
  */
 export function useRegionTopFactors(): ShapeResult<RegionTopFactors> {
-  const raw = useTableShape<RegionTopFactors, RawRow>('region_top_factors', mapRow);
+  const raw = useTableShape<RegionTopFactors, ShapeRow<RawRow, 'region_id'>>('region_top_factors', mapRow);
 
   const byRegion = new Map<string, RegionTopFactors>();
   for (const p of raw.data) {
