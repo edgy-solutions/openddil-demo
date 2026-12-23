@@ -30,12 +30,15 @@ const WEAR_ENTRY = { region_id: 'r', components: null, ...marks, partial_count: 
 
 const settle = (ms = 0) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
 
+// Every case spies on console.warn: a failed read logs one line.
+let warn: ReturnType<typeof vi.spyOn>;
 beforeEach(() => {
+  warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
   vi.useFakeTimers();
   vi.setSystemTime(new Date('2030-01-01T00:00:00Z'));
   for (const m of [fleet, factors, wear]) m.mockReset();
 });
-afterEach(() => { vi.useRealTimers(); });
+afterEach(() => { vi.useRealTimers(); warn.mockRestore(); });
 
 describe('polling', () => {
   it.each([
@@ -91,7 +94,7 @@ describe('result kinds', () => {
 
   it('error: isError, and the figures of an earlier answer are gone', async () => {
     wear.mockResolvedValueOnce({ kind: 'ok', regions: [WEAR_ENTRY], rowsLeftOut: 1 });
-    wear.mockResolvedValueOnce({ kind: 'error', message: 'boom' });
+    wear.mockResolvedValueOnce({ kind: 'error', message: 'boom', reason: 'network' });
     const { result } = renderHook(() => useRegionWearTrends());
     await settle();
     expect(result.current.data).toHaveLength(1);
@@ -100,9 +103,69 @@ describe('result kinds', () => {
   });
 
   it('absent: absent, not an error, no data', async () => {
-    fleet.mockResolvedValue({ kind: 'absent' });
+    fleet.mockResolvedValue({ kind: 'absent', status: 404 });
     const { result } = renderHook(() => useRegionFleetSummary());
     await settle();
     expect(result.current).toMatchObject({ data: [], isError: false, absent: true, isLoading: false });
+  });
+});
+
+describe('the reason of a read that gave no figures', () => {
+  const ok = { kind: 'ok' as const, regions: [FLEET_ENTRY], rowsLeftOut: 0 };
+  const bad = (reason: string) => ({ kind: 'error' as const, message: 'm', reason });
+
+  it('reason is null while loading and after an ok answer', async () => {
+    fleet.mockResolvedValue(ok);
+    const { result } = renderHook(() => useRegionFleetSummary());
+    expect(result.current.reason).toBeNull();
+    await settle();
+    expect(result.current.reason).toBeNull();
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it('reason is "status 502" after a 502 and "status 403" after a 403', async () => {
+    fleet.mockResolvedValue(bad('status 502'));
+    const a = renderHook(() => useRegionFleetSummary());
+    await settle();
+    expect(a.result.current.reason).toBe('status 502');
+    a.unmount();
+    factors.mockResolvedValue({ kind: 'absent', status: 403 });
+    const b = renderHook(() => useRegionTopFactors());
+    await settle();
+    expect(b.result.current.reason).toBe('status 403');
+  });
+
+  it('logs once over two polls with the same failure, with the exact line', async () => {
+    wear.mockResolvedValue(bad('network'));
+    renderHook(() => useRegionWearTrends());
+    await settle();
+    await settle(15_000);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith('region read wear trends: network');
+  });
+
+  it('logs again when the reason changes, and when the same failure returns after an ok answer', async () => {
+    fleet.mockResolvedValueOnce(bad('status 502'));
+    fleet.mockResolvedValueOnce({ kind: 'absent', status: 404 });
+    fleet.mockResolvedValueOnce(ok);
+    fleet.mockResolvedValueOnce({ kind: 'absent', status: 404 });
+    renderHook(() => useRegionFleetSummary());
+    await settle();
+    expect(warn).toHaveBeenCalledTimes(1);
+    await settle(15_000);
+    expect(warn).toHaveBeenCalledTimes(2);
+    expect(warn).toHaveBeenLastCalledWith('region read fleet summary: status 404');
+    await settle(15_000);
+    expect(warn).toHaveBeenCalledTimes(2);
+    await settle(15_000);
+    expect(warn).toHaveBeenCalledTimes(3);
+    expect(warn).toHaveBeenLastCalledWith('region read fleet summary: status 404');
+  });
+
+  it('names the top factors read', async () => {
+    factors.mockResolvedValue(bad('shape'));
+    renderHook(() => useRegionTopFactors());
+    await settle();
+    expect(warn).toHaveBeenCalledWith('region read top factors: shape');
   });
 });

@@ -18,5 +18,5 @@ const pickNothing = () => NO_EXTRA;
 const load = () => loadRegionFleetSummary();
 
 export function useRegionFleetSummary(): RegionReadState<RegionFleetSummary, object> {
-  return useRegionRead(load, NO_EXTRA, pickNothing);
+  return useRegionRead('fleet summary', load, NO_EXTRA, pickNothing);
 }

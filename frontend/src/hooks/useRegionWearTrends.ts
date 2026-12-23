@@ -23,5 +23,5 @@ const pickNothing = () => NO_EXTRA;
 const load = () => loadRegionWearTrends();
 
 export function useRegionWearTrends(): RegionReadState<RegionWearTrends, object> {
-  return useRegionRead(load, NO_EXTRA, pickNothing);
+  return useRegionRead('wear trends', load, NO_EXTRA, pickNothing);
 }

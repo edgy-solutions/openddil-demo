@@ -21,5 +21,5 @@ const pick = (ok: { factorsMayBeCut: boolean }): Extra => ({ factorsMayBeCut: ok
 const load = () => loadRegionTopFactors();
 
 export function useRegionTopFactors(): RegionReadState<RegionTopFactors, Extra> {
-  return useRegionRead<RegionTopFactors, Extra>(load, EMPTY, pick);
+  return useRegionRead<RegionTopFactors, Extra>('top factors', load, EMPTY, pick);
 }

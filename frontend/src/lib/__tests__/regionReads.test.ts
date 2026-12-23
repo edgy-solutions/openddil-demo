@@ -85,10 +85,10 @@ describe('loaders: nulls come through as nulls', () => {
 });
 
 describe('loaders: absent and error', () => {
-  it.each([401, 403, 404])('%i is absent', async (code) => {
-    expect(await loadRegionFleetSummary(asFetch(status(code)))).toEqual({ kind: 'absent' });
-    expect(await loadRegionTopFactors(asFetch(status(code)))).toEqual({ kind: 'absent' });
-    expect(await loadRegionWearTrends(asFetch(status(code)))).toEqual({ kind: 'absent' });
+  it.each([401, 403, 404])('%i is absent, with its status', async (code) => {
+    expect(await loadRegionFleetSummary(asFetch(status(code)))).toEqual({ kind: 'absent', status: code });
+    expect(await loadRegionTopFactors(asFetch(status(code)))).toEqual({ kind: 'absent', status: code });
+    expect(await loadRegionWearTrends(asFetch(status(code)))).toEqual({ kind: 'absent', status: code });
   });
 
   it('500 is an error', async () => {
@@ -199,5 +199,50 @@ describe('loaders: strict validation refuses the whole answer', () => {
     expect(m2).toMatch(/nominal/);
     expect(m2).not.toContain('987654');
     expect(m2).not.toContain('SECRET');
+  });
+});
+
+describe('loaders: the reason of an error', () => {
+  const reasonOf = (r: { kind: string }) => (r as { reason?: string }).reason;
+
+  it('a request that threw is "network", and the thrown text is in no reason', async () => {
+    const marker = 'MARKER-thrown-text';
+    const f = async () => { throw new Error(marker); };
+    for (const load of [loadRegionFleetSummary, loadRegionTopFactors, loadRegionWearTrends]) {
+      const r = await load(asFetch(f));
+      expect(r.kind).toBe('error');
+      expect(reasonOf(r)).toBe('network');
+      expect(reasonOf(r)).not.toContain(marker);
+    }
+  });
+
+  it('a non-ok status other than 401, 403, 404 is "status <n>"', async () => {
+    expect(reasonOf(await loadRegionFleetSummary(asFetch(status(502))))).toBe('status 502');
+    expect(reasonOf(await loadRegionTopFactors(asFetch(status(500))))).toBe('status 500');
+    expect(reasonOf(await loadRegionWearTrends(asFetch(status(429))))).toBe('status 429');
+  });
+
+  it('an answer that is not JSON is "not JSON"', async () => {
+    const f = async () => new Response('<!doctype html>', { status: 200 });
+    expect(reasonOf(await loadRegionFleetSummary(asFetch(f)))).toBe('not JSON');
+    expect(reasonOf(await loadRegionTopFactors(asFetch(f)))).toBe('not JSON');
+  });
+
+  it('an answer without {regions, rows_left_out} is "shape"', async () => {
+    expect(reasonOf(await loadRegionFleetSummary(asFetch(json({ regions: [] }))))).toBe('shape');
+    expect(reasonOf(await loadRegionWearTrends(asFetch(json([]))))).toBe('shape');
+  });
+
+  it('a refused entry is "refused: <message>", with no value from the answer', async () => {
+    const bad = { ...FLEET, asset_count: 987654.5, region_id: 'region-SECRET' };
+    const r = await loadRegionFleetSummary(asFetch(json({ regions: [bad], rows_left_out: 0 })));
+    expect(reasonOf(r)).toBe('refused: fleet region.asset_count is not a count or null');
+    expect(reasonOf(r)).not.toContain('SECRET');
+    expect(reasonOf(r)).not.toContain('987654');
+  });
+
+  it('a refused factors_may_be_cut is "refused: ..."', async () => {
+    const r = await loadRegionTopFactors(asFetch(json({ regions: [FACTORS], rows_left_out: 0 })));
+    expect(reasonOf(r)).toBe('refused: factors_may_be_cut is not a boolean');
   });
 });

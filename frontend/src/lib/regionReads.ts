@@ -17,6 +17,13 @@
 // the whole answer an error. Nothing is coerced and no single entry is
 // dropped. The error message names the shape that failed, never a value.
 //
+// A result that gave no figures says why. An absent result carries the status
+// (401, 403 or 404). An error carries a `reason` from a fixed vocabulary:
+// network, status <n>, not JSON, shape, refused, refused: <Refused message>.
+// A reason never holds a value taken from an answer or the text of a thrown
+// error. The Refused messages are safe to include: each names a field and the
+// shape it should have, never a value (keep it that way when adding one).
+//
 // Pure functions, fetchFn injected, so they test in vitest's node environment.
 
 export type RegionNullableCount = number | null;
@@ -68,14 +75,14 @@ export interface RegionWearTrendsEntry extends RegionEntryMarks {
 
 export type RegionReadResult<T> =
   | { kind: 'ok'; regions: T[]; rowsLeftOut: number }
-  | { kind: 'absent' }
-  | { kind: 'error'; message: string };
+  | { kind: 'absent'; status: number }
+  | { kind: 'error'; message: string; reason: string };
 
 export type LoadRegionFleetSummaryResult = RegionReadResult<RegionFleetEntry>;
 export type LoadRegionTopFactorsResult =
   | { kind: 'ok'; regions: RegionTopFactorsEntry[]; rowsLeftOut: number; factorsMayBeCut: boolean }
-  | { kind: 'absent' }
-  | { kind: 'error'; message: string };
+  | { kind: 'absent'; status: number }
+  | { kind: 'error'; message: string; reason: string };
 export type LoadRegionWearTrendsResult = RegionReadResult<RegionWearTrendsEntry>;
 
 // --- strict readers --------------------------------------------------------
@@ -237,28 +244,46 @@ function readWear(v: unknown): RegionWearTrendsEntry {
 
 type Body =
   | { kind: 'body'; body: Obj; regions: unknown[]; rowsLeftOut: number }
-  | { kind: 'absent' }
-  | { kind: 'error'; message: string };
+  | { kind: 'absent'; status: number }
+  | { kind: 'error'; message: string; reason: string };
 
 async function request(path: string, label: string, fetchFn: typeof fetch): Promise<Body> {
   let res: Response;
   try {
     res = await fetchFn(path, { credentials: 'same-origin' });
   } catch (err) {
-    return { kind: 'error', message: err instanceof Error ? err.message : `${label} request failed` };
+    return {
+      kind: 'error',
+      message: err instanceof Error ? err.message : `${label} request failed`,
+      reason: 'network',
+    };
   }
-  if (res.status === 401 || res.status === 403 || res.status === 404) return { kind: 'absent' };
-  if (!res.ok) return { kind: 'error', message: `${label} request failed (${res.status})` };
+  if (res.status === 401 || res.status === 403 || res.status === 404) {
+    return { kind: 'absent', status: res.status };
+  }
+  if (!res.ok) {
+    return { kind: 'error', message: `${label} request failed (${res.status})`, reason: `status ${res.status}` };
+  }
   let parsed: unknown;
   try {
     parsed = await res.json();
   } catch {
-    return { kind: 'error', message: `${label} answer is not JSON` };
+    return { kind: 'error', message: `${label} answer is not JSON`, reason: 'not JSON' };
   }
   if (!isObj(parsed) || !Array.isArray(parsed.regions) || !isCount(parsed.rows_left_out)) {
-    return { kind: 'error', message: `${label} answer does not have the shape {regions, rows_left_out}` };
+    return {
+      kind: 'error',
+      message: `${label} answer does not have the shape {regions, rows_left_out}`,
+      reason: 'shape',
+    };
   }
   return { kind: 'body', body: parsed, regions: parsed.regions, rowsLeftOut: parsed.rows_left_out };
+}
+
+function refusal(label: string, err: unknown): { kind: 'error'; message: string; reason: string } {
+  return err instanceof Refused
+    ? { kind: 'error', message: `${label} answer refused: ${err.message}`, reason: `refused: ${err.message}` }
+    : { kind: 'error', message: `${label} answer refused`, reason: 'refused' };
 }
 
 async function load<T>(
@@ -272,10 +297,7 @@ async function load<T>(
   try {
     return { kind: 'ok', regions: r.regions.map(readEntry), rowsLeftOut: r.rowsLeftOut };
   } catch (err) {
-    return {
-      kind: 'error',
-      message: err instanceof Refused ? `${label} answer refused: ${err.message}` : `${label} answer refused`,
-    };
+    return refusal(label, err);
   }
 }
 
@@ -298,7 +320,7 @@ export async function loadRegionTopFactors(
   const r = await request('/region/top-factors', label, fetchFn);
   if (r.kind !== 'body') return r;
   if (typeof r.body.factors_may_be_cut !== 'boolean') {
-    return { kind: 'error', message: `${label} answer refused: factors_may_be_cut is not a boolean` };
+    return refusal(label, new Refused('factors_may_be_cut is not a boolean'));
   }
   try {
     return {
@@ -308,9 +330,6 @@ export async function loadRegionTopFactors(
       factorsMayBeCut: r.body.factors_may_be_cut,
     };
   } catch (err) {
-    return {
-      kind: 'error',
-      message: err instanceof Refused ? `${label} answer refused: ${err.message}` : `${label} answer refused`,
-    };
+    return refusal(label, err);
   }
 }
