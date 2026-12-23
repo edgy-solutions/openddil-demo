@@ -35,6 +35,7 @@ ROW = {"key": "k1", "value": {"asset_id": "a1"}, "headers": {"operation": "inser
 GETS: list[dict] = []
 DELETES: list[str] = []
 SCRIPT: list[tuple[int, str | None, list]] = []   # overrides the default answer
+DELETE_STATUS: list[int] = []                      # the next DELETE answers this (default 202)
 
 
 class FakeElectric(BaseHTTPRequestHandler):
@@ -66,7 +67,7 @@ class FakeElectric(BaseHTTPRequestHandler):
         params = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query,
                                        keep_blank_values=True)
         DELETES.extend(params.get("handle") or [])
-        self._reply(202)
+        self._reply(DELETE_STATUS.pop(0) if DELETE_STATUS else 202)
 
 
 def _serve(handler) -> ThreadingHTTPServer:
@@ -128,6 +129,7 @@ def clock(pep_module):
         GETS.clear()
         DELETES.clear()
         SCRIPT.clear()
+        DELETE_STATUS.clear()
 
     wipe()
     yield c
@@ -270,6 +272,59 @@ def test_shared_handle_rotates_on_the_bounded_read(pep_module, clock, caplog):
     pep.shape_idle_sweep()
     assert h not in pep._handle_born
     assert DELETES.count(h) == 1
+
+
+def _shared_handle(pep):
+    """A handle a browser bound first and the PEP's own read shares; returns it."""
+    _read(pep)
+    h = next(iter(pep._handle_born))
+    with pep._born_lock:
+        pep._handle_born.clear()
+    DELETES.clear()
+    pep.note_handle_born(TABLE, h)
+    return h
+
+
+@pytest.mark.parametrize("status,outcome", [(405, "refused"), (500, "upstream_error")])
+def test_shared_handle_whose_delete_fails_is_not_retried(pep_module, clock, caplog, status, outcome):
+    """No retry: a refused or failed DELETE on a shared handle leaves it tracked and rotated, so
+    neither a further PEP read nor the browser presenting it sends a second DELETE; the idle
+    sweep then forgets it without one. The failure is logged at warning level."""
+    pep, _m = pep_module
+    caplog.set_level(logging.INFO, logger="pep")
+    h = _shared_handle(pep)
+    DELETE_STATUS.append(status)
+    clock.t += PERIOD + 1
+    assert _read(pep) == [{"asset_id": "a1"}]       # the read itself is not cut
+    assert DELETES == [h]
+    [rec] = [r for r in caplog.records if "SHAPE ROTATED" in r.getMessage()]
+    assert rec.levelno == logging.WARNING and f"outcome={outcome}" in rec.getMessage()
+    assert pep._handle_born[h][3] == "proxy" and h in pep._rotated
+    clock.t += PERIOD
+    _read(pep)
+    pep.shape_age_check(TABLE, h)
+    assert DELETES == [h]
+    clock.t += IDLE + 1
+    pep.shape_idle_sweep()
+    assert h not in pep._handle_born and h not in pep._rotated
+    assert DELETES == [h]
+
+
+def test_shared_handle_is_not_rotated_when_the_period_is_zero(pep_module, clock):
+    """OPENDDIL_PEP_SHAPE_ROTATE_S=0 turns rotation off: a shared handle far past any period is
+    not deleted by the PEP's read or the browser's check. It is still tracked, and the idle
+    sweep, a separate setting, deletes it once nobody reads it."""
+    pep, _m = pep_module
+    h = _shared_handle(pep)
+    pep.SHAPE_ROTATE_S = 0                           # the clock fixture restores it
+    clock.t += 10 * PERIOD
+    assert _read(pep) == [{"asset_id": "a1"}]
+    pep.shape_age_check(TABLE, h)
+    assert DELETES == [] and h not in pep._rotated
+    assert pep._handle_born[h][3] == "proxy"
+    clock.t += IDLE + 1
+    assert pep.shape_idle_sweep() == 1
+    assert DELETES == [h]
 
 
 def test_409_tracks_the_new_handle(pep_module, clock):
