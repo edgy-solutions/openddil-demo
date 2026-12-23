@@ -286,18 +286,28 @@ def test_two_pending_policies_agree_with_the_door(pep, monkeypatch):
 
     ps = _held(TWO_PENDING)
     monkeypatch.setattr(pep, "DOOR_POLICIES", ps)
-    seen = set()
-    for role in ("supervisor", "auditor", "observer", "regional-operator"):
-        # a request that widens the second dimension only; the door chooses the
-        # newest held policy that declares both
-        got = pep.check_dims({DIM: ["H1", "H2"], SECOND: ["C1"]}, ps.policies, ps.active,
-                             stored={DIM: ["H1", "H2"], SECOND: ["C1", "C2"]},
+    def door_central(dim, role):
+        # the door records authority only for a dimension the request widens, so
+        # widen one dimension at a time; both are named in each request
+        wide = {DIM: ["H1"], SECOND: ["C1"]}
+        stored = {DIM: ["H1"], SECOND: ["C1"]}
+        stored[dim] = ["H1", "H2"] if dim == DIM else ["C1", "C2"]
+        got = pep.check_dims(wide, ps.policies, ps.active, stored=stored,
                              role=role, stewards={})
-        door_central = isinstance(got, DoorAccepted) and (SECOND, "central") in got.authority
-        assert (SECOND in pep._central_dimensions(role)) is door_central, role
-        seen.add((role, door_central))
-    assert seen == {("supervisor", True), ("observer", True),
-                    ("auditor", False), ("regional-operator", False)}
+        return isinstance(got, DoorAccepted) and (dim, "central") in got.authority
+
+    seen = {DIM: set(), SECOND: set()}
+    for role in ("supervisor", "auditor", "observer", "regional-operator"):
+        for dim in (DIM, SECOND):
+            door = door_central(dim, role)
+            assert (dim in pep._central_dimensions(role)) is door, (role, dim)
+            seen[dim].add((role, door))
+    assert seen[SECOND] == {("supervisor", True), ("observer", True),
+                            ("auditor", False), ("regional-operator", False)}
+    # observer: the newest policy names it for the first dimension, the active
+    # one does not, and the active one binds, so both answers are False
+    assert seen[DIM] == {("supervisor", True), ("observer", False),
+                         ("auditor", False), ("regional-operator", False)}
 
 
 def test_declared_by_clause(pep, monkeypatch):
@@ -462,6 +472,32 @@ def test_a_row_without_a_declarer_is_not_readable_by_a_non_central_account(
     body, _ = _get_body(src, OTHER)
     assert body["sources"]["declared"]["record"]["declaration"] is None
     assert len(_refusals(caplog)) == 1
+
+
+# ---------------------------------------------------------------------------
+# 4a. the table class does not gate the declaration read rule
+# ---------------------------------------------------------------------------
+
+def test_unconfigured_gateway_still_applies_declared_by(shape, pep, monkeypatch):
+    # table_class answers "nation" for every table when all three sets are
+    # empty; the rule is keyed on DECLARATION_TABLE, not on the class
+    for name, val in (("LABELED_TABLES", set()), ("ROLE_SERVED_TABLES", set()),
+                      ("SUBJECT_SCOPED_TABLES", {})):
+        monkeypatch.setattr(pep, name, val)
+    assert pep.table_class("asset_declaration") == "nation"
+    status, sent = _shape(shape, OTHER)
+    assert status == 200
+    assert sent == f"({pep.policy_predicate(['ATL'])}) AND (declared_by = 'op.atl')"
+
+
+def test_declarations_table_named_in_no_set_is_refused(shape, pep, monkeypatch):
+    # sets configured, the declarations table in none: refused before the rule
+    # is reached, so nothing is served and nothing is forwarded
+    monkeypatch.setattr(pep, "LABELED_TABLES", {"telemetry_latest_state"})
+    assert pep.table_class("asset_declaration") == "refused"
+    status, sent = _shape(shape, OTHER)
+    assert status == 403 and sent is None
+    assert not state["electric_seen"]
 
 
 # ---------------------------------------------------------------------------
