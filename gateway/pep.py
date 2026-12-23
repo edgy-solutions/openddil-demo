@@ -995,9 +995,11 @@ _el_lock = threading.Lock()
 _el_views: dict[tuple, dict] = {}   # view -> {holders, grace, handle}
 _el_counts = {"refusals": 0, "deleted": 0, "upstream_error": 0,
               "skipped_flag_off": 0, "reacquired": 0}
-# Listings that could not read a link while the adapter was healthy, by link
-# id. Link ids come from configuration, so the label set is bounded.
-_link_unread: dict[str, int] = {}
+# Links a listing could not read, by link id and cause: "answer" when the
+# adapter was healthy and that link's answer could not be read, "adapter_lost"
+# when the adapter itself was lost (every link is then unread). Link ids come
+# from configuration and the causes are these two, so the label set is bounded.
+_link_unread: dict[tuple[str, str], int] = {}
 
 
 def _el_sweep_locked(now: float) -> None:
@@ -1143,8 +1145,9 @@ def element_metrics_text() -> str:
     for o in ("deleted", "upstream_error", "skipped_flag_off", "reacquired"):
         out.append(f'openddil_pep_element_view_deletes_total{{{t},outcome="{o}"}} {counts[o]}')
     out.append("# TYPE openddil_pep_link_listing_unread_total counter")
-    for lid in sorted(unread):
-        out.append(f'openddil_pep_link_listing_unread_total{{{t},link_id="{lid}"}} {unread[lid]}')
+    for lid, cause in sorted(unread):
+        out.append(f'openddil_pep_link_listing_unread_total{{{t},link_id="{lid}",'
+                   f'cause="{cause}"}} {unread[lid, cause]}')
     out += [
         "# TYPE openddil_pep_element_views gauge",
         f"openddil_pep_element_views{{{t}}} {views}",
@@ -1818,7 +1821,7 @@ def _link_ids() -> list[str]:
     return (["uplink"] if WAN_UPLINK else []) + list(WAN_CHILDREN)
 
 
-def _link_element(adapter, link_id: str, current, read: bool = True) -> dict:
+def _link_element(adapter, link_id: str, current, read: bool) -> dict:
     """One link as the /links/ routes answer it. `imposed` is what the
     adapter reports for the link, never a record of what was asked. `read`
     is true when the adapter answered for the link (with or without a
@@ -4893,7 +4896,7 @@ class Pep(BaseHTTPRequestHandler):
         down = json.dumps({"error": "wan control upstream unavailable"}).encode()
         if method == "GET":
             try:
-                body = _link_element(adapter, link_id, adapter.current(link_id))
+                body = _link_element(adapter, link_id, adapter.current(link_id), True)
             except link_control.AdapterUnavailable as exc:
                 log.error("wan control upstream error subject=%s: %s", subject, exc)
                 self._send(502, down, json_hdr)
@@ -4942,7 +4945,7 @@ class Pep(BaseHTTPRequestHandler):
             "lifted" if lifted else "imposed", decision_id=decision_id,
             link_id=link_id, source=adapter.name,
             condition=link_control.Condition() if lifted else condition)
-        self._send(200, json.dumps(_link_element(adapter, link_id, read_back)).encode(),
+        self._send(200, json.dumps(_link_element(adapter, link_id, read_back, True)).encode(),
                    json_hdr)
 
     def _send_links_listing(self, adapter, subject: str) -> None:
@@ -4952,7 +4955,8 @@ class Pep(BaseHTTPRequestHandler):
         healthy but at least one link could not be read (that element has
         `read` false), and "lost" when the adapter is lost (every element
         has `read` false). `imposed` is null for any unread link. The
-        status is 200 in all three cases."""
+        status is 200 in all three cases. Every unread link is counted, by
+        link and by cause (the link's answer, or the adapter lost)."""
         health = link_control.check_health(
             adapter, WAN_CONTROL_URL if adapter.name == "toxiproxy" else "")
         lost = isinstance(health, link_control.Lost)
@@ -4961,6 +4965,7 @@ class Pep(BaseHTTPRequestHandler):
         for link_id in ([] if adapter.name == "none" else _link_ids()):
             current = None
             read = False
+            cause = "adapter_lost"
             if not lost:
                 try:
                     current = adapter.current(link_id)
@@ -4968,8 +4973,10 @@ class Pep(BaseHTTPRequestHandler):
                 except link_control.AdapterUnavailable as exc:
                     log.error("wan control listing error subject=%s: %s", subject, exc)
                     partial = True
-                    with _el_lock:
-                        _link_unread[link_id] = _link_unread.get(link_id, 0) + 1
+                    cause = "answer"
+            if not read:
+                with _el_lock:
+                    _link_unread[link_id, cause] = _link_unread.get((link_id, cause), 0) + 1
             links.append(_link_element(adapter, link_id, current, read))
         body = {"adapter": adapter.name,
                 "health": "lost" if lost else ("partial" if partial else "ok"),

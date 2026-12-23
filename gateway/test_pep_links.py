@@ -445,11 +445,12 @@ def test_malformed_proxy_answer_on_a_get_is_502(tier_url, kind):
     assert [c[:2] for c in fake["calls"]] == [("GET", "/proxies/" + EDGE)]
 
 
-def _unread_series(link_id):
+def _unread_series(link_id, cause="answer"):
     import pep  # noqa: PLC0415
     prefix = "openddil_pep_link_listing_unread_total{"
     for line in pep.element_metrics_text().splitlines():
-        if line.startswith(prefix) and f'link_id="{link_id}"' in line:
+        if (line.startswith(prefix) and f'link_id="{link_id}"' in line
+                and f'cause="{cause}"' in line):
             return int(line.rsplit(" ", 1)[1])
     return 0
 
@@ -464,6 +465,7 @@ def test_malformed_proxy_answer_on_the_listing_blanks_that_link_only(tier_url, c
     fake["proxies"]["uplink-edge-02"]["toxics"].append(tlc._toxic("link_bandwidth", rate=64))
     _break_proxy(kind)
     before = {k: _unread_series(k) for k in ("edge-01", "edge-02")}
+    lost_before = _unread_series("edge-01", "adapter_lost")
     with caplog.at_level("ERROR"):
         code, body = _get(tier_url + "/links/", "observer.1")
     assert code == 200
@@ -478,6 +480,7 @@ def test_malformed_proxy_answer_on_the_listing_blanks_that_link_only(tier_url, c
     assert by_id["edge-02"]["imposed"]["rate_kb_s"] == 64
     assert _unread_series("edge-01") == before["edge-01"] + 1
     assert _unread_series("edge-02") == before["edge-02"]
+    assert _unread_series("edge-01", "adapter_lost") == lost_before
     lines = [r.getMessage() for r in caplog.records
              if r.getMessage().startswith("wan control listing error")]
     assert len(lines) == 1 and "unreadable proxy" in lines[0]
@@ -493,15 +496,23 @@ def test_a_readable_link_with_nothing_imposed_is_read_and_ok(tier_url):
     assert _unread_series("edge-01") == before
 
 
-def test_a_lost_adapter_lists_every_link_unread_and_counts_nothing(tier_url):
+def test_a_lost_adapter_lists_every_link_unread_and_counts_each_as_adapter_lost(tier_url):
+    """Every link a listing leaves unread is counted. With the adapter lost
+    the cause is the adapter, not the link's answer, so the two series stay
+    apart and neither hides the other."""
     import pep  # noqa: PLC0415
     fake["version_status"] = 503
-    before = {k: _unread_series(k) for k in ("uplink", "edge-01", "edge-02")}
+    ids = ("uplink", "edge-01", "edge-02")
+    answer = {k: _unread_series(k) for k in ids}
+    lost = {k: _unread_series(k, "adapter_lost") for k in ids}
     out = json.loads(_get(tier_url + "/links/", "observer.1")[1])
     assert out["health"] == "lost"
     assert all(e["read"] is False and e["imposed"] is None for e in out["links"])
-    assert {k: _unread_series(k) for k in before} == before
-    assert "# TYPE openddil_pep_link_listing_unread_total counter" in pep.element_metrics_text()
+    assert {k: _unread_series(k, "adapter_lost") for k in ids} == {k: lost[k] + 1 for k in ids}
+    assert {k: _unread_series(k) for k in ids} == answer
+    text = pep.element_metrics_text()
+    assert "# TYPE openddil_pep_link_listing_unread_total counter" in text
+    assert 'link_id="edge-01",cause="adapter_lost"}' in text
 
 
 @pytest.mark.parametrize("kind", ["toxics_missing", "toxics_null"])
