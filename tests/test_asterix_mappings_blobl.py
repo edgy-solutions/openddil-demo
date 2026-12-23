@@ -1,9 +1,16 @@
 """The ASTERIX CAT062, CAT048 and CAT034 mappings, run through the real Bloblang engine.
 
-Each mapping is extracted from its YAML file (never a copy) and run with
-`<binary> blobl` over hand-written envelopes of the shape the ingestor emits.
-The whole output object is compared, minus the wall-clock ingest_time, to an
-expected object, so a key the rules do not name fails the test.
+The CAT062 mapping is extracted from its YAML file (never a copy) and run with
+`<binary> blobl`. The CAT048 and CAT034 resources are a `switch` (drop arms that
+count, then the mapping), so they are run whole: a small config on the real
+binary reads envelopes from stdin, runs the resource by label (`-r <file>`) and
+prints to stdout. The HTTP server is disabled, so no port is bound. The drop
+counter is read from the `logger` metrics type, which logs each counter once at
+shutdown. That output carries the counter's name and value but not its labels,
+so the labels are asserted from the resource's structure and from the DEBUG log
+line, which sits in the same arm and names category and reason.
+In every case the whole output object is compared, minus the wall-clock
+ingest_time, to an expected object, so a key the rules do not name fails.
 
 OPENDDIL_BLOBL names the redpanda-connect binary. Unset, these tests skip,
 unless OPENDDIL_BLOBL_REQUIRED=1, which makes them fail (CI sets both).
@@ -11,6 +18,7 @@ unless OPENDDIL_BLOBL_REQUIRED=1, which makes them fail (CI sets both).
 import json
 import os
 import subprocess
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -58,6 +66,58 @@ def run_mapping(bin_, text: str, envelope: dict):
     return out
 
 
+COUNTER = "asterix_ingress_dropped"
+_CONFIG = """\
+http: {enabled: false}
+input: {stdin: {}}
+pipeline:
+  processors:
+    - resource: %s
+output: {stdout: {}}
+metrics: {logger: {push_interval: 1h, flush_metrics: true}}
+logger: {level: DEBUG, format: json}
+"""
+
+
+class Run:
+    def __init__(self, records, counters, drop_logs):
+        self.records = records        # mapped records, without ingest_time
+        self.counters = counters      # one value per counter series, sorted
+        self.drop_logs = drop_logs    # DEBUG drop lines, in order
+
+
+def run_resource(bin_, filename: str, label: str, envelopes: list) -> Run:
+    """Run the whole resource on the real binary over the envelopes, one per stdin line."""
+    with tempfile.TemporaryDirectory() as tmp:
+        cfg = Path(tmp) / "config.yaml"
+        cfg.write_text(_CONFIG % label, encoding="utf-8")
+        r = subprocess.run([bin_, "-c", str(cfg), "-r", str(MAPPINGS / filename)],
+                           input="".join(json.dumps(e) + "\n" for e in envelopes), text=True,
+                           encoding="utf-8", capture_output=True, timeout=120)
+    assert r.returncode == 0, r.stderr[-2000:]
+    records = []
+    for line in r.stdout.splitlines():
+        out = json.loads(line)
+        assert out["provenance"].pop("ingest_time")
+        records.append(out)
+    counters, drop_logs = [], []
+    for line in r.stderr.splitlines():
+        entry = json.loads(line)
+        assert entry["level"] not in ("error", "warning"), line
+        if entry.get("msg") == "Counter metric" and entry.get("name") == COUNTER:
+            counters.append(int(entry["value"]))
+        elif str(entry.get("msg", "")).startswith(label + " dropped"):
+            drop_logs.append(entry["msg"])
+    return Run(records, sorted(counters), drop_logs)
+
+
+def run_one(bin_, filename: str, label: str, envelope: dict):
+    """The mapped record, or None when the resource drops it."""
+    run = run_resource(bin_, filename, label, [envelope])
+    assert len(run.records) <= 1
+    return run.records[0] if run.records else None
+
+
 def env(category, items):
     return {"asterix_category": category, "record_index": 0, "items": items, "ingest": INGEST}
 
@@ -96,8 +156,11 @@ FULL048 = {"010": {"SAC": 25, "SIC": 201}, "161": {"Tn": 3563},
            "140": {"ToD": 27354.6015625}, "070": {"Mode3A": "1000"}, "240": {"TId": "DLH65A  "}}
 
 
+CAT048_FILE, CAT048_LABEL = "asterix-cat048-mapping.yaml", "asterix_cat048_mapping"
+
+
 def _cat048(bin_, items):
-    return run_mapping(bin_, mapping_text("asterix-cat048-mapping.yaml", "asterix_cat048_mapping"), env(48, items))
+    return run_one(bin_, CAT048_FILE, CAT048_LABEL, env(48, items))
 
 
 def test_cat048_full_record(blobl):
@@ -107,24 +170,70 @@ def test_cat048_full_record(blobl):
     assert "kinematics" not in out and "sample_time" not in out["provenance"]
 
 
-@pytest.mark.parametrize("missing", [("010", "SAC"), ("010", "SIC"), ("161", "Tn")])
-def test_cat048_missing_identity_item_gives_no_record(blobl, missing):
+def _without(item, key=None):
     items = json.loads(json.dumps(FULL048))
-    del items[missing[0]][missing[1]]
-    assert _cat048(blobl, items) is None
+    if key is None:
+        del items[item]
+    else:
+        del items[item][key]
+    return items
 
 
-@pytest.mark.parametrize("whole_item", ["010", "161"])
-def test_cat048_missing_whole_item_gives_no_record(blobl, whole_item):
-    items = {k: v for k, v in FULL048.items() if k != whole_item}
-    assert _cat048(blobl, items) is None
+def _with(item, value):
+    items = json.loads(json.dumps(FULL048))
+    items[item] = value
+    return items
+
+
+NO_SRC, NO_TN = "no_source_id", "no_track_number"
+# (name, items, reason). Present-but-null reads the same as absent.
+CAT048_DROPS = [
+    ("sac_missing", _without("010", "SAC"), NO_SRC),
+    ("sic_missing", _without("010", "SIC"), NO_SRC),
+    ("tn_missing", _without("161", "Tn"), NO_TN),
+    ("item_010_absent", _without("010"), NO_SRC),
+    ("item_161_absent", _without("161"), NO_TN),
+    ("item_010_null", _with("010", None), NO_SRC),
+    ("item_161_null", _with("161", None), NO_TN),
+    ("tn_null", _with("161", {"Tn": None}), NO_TN),
+    ("sac_null", _with("010", {"SAC": None, "SIC": 201}), NO_SRC),
+    ("both_missing_counts_as_source", _without("010", "SAC") | {"161": {}}, NO_SRC),
+]
+CAT048_IDS = [c[0] for c in CAT048_DROPS]
+
+
+@pytest.mark.parametrize("name,items,reason", CAT048_DROPS, ids=CAT048_IDS)
+def test_cat048_drop_is_counted_once_under_its_reason(blobl, name, items, reason):
+    run = run_resource(blobl, CAT048_FILE, CAT048_LABEL, [env(48, items)])
+    assert run.records == []
+    assert run.counters == [1]
+    assert run.drop_logs == [f"asterix_cat048_mapping dropped category=48 reason={reason}"]
+
+
+def test_cat048_counts_by_number_of_dropped_records(blobl):
+    envs = ([env(48, _without("010", "SAC"))] * 3 + [env(48, _without("161", "Tn"))] * 2
+            + [env(48, FULL048)])
+    run = run_resource(blobl, CAT048_FILE, CAT048_LABEL, envs)
+    assert len(run.records) == 1
+    assert run.counters == [2, 3]        # two series: no_track_number 2, no_source_id 3
+    assert sorted(run.drop_logs) == sorted(
+        ["asterix_cat048_mapping dropped category=48 reason=no_source_id"] * 3
+        + ["asterix_cat048_mapping dropped category=48 reason=no_track_number"] * 2)
+
+
+def test_cat048_kept_record_raises_nothing(blobl):
+    run = run_resource(blobl, CAT048_FILE, CAT048_LABEL, [env(48, FULL048)] * 2)
+    assert len(run.records) == 2 and run.counters == [] and run.drop_logs == []
 
 
 # ----------------------------------------------------------------------------- CAT034
 
 
+CAT034_FILE, CAT034_LABEL = "asterix-cat034-mapping.yaml", "asterix_cat034_mapping"
+
+
 def _cat034(bin_, items):
-    return run_mapping(bin_, mapping_text("asterix-cat034-mapping.yaml", "asterix_cat034_mapping"), env(34, items))
+    return run_one(bin_, CAT034_FILE, CAT034_LABEL, env(34, items))
 
 
 def _items(nogo=0, rdp=None, xmt=None, tsv=None, msgtyp=None, extra=None):
@@ -182,17 +291,134 @@ def test_cat034_no_444_item_at_all(blobl):
     assert "functional_mode" not in _cat034(blobl, items).get("operational_state", {})
 
 
-def test_cat034_missing_source_id_gives_no_record(blobl):
-    for key in ("SAC", "SIC"):
-        items = _items(0)
-        del items["010"][key]
-        assert _cat034(blobl, items) is None
+def _drop034(items):
+    out = _items(0)
+    out.update(items)
+    return out
 
 
-def test_cat034_missing_nogo_gives_no_record(blobl):
+NO_STATUS = "no_status"
+
+
+def _nogo(value):
+    items = _items(0, msgtyp=1)
+    items["050"]["NOGO"] = value
+    return items
+
+
+def _no_sac():
+    items = _items(0)
+    del items["010"]["SAC"]
+    return items
+
+
+def _no_sic():
+    items = _items(0)
+    del items["010"]["SIC"]
+    return items
+
+
+def _no_nogo():
     items = _items(0)
     del items["050"]["NOGO"]
-    assert _cat034(blobl, items) is None
+    return items
+
+
+def _no_050():
     items = _items(0)
     del items["050"]
-    assert _cat034(blobl, items) is None
+    return items
+
+
+CAT034_DROPS = [
+    ("sac_missing", _no_sac(), NO_SRC),
+    ("sic_missing", _no_sic(), NO_SRC),
+    ("item_010_absent", {k: v for k, v in _items(0).items() if k != "010"}, NO_SRC),
+    ("item_010_null", _drop034({"010": None}), NO_SRC),
+    ("nogo_missing", _no_nogo(), NO_STATUS),
+    ("item_050_absent", _no_050(), NO_STATUS),
+    ("item_050_null", _drop034({"050": None}), NO_STATUS),
+    ("nogo_null", _nogo(None), NO_STATUS),
+    ("both_missing_counts_as_source", {"050": {}}, NO_SRC),
+]
+
+
+@pytest.mark.parametrize("name,items,reason", CAT034_DROPS, ids=[c[0] for c in CAT034_DROPS])
+def test_cat034_drop_is_counted_once_under_its_reason(blobl, name, items, reason):
+    run = run_resource(blobl, CAT034_FILE, CAT034_LABEL, [env(34, items)])
+    assert run.records == []
+    assert run.counters == [1]
+    assert run.drop_logs == [f"asterix_cat034_mapping dropped category=34 reason={reason}"]
+
+
+def test_cat034_counts_by_number_of_dropped_records(blobl):
+    envs = [env(34, _no_sac())] * 4 + [env(34, _no_nogo())] * 1 + [env(34, _items(0))]
+    run = run_resource(blobl, CAT034_FILE, CAT034_LABEL, envs)
+    assert len(run.records) == 1
+    assert run.counters == [1, 4]        # no_status 1, no_source_id 4
+    assert sorted(run.drop_logs) == sorted(
+        ["asterix_cat034_mapping dropped category=34 reason=no_source_id"] * 4
+        + ["asterix_cat034_mapping dropped category=34 reason=no_status"])
+
+
+def test_cat034_kept_record_raises_nothing(blobl):
+    run = run_resource(blobl, CAT034_FILE, CAT034_LABEL, [env(34, _items(0, msgtyp=1))] * 2)
+    assert len(run.records) == 2 and run.counters == [] and run.drop_logs == []
+
+
+@pytest.mark.parametrize("nogo", ["1", "0", 1.5], ids=["str_1", "str_0", "float_1_5"])
+def test_cat034_nogo_of_another_type_emits_with_health_unset(blobl, nogo):
+    # Not an integer 0 or 1, so not understood: the record is kept (a NOGO is
+    # present), health stays unset and never reads as NOMINAL. The mode is still set.
+    run = run_resource(blobl, CAT034_FILE, CAT034_LABEL, [env(34, _nogo(nogo))])
+    assert run.counters == [] and run.drop_logs == []
+    (out,) = run.records
+    assert out["operational_state"] == {"functional_mode": SCAN}
+
+
+@pytest.mark.parametrize("nogo,health", [(True, F), (False, N)], ids=["bool_true", "bool_false"])
+def test_known_gap_cat034_boolean_nogo_reads_as_a_number(blobl, nogo, health):
+    # KNOWN GAP: a boolean NOGO is not an integer 0 or 1 and should leave health
+    # unset, like the string and float cases above. Bloblang compares true == 1
+    # and false == 0 as equal, so true reads as FAULT and false reads as NOMINAL,
+    # which is exactly the unrecognised-value-reads-as-NOMINAL case the mapping
+    # says it prevents. Today's behaviour is pinned here.
+    run = run_resource(blobl, CAT034_FILE, CAT034_LABEL, [env(34, _nogo(nogo))])
+    (out,) = run.records
+    assert out["operational_state"]["health_state"] == health
+
+
+# ----------------------------------------------------------------------------- structure
+# The counter itself cannot show its labels (see the module docstring), so the
+# drop arms are checked as written: counter before the delete, fixed labels, a
+# DEBUG line naming the same category and reason, and a mapping arm that does
+# not repeat a drop condition.
+
+REASONS = {"48": {NO_SRC, NO_TN}, "34": {NO_SRC, NO_STATUS}}
+
+
+def _arms(filename, label):
+    doc = yaml.safe_load((MAPPINGS / filename).read_text(encoding="utf-8"))
+    (res,) = doc["processor_resources"]
+    assert res["label"] == label and set(res) == {"label", "switch"}
+    return res["switch"]
+
+
+@pytest.mark.parametrize("filename,label,cat", [(CAT048_FILE, CAT048_LABEL, "48"), (CAT034_FILE, CAT034_LABEL, "34")])
+def test_drop_arms_count_before_they_delete(filename, label, cat):
+    *drops, last = _arms(filename, label)
+    assert {a["processors"][0]["metric"]["labels"]["reason"] for a in drops} == REASONS[cat]
+    for arm in drops:
+        metric, log, delete = arm["processors"]
+        assert delete == {"mapping": "root = deleted()"}
+        m = metric["metric"]
+        assert m["type"] == "counter" and m["name"] == COUNTER
+        assert m["labels"] == {"category": cat, "reason": m["labels"]["reason"]}
+        assert m["labels"]["reason"] in REASONS[cat]
+        assert log["log"]["level"] == "DEBUG"
+        assert log["log"]["message"] == f"{label} dropped category={cat} reason={m['labels']['reason']}"
+        assert "check" in arm and "${" not in json.dumps(arm["processors"])   # nothing taken from the record
+    # The mapping arm has no check and no drop condition of its own.
+    assert "check" not in last and len(last["processors"]) == 1
+    text = last["processors"][0]["mapping"]
+    assert "null" not in text and "deleted()" not in text.replace("_ => deleted()", "")

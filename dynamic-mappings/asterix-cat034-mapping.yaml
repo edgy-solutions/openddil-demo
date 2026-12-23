@@ -1,77 +1,123 @@
+# =============================================================================
+# ASTERIX CAT034 (monoradar service messages) -> EntityTelemetryEvent
+#
+# THE DROP IS A NUMBER, NOT SILENCE. Every record dropped here increments
+# `asterix_ingress_dropped{category="34",reason="<reason>"}`, the same counter
+# name the CAT048 mapping uses (category "48"). The reasons are a fixed list:
+#   no_source_id  I034/010 SAC or SIC is missing or null
+#   no_status     I034/050 NOGO is missing or null (checked after the source id,
+#                 so a record missing both counts as no_source_id)
+# No label takes a value from the record. The counter exists once this resource
+# is loaded and has dropped something; no config loads it today, and what
+# scrapes the Connect metrics endpoint is not stated here. A series that is
+# absent means nothing was dropped, or nothing is being read.
+# =============================================================================
 processor_resources:
   - label: asterix_cat034_mapping
-    mapping: |
-      # =========================================================================
-      # ASTERIX CAT034 (monoradar service messages) -> EntityTelemetryEvent
-      # PURE RESHAPING — no arithmetic. The data source itself is the asset, and
-      # the only claims made are on the health and functional-mode axes.
-      #
-      # INPUT CONTRACT (from asterix_ingestor.py -> ingress-asterix-raw):
-      #   asterix_category: 34
-      #   record_index:     int
-      #   items:            decoded data items, keyed VERBATIM as the decoder
-      #                     produced them
-      #   ingest:           {edge_id, region_id, source_protocol, decoder,
-      #                      received_at_ns}
-      #
-      # ITEM KEYS, exactly as the decoder gives them:
-      #   "010"  {SAC, SIC}   data source identifier
-      #   "444"  {MsgTyp}     the message type. The decoder's definition file
-      #                       keys it 444, not 000, so that is the key here.
-      #   "050"  {NOGO, "OVL RDP", "OVL XMT", TSV, ...}  system configuration
-      #                       and status. Two key names contain a space.
-      # =========================================================================
-
+    switch:
       # ---- DROP RULE ---------------------------------------------------------
       # No source id means nothing to attach a claim to; no NOGO means the
       # message makes no status claim. Either way there is nothing to say.
-      if this.items."010".SAC == null || this.items."010".SIC == null || this.items."050".NOGO == null {
-        root = deleted()
-      } else {
-        # ---- IDENTITY -------------------------------------------------------
-        # The data source itself is the asset: no track part.
-        root.asset.asset_id = "asterix:%v/%v".format(this.items."010".SAC, this.items."010".SIC)
-        root.asset.platform_variant = "UNKNOWN"
+      # Each condition is stated once, here; the mapping arm below does not
+      # repeat it, because it is only reached when no drop arm matched.
+      - check: 'this.items."010".SAC == null || this.items."010".SIC == null'
+        processors:
+          - metric:
+              type: counter
+              name: asterix_ingress_dropped
+              labels:
+                category: "34"
+                reason: no_source_id
+          # DEBUG: the counter is the signal, this line is for an investigation.
+          # Category and reason only, nothing taken from the record.
+          - log:
+              level: DEBUG
+              message: 'asterix_cat034_mapping dropped category=34 reason=no_source_id'
+          # `root = deleted()`, not an error: a message with nothing to say is a
+          # policy outcome, not a reason to fill the dead-letter topic.
+          - mapping: 'root = deleted()'
 
-        # ---- HEALTH -----------------------------------------------------------
-        # NOGO = 1 is the source saying it is not fit to use: FAULT. Otherwise an
-        # overload (radar data processor, transmitter) or a time-source problem
-        # is impaired-but-working: DEGRADED. Only an explicit NOGO of 0 with no
-        # such flag is NOMINAL. Any other NOGO value is not understood, and an
-        # unrecognised value must never read as NOMINAL, so the field is unset.
-        # A missing overload or TSV key counts as 0.
-        #
-        # RDPC, RDPR and MSC are not used. Chain selection (RDPC) and a restart
-        # event (RDPR) are not health claims, and MSC is about the monitoring
-        # link, not the radar.
-        #
-        # Only these four keys of "050" are read, and "060" not at all: the
-        # decoder flattens the per-sensor parts of item 050 into one object, so
-        # the other keys cannot be told apart.
-        root.operational_state.health_state = match this.items."050" {
-          this.NOGO == 1 => "HEALTH_STATE_FAULT",
-          this.NOGO == 0 && ((this."OVL RDP" | 0) == 1 || (this."OVL XMT" | 0) == 1 || (this.TSV | 0) == 1) => "HEALTH_STATE_DEGRADED",
-          this.NOGO == 0 => "HEALTH_STATE_NOMINAL",
-          _ => deleted()
-        }
+      - check: 'this.items."050".NOGO == null'
+        processors:
+          - metric:
+              type: counter
+              name: asterix_ingress_dropped
+              labels:
+                category: "34"
+                reason: no_status
+          - log:
+              level: DEBUG
+              message: 'asterix_cat034_mapping dropped category=34 reason=no_status'
+          - mapping: 'root = deleted()'
 
-        # ---- FUNCTIONAL MODE --------------------------------------------------
-        # North marker (1) and sector crossing (2) are the antenna sweeping:
-        # SCAN. Any other or absent message type says nothing about what the
-        # radar is doing, so the field is unset.
-        root.operational_state.functional_mode = match this.items."444".MsgTyp {
-          this == 1 || this == 2 => "FUNCTIONAL_MODE_SCAN",
-          _ => deleted()
-        }
+      # Mapping arm: no check, so it takes whatever the drop arms let through.
+      # Source id and NOGO are therefore known to be present here.
+      - processors:
+          - mapping: |
+              # =========================================================================
+              # ASTERIX CAT034 (monoradar service messages) -> EntityTelemetryEvent
+              # PURE RESHAPING — no arithmetic. The data source itself is the asset, and
+              # the only claims made are on the health and functional-mode axes.
+              #
+              # INPUT CONTRACT (from asterix_ingestor.py -> ingress-asterix-raw):
+              #   asterix_category: 34
+              #   record_index:     int
+              #   items:            decoded data items, keyed VERBATIM as the decoder
+              #                     produced them
+              #   ingest:           {edge_id, region_id, source_protocol, decoder,
+              #                      received_at_ns}
+              #
+              # ITEM KEYS, exactly as the decoder gives them:
+              #   "010"  {SAC, SIC}   data source identifier
+              #   "444"  {MsgTyp}     the message type. The decoder's definition file
+              #                       keys it 444, not 000, so that is the key here.
+              #   "050"  {NOGO, "OVL RDP", "OVL XMT", TSV, ...}  system configuration
+              #                       and status. Two key names contain a space.
+              # =========================================================================
 
-        # power_state is never set. The message makes no power claim, and
-        # inferring "on" from the fact that a message arrived is inference from
-        # observation.
+              # ---- IDENTITY -------------------------------------------------------
+              # The data source itself is the asset: no track part.
+              root.asset.asset_id = "asterix:%v/%v".format(this.items."010".SAC, this.items."010".SIC)
+              root.asset.platform_variant = "UNKNOWN"
 
-        # ---- PROVENANCE -------------------------------------------------------
-        root.provenance.producer_id     = "asterix-ingestor"
-        root.provenance.source_protocol = this.ingest.source_protocol | "EUROCONTROL-ASTERIX"
-        root.provenance.edge_id         = this.ingest.edge_id | ""
-        root.provenance.region_id       = this.ingest.region_id | ""
-        root.provenance.ingest_time     = now()
-      }
+              # ---- HEALTH -----------------------------------------------------------
+              # NOGO = 1 is the source saying it is not fit to use: FAULT. Otherwise an
+              # overload (radar data processor, transmitter) or a time-source problem
+              # is impaired-but-working: DEGRADED. Only an explicit NOGO of 0 with no
+              # such flag is NOMINAL. Any other NOGO value is not understood, and an
+              # unrecognised value must never read as NOMINAL, so the field is unset.
+              # A missing overload or TSV key counts as 0.
+              #
+              # RDPC, RDPR and MSC are not used. Chain selection (RDPC) and a restart
+              # event (RDPR) are not health claims, and MSC is about the monitoring
+              # link, not the radar.
+              #
+              # Only these four keys of "050" are read, and "060" not at all: the
+              # decoder flattens the per-sensor parts of item 050 into one object, so
+              # the other keys cannot be told apart.
+              root.operational_state.health_state = match this.items."050" {
+                this.NOGO == 1 => "HEALTH_STATE_FAULT",
+                this.NOGO == 0 && ((this."OVL RDP" | 0) == 1 || (this."OVL XMT" | 0) == 1 || (this.TSV | 0) == 1) => "HEALTH_STATE_DEGRADED",
+                this.NOGO == 0 => "HEALTH_STATE_NOMINAL",
+                _ => deleted()
+              }
+
+              # ---- FUNCTIONAL MODE --------------------------------------------------
+              # North marker (1) and sector crossing (2) are the antenna sweeping:
+              # SCAN. Any other or absent message type says nothing about what the
+              # radar is doing, so the field is unset.
+              root.operational_state.functional_mode = match this.items."444".MsgTyp {
+                this == 1 || this == 2 => "FUNCTIONAL_MODE_SCAN",
+                _ => deleted()
+              }
+
+              # power_state is never set. The message makes no power claim, and
+              # inferring "on" from the fact that a message arrived is inference from
+              # observation.
+
+              # ---- PROVENANCE -------------------------------------------------------
+              root.provenance.producer_id     = "asterix-ingestor"
+              root.provenance.source_protocol = this.ingest.source_protocol | "EUROCONTROL-ASTERIX"
+              root.provenance.edge_id         = this.ingest.edge_id | ""
+              root.provenance.region_id       = this.ingest.region_id | ""
+              root.provenance.ingest_time     = now()
