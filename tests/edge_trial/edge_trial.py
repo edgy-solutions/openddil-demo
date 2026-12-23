@@ -26,7 +26,7 @@ def main(argv=None):
     r.add_argument("--bootstrap", required=True, metavar="H:P")
     r.add_argument("--scenario", default="medium")
     r.add_argument("--mode", choices=["raw", "refined"], required=True)
-    r.add_argument("--mapping", choices=["as-built", "lane02-arithmetic"], default="as-built")
+    r.add_argument("--mapping", choices=["as-built", "planning-arithmetic"], default="as-built")
     r.add_argument("--phases", choices=["smoke", "trial"], default="smoke")
     r.add_argument("--workers", type=int, default=1)
     r.add_argument("--retention", choices=["today", "proposed"], default="today")

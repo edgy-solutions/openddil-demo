@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Builds Nisshi 0.9.0 from source into the local image l03-ys/nisshi:0.9.0-19770b5.
+# Builds Nisshi 0.9.0 from source into the local image yardstick/nisshi:0.9.0-19770b5.
 # NEVER PUSHES: this script runs no `docker push` and no `docker login`, and the image is tagged for local use only.
 # Usage: build.sh [WORKDIR]   WORKDIR must not exist yet (default: a new mktemp directory).
 set -euo pipefail
 TAG=v0.9.0
 WANT_SHA=19770b5281865571a7dca376a8cc78156a4c8879
 LICENSE_SHA_PREFIX=cfc7749b96f63bd3
-IMAGE=l03-ys/nisshi:0.9.0-19770b5
+IMAGE=yardstick/nisshi:0.9.0-19770b5
 HERE="$(cd "$(dirname "$0")" && pwd)"
 
 WORK="${1:-$(mktemp -d)/nisshi-src}"

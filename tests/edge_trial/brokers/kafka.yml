@@ -1,9 +1,9 @@
 # Apache Kafka (JVM), KRaft, combined controller and broker, one node, tuned small.
 # Kafka listener on 127.0.0.1:39092 only. BROKER_CPUSET is required (no default) and is set by the harness.
-name: l03-ys-kafka
+name: yardstick-kafka
 services:
   broker:
-    container_name: l03-ys-kafka-broker
+    container_name: yardstick-kafka-broker
     image: apache/kafka:4.4.0@sha256:833b867a9585a141da455dc2b57431c65cbccb27f11c91f694444cca9f777e0f
     environment:
       KAFKA_NODE_ID: "1"

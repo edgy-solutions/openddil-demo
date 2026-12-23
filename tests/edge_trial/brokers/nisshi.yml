@@ -4,10 +4,10 @@
 # The broker advertises 127.0.0.1:39092, the published port: its default advertised address is
 # tcp://127.0.0.1:9092, which clients outside the container cannot reach after bootstrap.
 # Auto-create is off, as on the labs and in redpanda.yml and kafka.yml: a produce to a missing topic must fail.
-name: l03-ys-nisshi
+name: yardstick-nisshi
 services:
   db:
-    container_name: l03-ys-nisshi-pg
+    container_name: yardstick-nisshi-pg
     image: postgres:17@sha256:2c8b5bd9fc09bfde001dd6a6f7cd19294a20be098d555b64c945a1de8a233a49
     command: ["postgres", "-c", "shared_buffers=256MB"]
     environment:
@@ -30,8 +30,8 @@ services:
       timeout: 3s
       retries: 40
   broker:
-    container_name: l03-ys-nisshi-broker
-    image: l03-ys/nisshi:0.9.0-19770b5
+    container_name: yardstick-nisshi-broker
+    image: yardstick/nisshi:0.9.0-19770b5
     pull_policy: never
     depends_on:
       db:

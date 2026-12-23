@@ -212,8 +212,8 @@ def test_writer_keys_match_schema():
     json.dumps(doc)
 
 
-# Lane 02's names, written out here so the check does not depend on a copy of SCHEMA.md being on the
-# machine (in CI it is not). Values are what full_m() gives.
+# The schema's optional names, written out here as a second check beside the repo copy.
+# Values are what full_m() gives.
 SCHEMA_OPTIONAL = {
     "cpu_cores_per_mb_s_write": 0.15,
     "cpu_cores_per_mb_s_read": 0.05,
@@ -225,7 +225,7 @@ SCHEMA_OPTIONAL = {
 }
 
 
-def test_writer_writes_lane02_optional_names():
+def test_writer_writes_schema_optional_names():
     doc = measure.build_candidate(full_m(), CAND, "full", "/run", "2026-12-19", "abc1234")
     assert set(measure.DERIVED_OPTIONAL) == set(SCHEMA_OPTIONAL)
     assert set(measure.OPTIONAL_FIELDS) == set(SCHEMA_OPTIONAL) | {
@@ -237,7 +237,7 @@ def test_writer_writes_lane02_optional_names():
     assert doc["cpu_cores_per_mb_s"] is not None  # the single figure is still written
 
 
-def test_lane02_optional_names_null_when_not_measured():
+def test_schema_optional_names_null_when_not_measured():
     m = full_m()
     del m["scenarios"]["5"]
     m["fill"]["random"]["restarts"] = []
@@ -320,6 +320,55 @@ def test_fit_ram_uses_edge_tier():
 def test_docker_wrapper_refuses_foreign_objects():
     with pytest.raises(RuntimeError):
         measure.dk("kill", "-s", "KILL", "some-other-container")
+
+
+def test_docker_wrapper_allows_the_yardstick_prefix(monkeypatch):
+    seen = []
+    monkeypatch.setattr(measure, "sh", lambda cmd, **k: seen.append(cmd))
+    measure.dk("kill", "-s", "KILL", "yardstick-redpanda-broker")
+    assert seen == [["docker", "kill", "-s", "KILL", "yardstick-redpanda-broker"]]
+
+
+def _guard_accepts(monkeypatch, name):
+    """True when the docker wrapper's guard lets `name` through. The guard is the oracle, so these
+    tests follow its prefix and never repeat it."""
+    monkeypatch.setattr(measure, "sh", lambda cmd, **k: None)
+    try:
+        measure.dk("inspect", name)
+    except RuntimeError:
+        return False
+    return True
+
+
+def test_every_compose_name_passes_the_docker_guard(monkeypatch):
+    import yaml
+    files = sorted((HERE / "brokers").glob("*.yml"))
+    assert files, "no compose files found"
+    for f in files:
+        compose = yaml.safe_load(f.read_text())
+        assert _guard_accepts(monkeypatch, compose.get("name", "")), f"{f.name}: project name"
+        for service, spec in compose["services"].items():
+            # A service with no container_name would get a name Docker Compose makes up, which the
+            # wrapper could then not stop or remove.
+            assert "container_name" in spec, f"{f.name}: service {service} has no container_name"
+            assert _guard_accepts(monkeypatch, spec["container_name"]), f"{f.name}: {service}"
+
+
+def test_every_candidate_container_is_in_its_compose_file_and_passes_the_guard(monkeypatch):
+    import yaml
+    used = set()
+    for row, cand in measure.CANDIDATES.items():
+        used.add(cand["compose"])
+        compose = yaml.safe_load((HERE / "brokers" / cand["compose"]).read_text())
+        declared = {spec.get("container_name") for spec in compose["services"].values()}
+        for role, name in cand["containers"].items():
+            assert name in declared, f"{row}: {role} container {name} is not in {cand['compose']}"
+            assert _guard_accepts(monkeypatch, name), f"{row}: {role}"
+    assert used == {f.name for f in (HERE / "brokers").glob("*.yml")}, "a compose file no candidate uses"
+
+
+def test_the_guard_refuses_a_name_without_the_prefix(monkeypatch):
+    assert not _guard_accepts(monkeypatch, "some-other-container")
 
 
 # ---- durability settings ---------------------------------------------------------

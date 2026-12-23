@@ -3,10 +3,10 @@
 # and one CPU, the size of an edge node. Seastar needs 1 GiB per shard with developer mode off, so 1G is
 # the smallest memory it starts with; 640M only starts in developer mode and is not run.
 # Everything else, and the reasons for it, as in redpanda.yml.
-name: l03-ys-redpanda-edge
+name: yardstick-redpanda-edge
 services:
   broker:
-    container_name: l03-ys-redpanda-edge-broker
+    container_name: yardstick-redpanda-edge-broker
     image: docker.redpanda.com/redpandadata/redpanda:v26.1.7@sha256:70e28c21d23e222efbe45eb862b65792507c1928675d52ed1aa72ac642ef12da
     entrypoint:
       - bash

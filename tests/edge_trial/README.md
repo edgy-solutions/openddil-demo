@@ -1,6 +1,6 @@
 # Edge trial harness (draft)
 
-A load generator for the broker trial: lane 02's medium scenario against any broker that speaks the
+A load generator for the broker trial: the medium scenario (scenarios/medium.json) against any broker that speaks the
 Kafka protocol. It knows only a bootstrap address; the one optional exception is a named container
 for `docker stats`. Design: "Design: the edge trial harness (draft, no lab)", 2026-12-19.
 
@@ -19,7 +19,7 @@ The script does not take the shared test lock; wrap it in the lock yourself.
 
 ## What is here
 
-- `scenarios/medium.json`, `mappings/{as-built,lane02-arithmetic}.json`, `topics/edge-topics.json`: data, JSON only.
+- `scenarios/medium.json`, `mappings/{as-built,planning-arithmetic}.json`, `topics/edge-topics.json`: data, JSON only.
 - `edge_trial/`: `mix` (totals), `schedule` (time-based scheduler), `record` (32-byte header),
   `shares` (the "proposed" retention profile), `loadgen` (worker processes), `bridge` (rate-held
   consumer group), `sampler` (watermarks, lag, optional docker stats), `run` (phases and outputs).

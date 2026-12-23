@@ -1,6 +1,6 @@
 {
   "name": "medium",
-  "note": "Lane 02's medium scenario, peak rates, uncompressed. Rates are per source.",
+  "note": "The medium scenario, peak rates, uncompressed. Rates are per source.",
   "types": {
     "A": {"sources": 200, "raw": {"rec_per_s": 5, "bytes": 150}, "refined": {"rec_per_s": 1, "bytes": 300}},
     "B": {"sources": 80, "raw": {"rec_per_s": 5, "bytes": 500}, "refined": {"rec_per_s": 5, "bytes": 500}},
@@ -11,7 +11,7 @@
     "background_per_source_per_hour": 1,
     "storm_window_s": 10,
     "bytes": 400,
-    "note": "Placeholders until lane 02 gives figures. D is always at full rate and is not scaled by the multiplier."
+    "note": "Placeholders until measured figures replace them. D is always at full rate and is not scaled by the multiplier."
   },
   "heartbeat": {"rec_per_s": 1, "bytes": 100}
 }

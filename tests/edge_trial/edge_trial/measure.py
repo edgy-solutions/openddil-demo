@@ -1,7 +1,7 @@
 """The broker yardstick's meter: one scenario (or one fill step) per invocation, merged into measure.json.
 
-Design: DESIGN-2026-12-19-broker-yardstick-harness.md. Every Docker object this module touches is named
-l03-ys-*; it never prunes. Memory figures come from the broker's own accounting where the image has it,
+Design and use: see tests/edge_trial/README.md. Every Docker object this module touches is named
+yardstick-*; it never prunes. Memory figures come from the broker's own accounting where the image has it,
 and from the container's cgroup v2 files otherwise; both are kept in measure.json.
 """
 import datetime
@@ -34,7 +34,7 @@ EDGE_PARTITIONS, EDGE_CONNECTIONS = 120, 40  # yardstick/tiers.json, edge tier
 SCHEMA_FIELDS = ("name", "version", "measured", "source", "storage_bytes_per_data_byte", "mem_baseline_mib",
                  "mem_per_partition_mib", "mem_per_connection_mib", "cpu_cores_per_mb_s", "restart_seconds_base",
                  "restart_seconds_per_gb", "drain_mb_s")
-# Lane 02's yardstick/SCHEMA.md optional fields, by name. measured_on is left out: it is not set for H1 runs.
+# The candidate schema's optional fields (testdata/candidate-schema.md), by name. measured_on is left out: it is not set for H1 runs.
 DERIVED_OPTIONAL = ("cpu_cores_per_mb_s_write", "cpu_cores_per_mb_s_read", "restart_seconds_clean_base",
                     "restart_seconds_clean_per_gb", "storage_bytes_per_data_byte_text", "ingest_mb_s_max",
                     "restart_max_measured_gb")
@@ -73,28 +73,28 @@ KAFKA_NOTE = "Kafka with log.flush.interval.messages=1: each append is fsynced b
 
 CANDIDATES = {
     "redpanda": {"name": "Redpanda", "version": "26.1.7", "compose": "redpanda.yml", "reference": False,
-                 "containers": {"broker": "l03-ys-redpanda-broker"}, "start_order": ["broker"],
+                 "containers": {"broker": "yardstick-redpanda-broker"}, "start_order": ["broker"],
                  "data": ("broker", "/var/lib/redpanda/data"), "mem": "redpanda", "min_limit_mib": 4608, "min_limit_why": "--memory 4G plus 512 MiB",
                  "mem_floor_mib_per_core": 1024,  # 1 GiB per shard outside developer mode (ruled 21 December)
                  "note": "Redpanda with developer mode off, fsync on, --memory 4G (1 GiB per shard minimum), --overprovisioned, "
                          "write_caching_default false (write caching off). Start arguments in run.json."},
     "redpanda-edge": {"name": "Redpanda, edge-sized", "version": "26.1.7", "compose": "redpanda-edge.yml", "reference": False,
-                      "containers": {"broker": "l03-ys-redpanda-edge-broker"}, "start_order": ["broker"],
+                      "containers": {"broker": "yardstick-redpanda-edge-broker"}, "start_order": ["broker"],
                       "data": ("broker", "/var/lib/redpanda/data"), "mem": "redpanda", "min_limit_mib": 1536, "min_limit_why": "--memory 1G plus 512 MiB",
                       "mem_floor_mib_per_core": 1024, "box": "1 core (cpus 1), 8 GiB cgroup limit, --memory 1G", "cpus_limit": 1,
                       "broker_cores": 1, "tiers": ["edge"],  # one core, and sized for the edge tier only
                       "note": "Redpanda as in the redpanda row (developer mode off, fsync on, write caching off) at the edge "
                               "size: --smp 1 --memory 1G, one CPU. Start arguments in run.json."},
     "kafka": {"name": "Apache Kafka (JVM, tuned small)", "version": "4.4.0", "compose": "kafka.yml", "reference": False,
-              "containers": {"broker": "l03-ys-kafka-broker"}, "start_order": ["broker"],
+              "containers": {"broker": "yardstick-kafka-broker"}, "start_order": ["broker"],
               "data": ("broker", "/var/lib/kafka/data"), "mem": "jcmd", "min_limit_mib": 1536, "min_limit_why": "-Xmx1g heap plus 512 MiB",
               "note": KAFKA_NOTE},
     "kafka-native": {"name": "Apache Kafka native image (reference)", "version": "4.4.0", "compose": "kafka-native.yml",
-                     "reference": True, "containers": {"broker": "l03-ys-kafka-native-broker"},
+                     "reference": True, "containers": {"broker": "yardstick-kafka-native-broker"},
                      "start_order": ["broker"], "data": ("broker", "/var/lib/kafka/data"), "mem": "cgroup",
                      "note": KAFKA_NOTE},
     "nisshi": {"name": "Nisshi", "version": "0.9.0", "compose": "nisshi.yml", "reference": False,
-               "containers": {"db": "l03-ys-nisshi-pg", "broker": "l03-ys-nisshi-broker"},
+               "containers": {"db": "yardstick-nisshi-pg", "broker": "yardstick-nisshi-broker"},
                "start_order": ["db", "broker"], "data": ("db", "/var/lib/postgresql/data"), "mem": "cgroup",
                "note": "Nisshi on Postgres 17 with fsync=on and synchronous_commit=on (Postgres defaults). "
                        "CreatePartitions (KIP-195) is not supported; this was accepted for measurement on 22 December. "
@@ -170,10 +170,10 @@ def sh(cmd, check=True, timeout=600, env=None, cwd=None):
 
 
 def dk(*args, **kw):
-    """docker, for l03-ys- objects only. kill, start, stop, exec, rm and inspect must name one."""
+    """docker, for yardstick- objects only. kill, start, stop, exec, rm and inspect must name one."""
     if args and args[0] in ("kill", "start", "stop", "exec", "rm", "inspect", "cp"):
-        if not any(a.startswith("l03-ys-") for a in args[1:]):
-            raise RuntimeError(f"refusing docker {args[0]} on an object that is not l03-ys-*")
+        if not any(a.startswith("yardstick-") for a in args[1:]):
+            raise RuntimeError(f"refusing docker {args[0]} on an object that is not yardstick-*")
     return sh(["docker", *args], **kw)
 
 
@@ -207,7 +207,7 @@ def plan_cpus(affinity, docker_avail=None, n=4):
 
 def docker_available_cpus():
     """Docker names the cores it can give when it refuses an impossible request."""
-    r = sh(["docker", "run", "--rm", "--name", "l03-ys-cpuprobe", "--cpuset-cpus", "8000", "--entrypoint", "true",
+    r = sh(["docker", "run", "--rm", "--name", "yardstick-cpuprobe", "--cpuset-cpus", "8000", "--entrypoint", "true",
             "docker.redpanda.com/redpandadata/redpanda:v26.1.7"], check=False, timeout=60)
     m = re.search(r"available:\s*([0-9,\-]+)", r.stderr)
     return parse_cpulist(m.group(1)) if m else None
