@@ -87,5 +87,8 @@ detailed source of truth for tracked follow-ups and named future phases):
 - **CI tracking / cm-items topic** — serialized component instances + bill-of-
   materials hierarchy.
 
+
+SBOMs: each CI run produces CycloneDX JSON SBOMs, attached as workflow artifacts on the run's summary page. Every published image has one named `sbom-<image>.cdx.json`, and the `sbom-source` job in `sbom.yml` produces `sbom-source.cdx.json` for the source tree.
+
 ---
 **Status**: Production-ready for Windows/Linux dev. Qualified for Linux Edge deployment.
