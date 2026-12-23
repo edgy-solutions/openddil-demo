@@ -23,6 +23,7 @@ import signal
 import subprocess
 import sys
 import time
+import traceback
 from pathlib import Path
 
 HERE = Path(__file__).parent
@@ -186,19 +187,29 @@ def run_one(script: str, timeout_s: int = TEST_TIMEOUT_S) -> tuple[str, str, str
 
 
 def _write_record(started_at, gate, entries, exit_code) -> None:
-    """Build and write the run record. A failed write never changes the exit code."""
-    versions = run_record.collect_versions(
-        repo_dir=HERE.parents[1], compose_dir=COMPOSE_DIR,
-        env=os.environ, run=run_record.run)
-    record = run_record.build_record(
-        started_at=started_at, finished_at=time.time(), gate=gate,
-        tests=entries, timeout_s=TEST_TIMEOUT_S, exit_code=exit_code,
-        versions=versions)
-    directory = os.getenv("HERO_RUN_RECORD_DIR") or (HERE / "run-records")
+    """Build and write the run record.
+
+    Nothing that goes wrong here changes the exit code: the verdict is the
+    tests', and it is already decided when this runs. A record that could
+    not be written is said on stderr; a fault in the record code itself is
+    said the same way, with its traceback, so it is seen and not swallowed.
+    """
     try:
+        versions = run_record.collect_versions(
+            repo_dir=HERE.parents[1], compose_dir=COMPOSE_DIR,
+            env=os.environ, run=run_record.run)
+        record = run_record.build_record(
+            started_at=started_at, finished_at=time.time(), gate=gate,
+            tests=entries, timeout_s=TEST_TIMEOUT_S, exit_code=exit_code,
+            versions=versions)
+        directory = os.getenv("HERO_RUN_RECORD_DIR") or (HERE / "run-records")
         path = run_record.write_record(record, directory)
     except OSError as exc:
         print(f"RUN RECORD NOT WRITTEN: {type(exc).__name__}", file=sys.stderr)
+        return
+    except Exception as exc:  # noqa: BLE001 - reported below, with its traceback
+        print(f"RUN RECORD NOT WRITTEN: {type(exc).__name__}", file=sys.stderr)
+        traceback.print_exc()
         return
     print(f"Run record: {path}")
 

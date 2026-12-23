@@ -2,9 +2,11 @@
 import ast
 import json
 import re
+import stat
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -17,7 +19,7 @@ import run_all  # noqa: E402
 TOP_KEYS = {"schema", "suite", "started_at", "finished_at", "duration_s",
             "exit_code", "timeout_s", "gate", "counts", "tests", "versions"}
 ENTRY_KEYS = {"name", "outcome", "duration_s", "skip_reason", "last_line"}
-VERSION_KEYS = {"repo_commit", "repo_dirty", "chart_version", "images"}
+VERSION_KEYS = {"repo_commit", "repo_dirty", "compose_dir_is_repo_dir", "chart_version", "images"}
 TIME_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 
 
@@ -182,6 +184,13 @@ def test_write_record_roundtrip(tmp_path):
     assert p.name.endswith(".json")
 
 
+def test_write_record_has_an_ordinary_file_mode(tmp_path):
+    plain = tmp_path / "plain"
+    plain.write_text("x")
+    p = rr.write_record(RECORD, tmp_path, name="x.json")
+    assert stat.S_IMODE(p.stat().st_mode) == stat.S_IMODE(plain.stat().st_mode)
+
+
 def test_write_record_creates_folder(tmp_path):
     d = tmp_path / "a" / "b"
     p = rr.write_record(RECORD, d, name="x.json")
@@ -280,6 +289,54 @@ def test_main_write_failure_keeps_exit_code(wired, tmp_path, monkeypatch, capsys
     cap = capsys.readouterr()
     assert "RUN RECORD NOT WRITTEN" in cap.err
     assert "Run record:" not in cap.out
+
+
+@pytest.mark.parametrize("gate,code", [(True, 0), (False, 2)])
+def test_main_record_fault_keeps_exit_code_and_is_seen(wired, monkeypatch, capsys, tmp_path, gate, code):
+    wired["gate"] = gate
+
+    def boom(**k):
+        raise RuntimeError("a fault in the record code")
+    monkeypatch.setattr(rr, "build_record", boom)
+    assert run_all.main() == code
+    cap = capsys.readouterr()
+    assert "RUN RECORD NOT WRITTEN: RuntimeError" in cap.err
+    assert "Traceback" in cap.err
+    assert "Run record:" not in cap.out
+    assert records(tmp_path)[0] == []
+
+
+def test_main_times_the_gate_and_each_test(wired, monkeypatch, tmp_path):
+    """A made-up clock that only the gate and the tests move: the record
+    holds exactly what each took, and when the run started."""
+    now = [100.0]
+    took = {"test_01_a.py": 1.25, "test_02_b.py": 0.5, "test_03_c.py": 3.0}
+
+    def gate():
+        now[0] += 2.5
+        return True
+
+    def one(script, *a, **k):
+        now[0] += took[script]
+        return script, "PASS", "PASS: ok"
+    monkeypatch.setattr(run_all, "wait_for_pipeline_ready", gate)
+    monkeypatch.setattr(run_all, "run_one", one)
+    monkeypatch.setattr(run_all, "time", SimpleNamespace(
+        time=lambda: 1700000000.0, monotonic=lambda: now[0]))
+    assert run_all.main() == 0
+    rec = records(tmp_path)[0][0]
+    assert rec["gate"] == {"outcome": "passed", "duration_s": 2.5}
+    assert [(t["name"], t["duration_s"]) for t in rec["tests"]] == list(took.items())
+    assert rec["started_at"] == "2023-11-14T22:13:20Z"
+
+
+def test_versions_say_whether_compose_runs_in_this_checkout(tmp_path):
+    other = tmp_path / "other"
+    other.mkdir()
+    same = rr.collect_versions(repo_dir=tmp_path, compose_dir=tmp_path / "." , env={}, run=fake_run())
+    diff = rr.collect_versions(repo_dir=tmp_path, compose_dir=other, env={}, run=fake_run())
+    assert same["compose_dir_is_repo_dir"] == {"value": True, "unknown_because": None}
+    assert diff["compose_dir_is_repo_dir"] == {"value": False, "unknown_because": None}
 
 
 # g ------------------------------------------------------------------------

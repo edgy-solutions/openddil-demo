@@ -62,8 +62,8 @@ Shape (schema 1): `schema`, `suite`, `started_at`, `finished_at` (UTC,
 `PASS`, `SKIP`, `FAIL`, `TIMEOUT`, `NOT_RUN`), `tests` (per test: `name`,
 `outcome`, `duration_s`, `skip_reason`, `last_line`) and `versions`.
 
-`versions` always has `repo_commit`, `repo_dirty`, `chart_version` and
-`images`, each as `{"value": ..., "unknown_because": ...}`. "Unknown" means the
+`versions` always has `repo_commit`, `repo_dirty`, `compose_dir_is_repo_dir`,
+`chart_version` and `images`, each as `{"value": ..., "unknown_because": ...}`. "Unknown" means the
 value could not be read (git or docker missing, a non-zero exit, an unset
 variable, unrecognised output): `value` is `null` and `unknown_because` says
 why. An unknown is never left out and never guessed.
@@ -71,6 +71,16 @@ why. An unknown is never left out and never guessed.
 If the record cannot be written, the runner prints
 `RUN RECORD NOT WRITTEN: <exception class name>` to stderr and the exit code is
 unchanged: a record problem never turns a passing suite into a failing one.
+A fault in the record code itself is reported the same way, with its traceback.
+
+`repo_commit` is the commit of the checkout that holds the runner. The suite's
+helpers run compose in a folder they work out for themselves;
+`compose_dir_is_repo_dir` is `false` when that is another checkout, and then
+the commit is the tests' and not the composition's. `images` is what the
+composition was running either way.
+
+The record is written at the end of a run. A run that is interrupted writes
+none.
 
 ## Test Index
 

@@ -17,7 +17,6 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-import tempfile
 import time
 from pathlib import Path
 
@@ -157,7 +156,16 @@ def collect_versions(*, repo_dir, compose_dir, env, run=run) -> dict:
         parsed = _parse_images(out)
         images = _unknown("unrecognised output") if parsed is None else _known(parsed)
 
+    # The helpers run compose in a folder they work out for themselves. When
+    # that is another checkout than the one holding this runner, the commit
+    # above is the tests' and not the composition's, and the record says so.
+    try:
+        same = _known(Path(compose_dir).resolve() == Path(repo_dir).resolve())
+    except OSError as exc:
+        same = _unknown(type(exc).__name__)
+
     return {"repo_commit": commit, "repo_dirty": dirty,
+            "compose_dir_is_repo_dir": same,
             "chart_version": chart_v, "images": images}
 
 
@@ -172,11 +180,13 @@ def write_record(record: dict, directory, *, name: str | None = None) -> Path:
         stamp = record["started_at"].replace(":", "").replace("-", "")
         name = f"hero-run-{stamp}-{os.getpid()}.json"
     target = directory / name
-    fd, tmp = tempfile.mkstemp(dir=str(directory), prefix=".hero-run-",
-                               suffix=".tmp")
+    text = json.dumps(record, indent=2, sort_keys=True) + "\n"
+    # An ordinary create, not mkstemp: the record is meant to be read by
+    # whoever cites it, so it gets the permissions any new file gets here.
+    tmp = directory / f".{name}.{os.getpid()}.tmp"
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(json.dumps(record, indent=2, sort_keys=True) + "\n")
+        with open(tmp, "x", encoding="utf-8") as fh:
+            fh.write(text)
         os.replace(tmp, target)
     except BaseException:
         try:
