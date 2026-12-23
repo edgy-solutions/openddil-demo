@@ -547,7 +547,7 @@ def test_the_same_records_on_a_gate_that_is_not_one_way_are_decided_as_before():
     assert plain.decide(rec("ATL", [])).allowed
 
 
-# --- one-way routes: key_missing (lane 02's question 1 on piece 4) ------------
+# --- one-way routes: key_missing (review question 1 on piece 4) ---------------
 
 def _keyless(**fields):
     r = rec("ATL", [])
