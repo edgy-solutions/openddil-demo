@@ -46,7 +46,7 @@ const CM_RANK: Record<string, number> = {
   CONFIG_STATUS_IN_COMPLIANCE: 1,
 };
 
-// Label + color come from the shared cmStatusBadge() helper (CmStateCard),
+// Label + color come from the shared cmStatusBadge() helper (cmStatusBadge.ts),
 // so the CM status renders identically here, on the maintainer CM card,
 // and in the HQ recommendations panel. Previously this panel re-derived
 // the label via .replace() (which produced the overclaiming "NOT MISSION

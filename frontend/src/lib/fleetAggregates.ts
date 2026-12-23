@@ -22,7 +22,7 @@
 // region-level, not per-asset or per-platform-family.
 //
 // CM-status label formatting is NOT here: it lives in the single
-// cmStatusBadge() helper (components/CmStateCard) so the label +
+// cmStatusBadge() helper (components/cmStatusBadge) so the label +
 // color stay consistent everywhere CM status renders (maintainer
 // card, regional + HQ recommendations). A previous shortCmStatus()
 // helper that raw-formatted the enum (producing the overclaiming
