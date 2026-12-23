@@ -1813,6 +1813,9 @@ def _commit_text(m, commit):
         if isinstance(v, dict) and v.get("harness_commit"):
             by.setdefault(v["harness_commit"], []).append(str(k))
     if not by:
+        if runs:
+            return (f"row written at harness commit {commit} (this record was made before each scenario stored the "
+                    "commit it ran at; the run folder's HEADER.txt has them)")
         return f"harness commit {commit}"
     parts = ", ".join(f"{c} ({', '.join(sorted(ks))})" for c, ks in by.items())
     return f"harness commits by scenario: {parts}; row written at {commit}"

@@ -303,7 +303,10 @@ def test_run_steps_points_carry_the_new_fields(fake_steps):
 
 
 def test_commit_sentence_with_and_without_stored_commits():
-    assert "harness commit c; profile" in _src(full_m())
+    old = _src(full_m())
+    assert "row written at harness commit c (this record was made before each scenario stored" in old
+    assert "HEADER.txt has them); profile" in old
+    assert "harness commit c; profile" in _src({})
     m = full_m()
     m["scenarios"]["1"] = {"harness_commit": "aaa"}
     m["scenarios"]["10"] = {"harness_commit": "bbb"}
