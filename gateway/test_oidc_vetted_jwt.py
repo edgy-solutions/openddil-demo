@@ -177,13 +177,22 @@ def test_nbf_120s_ahead_is_refused(env, rsa_key):
 
 
 @pytest.mark.parametrize("claim", ["exp", "nbf"])
-def test_known_gap_a_time_claim_too_large_for_a_float_escapes_as_an_overflow_error(env, rsa_key, claim):
-    """KNOWN GAP: it should be refused as an AuthError ("malformed time claim") like a time claim
-    of the wrong type. Today `float()` on an integer that large raises OverflowError, which the
-    time check does not catch, so it leaves the verify function. The token must carry a valid
-    signature to get this far."""
-    with pytest.raises(OverflowError):
+def test_a_time_claim_too_large_for_a_float_is_refused(env, rsa_key, claim):
+    """An integer too large for a float makes `float()` raise OverflowError; the time check
+    turns that into the same AuthError as any other malformed time claim. The token must carry
+    a valid signature to get this far."""
+    with pytest.raises(oidc.AuthError, match="malformed time claim"):
         oidc.verify_id_token(mint(rsa_key, **{claim: 10 ** 400}))
+
+
+@pytest.mark.parametrize("claim", ["exp", "nbf"])
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf"),
+                                   "nan", "inf", "-inf", "Infinity"])
+def test_a_non_finite_time_claim_is_refused(env, rsa_key, claim, value):
+    """A time claim that is not a finite number is never accepted: NaN compares false against
+    every time and inf never expires. Whatever refuses it, it is an AuthError."""
+    with pytest.raises(oidc.AuthError):
+        oidc.verify_id_token(mint(rsa_key, **{claim: value}))
 
 
 def test_missing_sub_is_refused(env, rsa_key):
