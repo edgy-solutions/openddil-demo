@@ -12,6 +12,10 @@
 #         request with its own 401, and logs no traceback or permission error.
 # Case 2: the same tree with files 0600: uid 10001 cannot read pep.py and
 #         python exits; this is what a bundle copied with tight modes hits.
+#         Skipped when the test itself runs as uid 10001 (the image's user):
+#         the files are then owned by that uid, the gateway can read them, and
+#         the expectation does not hold. The last line then reads
+#         "PASS (case 2 skipped: running as uid 10001)".
 #
 # Starts containers: run it under the test lock. Exit 2 "SKIP: no docker" if
 # docker is absent.
@@ -111,14 +115,22 @@ check "log has no traceback" bash -c '! grep -q "Traceback" <<<"$1"' _ "$logs"
 check "log has no permission error" bash -c '! grep -qi "permission" <<<"$1"' _ "$logs"
 docker rm -f "$C_OK" >/dev/null 2>&1
 
-echo "== case 2: files 0600 (a bundle copied with tight modes)"
-make_tree "$WORK/tight" 0600
-run_gateway "$C_TIGHT" "$WORK/tight" || { echo "FAIL - docker run"; exit 1; }
-code="$(docker wait "$C_TIGHT")"
-tlogs="$(docker logs "$C_TIGHT" 2>&1)"
-echo "observed: exit code $code; log: $(echo "$tlogs" | tail -n 2)"
-check "gateway cannot start: exits non-zero" test "$code" != "0"
-check "log says permission denied on pep.py" bash -c 'grep -q "Permission denied" <<<"$1"' _ "$tlogs"
+case2_skipped=0
+if [ "$(id -u)" = 10001 ]; then
+  case2_skipped=1
+  echo "== case 2 skipped: running as uid 10001, so the 0600 files are readable by the gateway"
+else
+  echo "== case 2: files 0600 (a bundle copied with tight modes)"
+  make_tree "$WORK/tight" 0600
+  run_gateway "$C_TIGHT" "$WORK/tight" || { echo "FAIL - docker run"; exit 1; }
+  code="$(docker wait "$C_TIGHT")"
+  tlogs="$(docker logs "$C_TIGHT" 2>&1)"
+  echo "observed: exit code $code; log: $(echo "$tlogs" | tail -n 2)"
+  check "gateway cannot start: exits non-zero" test "$code" != "0"
+  check "log says permission denied on pep.py" bash -c 'grep -q "Permission denied" <<<"$1"' _ "$tlogs"
+fi
 
-if [ "$fail" = 0 ]; then echo "PASS"; else echo "FAILED"; fi
+if [ "$fail" = 0 ]; then
+  if [ "$case2_skipped" = 1 ]; then echo "PASS (case 2 skipped: running as uid 10001)"; else echo "PASS"; fi
+else echo "FAILED"; fi
 exit "$fail"
