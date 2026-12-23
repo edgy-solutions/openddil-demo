@@ -1,0 +1,12 @@
++ '[' '' = true ']'
++ exec /usr/bin/rpk redpanda start --smp 4 --memory 2G --reserve-memory 0M --overprovisioned --unsafe-bypass-fsync=false --node-id 0 --kafka-addr PLAINTEXT://0.0.0.0:39092 --advertise-kafka-addr PLAINTEXT://127.0.0.1:39092 --set redpanda.auto_create_topics_enabled=false
+WARNING: This is a setup for development purposes only; in this mode your clusters may run unrealistically fast and data can be corrupted any time your computer shuts down uncleanly.
+We'd love to hear about your experience with Redpanda:
+https://redpanda.com/feedback
+Starting redpanda...
+Running:
+/opt/redpanda/bin/redpanda redpanda --redpanda-cfg /etc/redpanda/redpanda.yaml --unsafe-bypass-fsync=false --memory=2G --lock-memory=false --reserve-memory=0M --smp=4 --overprovisioned
+
+
+Welcome to the Redpanda community!
+

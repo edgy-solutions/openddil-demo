@@ -1,0 +1,64 @@
+# Redpanda, one node, for the broker yardstick (edge_trial.py measure). Run by the harness, not by hand.
+# Kafka listener on 127.0.0.1:39092 only; admin/metrics on 127.0.0.1:39644 for the memory figure.
+# Mode: developer mode off, fsync on, as a production edge would run it. The image's /etc/redpanda/redpanda.yaml
+# sets developer_mode: true, and a read-only bind mount of a changed file fails (rpk rewrites its config at start),
+# so the entrypoint runs `rpk redpanda config set redpanda.developer_mode false` and then the image's /entrypoint.sh.
+# rpk then rewrites the file without a developer_mode key (false is the default) and without the image's
+# `rpk: overprovisioned: true`.
+# fsync: with developer mode off rpk adds no --unsafe-bypass-fsync; the explicit =false below documents it.
+# --memory 4G: with developer mode off Seastar needs 1 GiB per shard; at --smp 4 with 2 GiB it fails with
+# "Memory: '536870912' below recommended: '1073741824'". The cgroup limit stays 8g.
+# --overprovisioned is kept: without it Seastar busy-polls its cores and the CPU figures would measure polling, not work.
+# The start arguments rpk actually passes are recorded in each run's run.json (broker_settings).
+# BROKER_CPUSET is required (no default) and is set by the harness from the cores this host really has (see measure.plan_cpus).
+name: l03-ys-redpanda
+services:
+  broker:
+    container_name: l03-ys-redpanda-broker
+    image: docker.redpanda.com/redpandadata/redpanda:v26.1.7@sha256:70e28c21d23e222efbe45eb862b65792507c1928675d52ed1aa72ac642ef12da
+    entrypoint:
+      - bash
+      - -c
+      - rpk redpanda config set redpanda.developer_mode false && exec /entrypoint.sh "$$@"
+      - rp
+    command:
+      - redpanda
+      - start
+      - --smp
+      - '4'
+      - --memory
+      - 4G
+      - --reserve-memory
+      - 0M
+      - --overprovisioned
+      - --unsafe-bypass-fsync=false
+      - --node-id
+      - '0'
+      - --kafka-addr
+      - PLAINTEXT://0.0.0.0:39092
+      - --advertise-kafka-addr
+      - PLAINTEXT://127.0.0.1:39092
+      - --set
+      - redpanda.auto_create_topics_enabled=false
+    cpus: "4"
+    cpuset: "${BROKER_CPUSET:?BROKER_CPUSET must name the broker's cores; the harness sets it}"
+    mem_limit: ${MEM_LIMIT:-8g}
+    memswap_limit: ${MEM_LIMIT:-8g}
+    # The images start with a soft open-file limit of 1024. Redpanda budgets
+    # topic_fds_per_partition (default 5) descriptors per partition replica, so
+    # 1024 allows about 200 in all and scenario 2 failed going to 400. Production
+    # nodes run with a high limit; every broker gets the same one here.
+    ulimits:
+      nofile: { soft: 65536, hard: 65536 }
+    ports:
+      - "127.0.0.1:39092:39092"
+      - "127.0.0.1:39644:9644"
+    volumes:
+      - data:/var/lib/redpanda/data
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/39092"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+volumes:
+  data:
