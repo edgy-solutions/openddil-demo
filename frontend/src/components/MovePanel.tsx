@@ -631,7 +631,9 @@ export function AssetMovePanel({ assetId, variant, tierKind }: { assetId: string
 /** Region and HQ views: one panel per declared movement unit. */
 export function UnitMovePanels({ tierKind }: { tierKind: 'region' | 'hq' }) {
   const inputs = moveInputs();
-  const units = inputs?.units ?? [];
+  // One list for as long as the inputs are the same object, so the hooks below are not
+  // handed a new empty list on every render when no inputs were delivered.
+  const units = useMemo(() => inputs?.units ?? [], [inputs]);
   const nowMs = usePostureClock();
   const memberIds = useMemo(() => [...new Set(units.flatMap((u) => u.members))], [units]);
   const transitions = usePostureTransitions(memberIds);
