@@ -8,7 +8,7 @@ vi.mock('../useCapabilityState', () => ({
   useAllCapabilityState: () => ({ data: rows, isLoading: false, isError: false }),
 }));
 
-import { rollupByType, totalsOf, useMunitionsStockpile } from '../useMunitionsStockpile';
+import { readAmmo, rollupByType, totalsOf, useMunitionsStockpile } from '../useMunitionsStockpile';
 
 function entriesFor(ammo: unknown[]) {
   rows = [{
@@ -85,5 +85,20 @@ describe('stockpile rollups leave nulls out of totals', () => {
 
   it('keeps a real 0 total as 0', () => {
     expect(totalsOf(rollupByType([e(0, 4, 4)]))).toEqual({ available: 0, expended: 4, initial: 4 });
+  });
+});
+
+describe('readAmmo', () => {
+  it('accepts finite numbers and numeric strings only', () => {
+    expect(readAmmo(0)).toBe(0);
+    expect(readAmmo(4)).toBe(4);
+    expect(readAmmo('4')).toBe(4);
+    expect(readAmmo(' 4 ')).toBe(4);
+  });
+
+  it('is null for booleans, arrays, objects, blank, non-numeric and NaN', () => {
+    for (const raw of [true, false, [], {}, '', '  ', 'abc', NaN, Infinity]) {
+      expect(readAmmo(raw)).toBeNull();
+    }
   });
 });

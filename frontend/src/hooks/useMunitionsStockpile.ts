@@ -91,12 +91,16 @@ function sumKnown(values: Array<number | null>): number | null {
   return sum;
 }
 
-/** Ammo as read from the feed: null unless it is a finite number. A numeric
- *  string parses; empty, missing and non-numeric values are unknown. */
-function readAmmo(raw: unknown): number | null {
-  if (raw == null || (typeof raw === 'string' && raw.trim() === '')) return null;
-  const n = Number(raw);
-  return Number.isFinite(n) ? n : null;
+/** Ammo as read from the feed: null unless it is a finite number, or a
+ *  string that trims to non-empty and parses to a finite number. Booleans,
+ *  arrays, objects and blank or non-numeric strings are unknown. */
+export function readAmmo(raw: unknown): number | null {
+  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : null;
+  if (typeof raw === 'string' && raw.trim() !== '') {
+    const n = Number(raw);
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
 }
 
 /** Per-munition-type rollup of entries, nulls left out of the sums. */
