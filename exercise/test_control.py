@@ -2216,6 +2216,26 @@ def test_l1_mixed_case_link_paths_are_refused_at_load(tmp_path, path):
     assert "'d'" in str(exc.value) and "step 0" in str(exc.value)
 
 
+@pytest.mark.parametrize("path", ["/Reset", "/RESET", "/Populate", "/pOPULATE", "/%52eset",
+                                  "/x/../Reset", "//Populate"])
+def test_l1_other_spellings_of_reset_and_populate_are_refused_at_load(tmp_path, path):
+    """/reset and /populate are refused as link steps. Another spelling was
+    not recognised and loaded as an ordinary step, sent straight to its
+    target with no PEP in the way."""
+    seq = {"d": {"label": "d", "steps": [{"method": "POST", "url": PEP + path, "body": {}}]}}
+    with pytest.raises(control.AdapterConfigError,
+                       match="not available to sequences in any spelling") as exc:
+        control.load_sequences(_seq_file(tmp_path, seq), _lc(subject="svc"))
+    assert "'d'" in str(exc.value) and "step 0" in str(exc.value)
+
+
+@pytest.mark.parametrize("path", ["/resets", "/Reset/now", "/api/Reset", "/populated"])
+def test_l1_paths_that_only_resemble_reset_or_populate_still_load(tmp_path, path):
+    seq = {"d": {"label": "d", "steps": [{"method": "POST", "url": PEP + path, "body": {}}]}}
+    out = control.load_sequences(_seq_file(tmp_path, seq), _lc(subject="svc"))
+    assert not control.is_link_url(out["d"]["steps"][0]["url"])
+
+
 def test_l1_lower_case_link_path_is_still_a_link_step(tmp_path):
     seq = {"d": {"label": "d", "steps": [{"method": "POST", "url": PEP + "/proxies/x", "body": {}}]}}
     out = control.load_sequences(_seq_file(tmp_path, seq), _lc(subject="svc"))

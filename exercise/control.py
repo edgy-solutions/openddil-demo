@@ -35,7 +35,12 @@ LINK STEPS GO THROUGH THE PEP. A call step whose URL path is /proxies, starts
 /proxies/, or is /reset or /populate (read raw, unquoted or normalized) is a
 link step: Toxiproxy's write endpoints. Only plain /proxies/... paths (a cut, a
 heal, a toxic) are allowed; /reset, /populate and /proxies are refused whatever
-the host, so a non-Toxiproxy service with those paths cannot be a sequence step. Such a step must be addressed to EXERCISE_LINK_CONTROL_PEP_URL,
+the host, so a non-Toxiproxy service with those paths cannot be a sequence step.
+Another letter case of /proxies/..., /reset or /populate is refused too: it
+would not be recognised as a link step and would go out as an ordinary one.
+Toxiproxy 2.12.0 answered 404 to every such spelling that was tried, so this
+is a precaution that does not rest on the proxy staying that strict.
+Such a step must be addressed to EXERCISE_LINK_CONTROL_PEP_URL,
 never to Toxiproxy directly (a sequence file that says otherwise is refused at
 startup), and it is sent with this service's own credentials: an OAuth2
 client_credentials Bearer token (EXERCISE_LINK_CONTROL_TOKEN_URL, _CLIENT_ID,
@@ -162,6 +167,15 @@ def _mixed_case_link_path(url: str) -> bool:
         if low == "/proxies" or low.startswith("/proxies/"):
             return True
     return False
+
+
+def _other_spelling_of_bulk_path(url: str) -> bool:
+    """True when the URL, read raw, unquoted or normalized and ignoring case,
+    is /reset or /populate. Called only for a URL `is_link_url` did not take,
+    so this is exactly the other spellings of those two paths."""
+    raw = urllib.parse.urlsplit(url).path
+    return any(path.lower() in ("/reset", "/populate")
+               for path in (raw, urllib.parse.unquote(raw), _normalized_path(url)))
 
 
 class LinkControl:
@@ -449,6 +463,10 @@ def load_sequences(path: str | os.PathLike | None,
                         f"{where}: link steps need exactly one of EXERCISE_LINK_CONTROL_TOKEN_URL, "
                         "_CLIENT_ID and _CLIENT_SECRET_FILE (all three) or "
                         "EXERCISE_LINK_CONTROL_SUBJECT, not both and not part of the trio")
+            elif _other_spelling_of_bulk_path(url):
+                raise AdapterConfigError(
+                    f"{where}: Toxiproxy's /reset and /populate are not available to "
+                    "sequences in any spelling; change one link at a time through the PEP")
             elif _mixed_case_link_path(url):
                 raise AdapterConfigError(
                     f"{where}: a path under /proxies/ must be written exactly "
