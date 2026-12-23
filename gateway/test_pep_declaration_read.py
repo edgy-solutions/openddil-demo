@@ -206,6 +206,48 @@ def test_nation_is_never_central_and_empty_role_is_nobody(pep, monkeypatch):
         assert pep._central_dimensions(None) == ()
 
 
+TWO = "declaration-read-set-two-dimensions.json"        # active declares two dimensions
+SECOND = "handling_caveat"                              # widen_roles [supervisor, auditor]
+
+
+def test_central_needs_every_dimension(pep, monkeypatch):
+    monkeypatch.setattr(pep, "DOOR_POLICIES", _held(TWO))
+    assert pep._door_dimensions() == (DIM, SECOND)
+    assert pep._central_dimensions("supervisor") == (DIM, SECOND)
+    assert pep._declaration_central("supervisor") is True
+    # central for one dimension and not the other: not central for a read
+    assert pep._central_dimensions("auditor") == (SECOND,)
+    assert pep._declaration_central("auditor") is False
+    assert pep._declaration_central("observer") is False
+
+
+def test_a_dimension_only_a_pending_policy_declares_still_counts(pep, monkeypatch):
+    # the active policy declares one dimension, a newer held one declares two
+    monkeypatch.setattr(pep, "DOOR_POLICIES",
+                        _held("declaration-read-set-second-dimension-pending.json"))
+    assert pep._door_dimensions() == (DIM, SECOND)
+    assert pep._declaration_central("supervisor") is True
+    assert pep._central_dimensions("auditor") == (SECOND,)
+    assert pep._declaration_central("auditor") is False
+
+
+def test_with_no_dimension_but_nation_nobody_is_central(pep, monkeypatch):
+    monkeypatch.setattr(pep, "DOOR_POLICIES", _held("declaration-read-set-nation-only.json"))
+    assert pep._door_dimensions() == ()
+    for role in ("supervisor", "auditor", "observer"):
+        assert pep._declaration_central(role) is False
+
+
+def test_declared_by_clause(pep, monkeypatch):
+    monkeypatch.setattr(pep, "DOOR_POLICIES", _held(TWO))
+    assert pep._declared_by_clause("sup.atl", "supervisor") is None
+    assert pep._declared_by_clause("aud.atl", "auditor") == "declared_by = 'aud.atl'"
+    # an empty subject never becomes `declared_by = ''`
+    assert pep._declared_by_clause("", "auditor") == "false"
+    assert pep._declared_by_clause(None, "auditor") == "false"
+    assert pep._declared_by_clause("", "supervisor") is None
+
+
 # ---------------------------------------------------------------------------
 # 3. GET /cm/sources
 # ---------------------------------------------------------------------------
@@ -491,3 +533,33 @@ def test_class_subject_ands_the_declarer_with_the_subject_clause(shape, pep, mon
     monkeypatch.setattr(pep, "OVERSIGHT_ROLES", {"supervisor"})
     _, sent = _shape(shape, "sup.atl")
     assert sent is None
+
+
+# ---------------------------------------------------------------------------
+# central for one dimension only, on both routes
+# ---------------------------------------------------------------------------
+
+def test_sources_central_for_one_dimension_only_is_refused(src, pep, monkeypatch, caplog):
+    monkeypatch.setattr(pep, "DOOR_POLICIES", _held(TWO))
+    src["rows"].update(_rows())
+    body, raw = _get_body(src, "aud.atl")
+    assert body["sources"]["declared"]["record"]["declaration"] is None
+    assert body["sources"]["declared"]["source"] == "cm-service"
+    assert len(_refusals(caplog)) == 1 and CANARY not in raw.decode()
+
+
+def test_sources_central_for_both_dimensions_reads_it(src, pep, monkeypatch, caplog):
+    monkeypatch.setattr(pep, "DOOR_POLICIES", _held(TWO))
+    src["rows"].update(_rows())
+    body, _ = _get_body(src, "sup.atl")
+    assert body["sources"]["declared"]["record"]["declaration"]["declared_by"] == CANARY
+    assert _refusals(caplog) == []
+
+
+def test_shape_central_for_one_dimension_only_gets_its_own_rows(shape, pep, monkeypatch):
+    monkeypatch.setattr(pep, "DOOR_POLICIES", _held(TWO))
+    status, sent = _shape(shape, "aud.atl")
+    assert status == 200
+    assert sent.endswith(" AND (declared_by = 'aud.atl')")
+    status, sent = _shape(shape, "sup.atl")
+    assert status == 200 and "declared_by" not in sent

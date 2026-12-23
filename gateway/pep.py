@@ -2314,6 +2314,16 @@ LABEL_POLICIES: PolicySet | None = None
 DOOR_POLICIES: PolicySet | None = None
 
 
+def _door_dimensions() -> tuple[str, ...]:
+    """Every dimension a held policy declares, `nation` excepted. Empty with
+    the door off."""
+    if DOOR_POLICIES is None:
+        return ()
+    names = {d.name for p in DOOR_POLICIES.policies.values()
+             for d in p.declaration.dimensions}
+    return tuple(sorted(names - {"nation"}))
+
+
 def _central_dimensions(role) -> tuple[str, ...]:
     """The dimensions for which `role` is central, as the declaration door
     means it: in `widen_roles` of every judge of the dimension. The judges are
@@ -2326,9 +2336,8 @@ def _central_dimensions(role) -> tuple[str, ...]:
         return ()
     held = DOOR_POLICIES.policies
     active = held[DOOR_POLICIES.active]
-    names = {d.name for p in held.values() for d in p.declaration.dimensions}
     out = []
-    for k in sorted(names - {"nation"}):
+    for k in _door_dimensions():
         judges = [p for p in (_declaring(held, k), active)
                   if p is not None and p.declaration.get(k) is not None]
         if judges and all(role in p.widen_roles.get(k, ()) for p in judges):
@@ -2337,9 +2346,26 @@ def _central_dimensions(role) -> tuple[str, ...]:
 
 
 def _declaration_central(role) -> bool:
-    # One dimension is enough: the label filter has already limited the reader
-    # to the rows it is admitted to, and this is not judged per row.
-    return bool(_central_dimensions(role))
+    """Whether `role` reads every declaration its labels admit: only when it
+    is central for EVERY dimension the held policies declare, `nation`
+    excepted. A role central for one dimension and not another is not central
+    here, so it cannot read a declaration through a dimension it does not
+    hold. This is not judged per row. With no such dimension, or with the
+    door off, nobody is central."""
+    names = _door_dimensions()
+    return bool(names) and _central_dimensions(role) == names
+
+
+def _declared_by_clause(subject, role) -> str | None:
+    """The clause that narrows a raw read of declarations to the reader's own:
+    None for a central role, and a clause that matches nothing for an empty
+    subject (never `declared_by = ''`, which a row with an empty declarer
+    would match)."""
+    if _declaration_central(role):
+        return None
+    if not subject:
+        return "false"
+    return f"declared_by = {_sql_str(subject)}"
 
 
 def _held_policies() -> dict | None:
@@ -6945,9 +6971,8 @@ class Pep(BaseHTTPRequestHandler):
         # An asset declaration is read by the account that declared it and by
         # a central role. For any other account the clause below is ANDed in,
         # whatever class the table is configured as.
-        declared_by_clause = None
-        if table == DECLARATION_TABLE and not _declaration_central(decision["role"]):
-            declared_by_clause = f"declared_by = {_sql_str(subject)}"
+        declared_by_clause = (_declared_by_clause(subject, decision["role"])
+                              if table == DECLARATION_TABLE else None)
         if cls == "role":
             # Nothing to partition by. The client's own `where` still
             # applies; the POLICY contributes no clause, which is a
