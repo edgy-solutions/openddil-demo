@@ -393,7 +393,7 @@ def load_sequences(path: str | os.PathLike | None,
     refused whatever the host, so a non-Toxiproxy service with those exact
     paths cannot be a sequence step. Names inside a link path hold only
     letters, digits, '-' and '_', with single dots inside; anything else is
-    refused at load.
+    refused at load. A link step's address has no query and no fragment.
     A link path is one of three shapes: /proxies/<proxy>, /proxies/<proxy>/toxics
     or /proxies/<proxy>/toxics/<toxic>; any other shape is refused at load. A
     step address may not hold white space or control characters. Toxiproxy
@@ -484,6 +484,9 @@ def load_sequences(path: str | os.PathLike | None,
                 if not prefix or not url.startswith(prefix):
                     raise AdapterConfigError(
                         f"{where}: link steps go through the PEP (EXERCISE_LINK_CONTROL_PEP_URL)")
+                if parts.query or parts.fragment or "?" in url or "#" in url:
+                    raise AdapterConfigError(
+                        f"{where}: a link step's address must not carry a query or a fragment")
                 segs = urllib.parse.urlsplit(url).path[len("/proxies/"):].split("/")
                 if not (len(segs) == 1 or (len(segs) in (2, 3) and segs[1] == "toxics")):
                     raise AdapterConfigError(

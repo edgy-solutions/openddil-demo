@@ -2357,18 +2357,34 @@ def test_l1_encoded_space_and_doubly_encoded_control_still_load(tmp_path, path):
     assert out["d"]["steps"][0]["url"] == PEP + path
 
 
-# KNOWN GAP: a link step's query and fragment are not checked at load. The path
-# rules above read only the path, so a link step may carry any query or fragment,
-# a percent-encoded control character included, and it is sent on with the step's
-# credentials. What it should do: refuse a link step whose address has a query or
-# a fragment (no link step needs either), or check both as the path is checked.
-# This test pins what the loader does today and is to be turned round with the fix.
 @pytest.mark.parametrize("tail", ["/proxies/p1?x=1", "/proxies/p1?x=%0a",
-                                  "/proxies/p1#f%0a", "/proxies/p1/toxics?a=b%00"])
-def test_known_gap_link_step_query_and_fragment_are_not_checked(tmp_path, tail):
+                                  "/proxies/p1#f%0a", "/proxies/p1/toxics?a=b%00",
+                                  "/proxies/p1?", "/proxies/p1#"])
+def test_l1_link_step_with_a_query_or_a_fragment_is_refused(tmp_path, tail):
+    with pytest.raises(control.AdapterConfigError,
+                       match="a link step's address must not carry a query or a fragment") as exc:
+        control.load_sequences(_one_step_file(tmp_path, PEP + tail), _lc(subject="svc"))
+    msg = str(exc.value)
+    assert "'d'" in msg and "step 0" in msg
+    assert "p1" not in msg and "x=" not in msg and "%0a" not in msg
+
+
+def test_l1_ordinary_link_step_still_loads(tmp_path):
+    out = control.load_sequences(_one_step_file(tmp_path, PEP + "/proxies/p1"), _lc(subject="svc"))
+    assert out["d"]["steps"][0]["url"] == PEP + "/proxies/p1"
+    assert control.is_link_url(out["d"]["steps"][0]["url"])
+
+
+@pytest.mark.parametrize("tail", ["/other?x=1", "/other#f"])
+def test_l1_query_and_fragment_of_an_ordinary_step_still_load(tmp_path, tail):
     out = control.load_sequences(_one_step_file(tmp_path, PEP + tail), _lc(subject="svc"))
     assert out["d"]["steps"][0]["url"] == PEP + tail
-    assert control.is_link_url(out["d"]["steps"][0]["url"])
+
+
+def test_l1_address_past_the_pep_with_a_query_is_told_before_the_query(tmp_path):
+    with pytest.raises(control.AdapterConfigError, match="go through the PEP"):
+        control.load_sequences(
+            _one_step_file(tmp_path, TPX + "/proxies/p1?x=1"), _lc(subject="svc"))
 
 
 @pytest.mark.parametrize("path", ["/proxies/p1/x", "/proxies/p1/x/y/z",
