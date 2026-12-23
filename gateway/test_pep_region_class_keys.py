@@ -224,8 +224,8 @@ def test_a_client_where_composed_in_front_keeps_precedence(env, monkeypatch):
     env.reg["rows"] = [row]
     pred = env.policy_predicate(["ATL"])
     got = env.compose("region_id = 'reg-1'", env.row_filter(ATL, "region_top_factors"))
-    assert got == (f"(region_id = 'reg-1') AND ((label_key IN ('{key}')) OR "
-                   f"(label_key IS NULL AND ({pred})))")
+    assert got == (f"(region_id = 'reg-1') AND (((label_key IN ('{key}')) OR "
+                   f"(label_key IS NULL AND ({pred}))))")
 
 
 def test_the_in_list_quotes_like_the_asset_filter(env, monkeypatch):
@@ -233,7 +233,7 @@ def test_the_in_list_quotes_like_the_asset_filter(env, monkeypatch):
     key, row = _class(p, ["ATL"])
     env.reg["rows"] = [row]
     assert env.row_filter(ATL, "region_fleet_summary").startswith(
-        "(label_key IN (" + env._sql_str(key) + ")) OR ")
+        "((label_key IN (" + env._sql_str(key) + ")) OR ")
 
 
 @pytest.mark.parametrize("table", ["region_fleet_summary", "region_top_factors",
@@ -300,7 +300,7 @@ def test_a_viewer_not_admitted_to_a_class_still_reaches_null_key_rows_by_nation(
         clause = env.row_filter(BDR, table)
         # a keyed BDR row matches the key list, a keyed ATL row of the same region does not,
         # and a null-key row is left to the nation rule
-        assert clause == f"(label_key IN ('{k_bdr}')) OR {_null_branch(env, ['BDR'])}"
+        assert clause == f"((label_key IN ('{k_bdr}')) OR {_null_branch(env, ['BDR'])})"
         assert k_atl not in clause
 
 
@@ -330,9 +330,9 @@ def test_held_policies_with_an_admitted_class_carry_both_branches(env, monkeypat
     k_none, none = _class(p, ["ATL"], [])
     env.reg["rows"] = [h1, none]
     assert env.row_filter(ATL_NO_HOLDER, "region_top_factors") == (
-        f"(label_key IN ('{k_none}')) OR {_null_branch(env, ['ATL'])}")
+        f"((label_key IN ('{k_none}')) OR {_null_branch(env, ['ATL'])})")
     both = env.row_filter(ATL_H1, "region_top_factors")
-    assert f"'{k_h1}'" in both and f"'{k_none}'" in both and both.endswith(_null_branch(env, ["ATL"]))
+    assert f"'{k_h1}'" in both and f"'{k_none}'" in both and both.endswith(_null_branch(env, ["ATL"]) + ")")
 
 
 def test_asset_registry_has_no_null_key_branch_so_a_null_key_row_never_matches(env, monkeypatch):

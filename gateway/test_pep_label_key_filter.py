@@ -783,9 +783,9 @@ def test_region_table_switch_on_reads_the_admitted_class_key(on, caplog, table):
     state["registry"] = [atl, bdr, cyr]
     status, sent, d = _shape_read(caplog, table, subject="s-atl")
     assert status == 200
-    assert sent == f"(label_key IN ('{atl_key}')) OR (label_key IS NULL AND (" \
+    assert sent == f"((label_key IN ('{atl_key}')) OR (label_key IS NULL AND (" \
         "(originator_nation IS NOT NULL AND originator_nation IN ('ATL')) "\
-        "OR (releasable_to IS NOT NULL AND releasable_to && ARRAY['ATL']::text[])))"
+        "OR (releasable_to IS NOT NULL AND releasable_to && ARRAY['ATL']::text[]))))"
     assert bdr_key not in sent and cyr_key not in sent
     assert d["filter"] == "class_key_or_predicate" and d["admitted_class_keys"] == 1
 
@@ -808,8 +808,8 @@ def test_region_table_client_where_keeps_precedence(on, caplog):
     status, sent, d = _shape_read(caplog, "region_fleet_summary",
                                   client_where="region_id = 'reg-1'")
     assert status == 200
-    assert sent == (f"(region_id = 'reg-1') AND ((label_key IN ('{key}')) OR {NULL_RULE})")
-    assert d["predicate"] == ("(region_id = 'reg-1') AND ((label_key IN (<admitted class keys>) "
+    assert sent == (f"(region_id = 'reg-1') AND (((label_key IN ('{key}')) OR {NULL_RULE}))")
+    assert d["predicate"] == ("(region_id = 'reg-1') AND (((label_key IN (<admitted class keys>)) "
                               "OR (label_key IS NULL AND (" + NATION_WHERE + "))))")
     assert key not in d["predicate"]
 
@@ -856,3 +856,60 @@ def test_row_filter_by_table(on):
     for table in ("telemetry_latest_state", "asset_registry", None):
         got = on.row_filter(v) if table is None else on.row_filter(v, table)
         assert got.startswith("label_key IN (")
+
+
+# ---- the region class clause is one parenthesised group ----------------------------------
+def _one_group(clause):
+    """True when the first `(` closes at the last character (quotes respected)."""
+    if not clause.startswith("("):
+        return False
+    depth, quote = 0, False
+    for i, ch in enumerate(clause):
+        if ch == "'":
+            quote = not quote
+        elif not quote and ch == "(":
+            depth += 1
+        elif not quote and ch == ")":
+            depth -= 1
+            if depth == 0:
+                return i == len(clause) - 1
+    return False
+
+
+@pytest.mark.parametrize("table", REGION)
+def test_region_class_clause_is_one_balanced_group(on, table):
+    row, key = _class_row("ATL")
+    state["registry"] = [row]
+    import pep  # noqa: PLC0415
+
+    clause = pep.row_filter({"nation": ["ATL"]}, table)
+    assert key in clause and _one_group(clause)
+    assert clause.startswith("((label_key IN (") and " OR (label_key IS NULL AND (" in clause
+    assert not _one_group("(a) OR (b)")   # the helper tells the old form apart
+
+
+@pytest.mark.parametrize("table", REGION)
+def test_region_class_clause_sent_alone_as_subset_where_is_wrapped(on, table):
+    row, key = _class_row("ATL")
+    state["registry"] = [row]
+    state["electric_seen"].clear()
+    q = {"table": table, "offset": "-1", "subset__limit": "5"}
+    status = _call(f"{state['base']}/v1/shape?{urllib.parse.urlencode(q)}", "s-atl")
+    assert status == 200
+    sent = state["electric_seen"][-1]
+    assert sent["subset__where"] == sent["where"]
+    clause = sent["subset__where"][0]
+    assert key in clause and _one_group(clause)
+
+
+@pytest.mark.parametrize("table", REGION)
+def test_region_class_clause_logged_form_names_no_key_and_is_one_group(on, table):
+    row, key = _class_row("ATL")
+    state["registry"] = [row]
+    import pep  # noqa: PLC0415
+
+    clause = pep.row_filter({"nation": ["ATL"]}, table)
+    logged = pep._class_where_logged(clause)
+    assert key not in logged and "<admitted class keys>" in logged
+    assert "label_key IS NULL AND" in logged
+    assert logged.startswith("((label_key IN (") and _one_group(logged)
