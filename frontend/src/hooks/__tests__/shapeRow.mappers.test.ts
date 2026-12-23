@@ -325,3 +325,36 @@ describe('Electric boolean encoding', () => {
     });
   });
 });
+
+// The two mappers that read a list also default each field of a list item.
+// An item with every field absent, and one with every field null, are
+// compared whole, so removing any item default fails.
+describe('list item defaults', () => {
+  it('mapRegionTopFactors defaults every field of a factor', () => {
+    const empty = { factor_id: '', count: 0, severity_breakdown: {} };
+    for (const item of [{}, { factor_id: null, factorId: null, count: null, severity_breakdown: null, severityBreakdown: null }]) {
+      expect(mapRegionTopFactors({ region_id: 'r1', factors: [item] } as Parameters<typeof mapRegionTopFactors>[0])).toEqual({
+        region_id: 'r1',
+        factors: [empty],
+        observed_at: null,
+        merged_lossy: false,
+        partial_count: 1,
+      });
+    }
+  });
+  it('mapRegionWearTrends defaults every field of a component', () => {
+    const empty = { component_id: '', unit: '', mean_rul_remaining: 0, asset_count: 0 };
+    for (const item of [
+      {},
+      { component_id: null, componentId: null, unit: null, mean_rul_remaining: null, meanRulRemaining: null, asset_count: null, assetCount: null },
+    ]) {
+      expect(mapRegionWearTrends({ region_id: 'r1', components: [item] } as Parameters<typeof mapRegionWearTrends>[0])).toEqual({
+        region_id: 'r1',
+        components: [empty],
+        observed_at: null,
+        merged_lossy: false,
+        partial_count: 1,
+      });
+    }
+  });
+});
