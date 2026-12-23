@@ -15,6 +15,7 @@ DEFAULT_PRODUCER_CONF = {
     "compression.type": "none",
 }
 _LOG_STEP = math.log(1.02)
+LATENCY_BUCKET_PCT = round((math.exp(_LOG_STEP) - 1.0) * 100.0, 6)  # width of one histogram bucket, in percent
 _SEND_NS = struct.Struct(">Q")
 
 
@@ -39,10 +40,15 @@ def hist_percentile(hist, q):
     return hist_upper_ms(max(hist))
 
 
-def producer_conf(bootstrap, overrides=None):
-    conf = {"bootstrap.servers": bootstrap, **DEFAULT_PRODUCER_CONF, **(overrides or {})}
+def producer_settings(overrides=None):
+    """The producer's settings as producer_conf builds them, without the bootstrap address."""
+    conf = {**DEFAULT_PRODUCER_CONF, **(overrides or {})}
     conf.setdefault("queue.buffering.max.messages", 500000)
     return conf
+
+
+def producer_conf(bootstrap, overrides=None):
+    return {"bootstrap.servers": bootstrap, **producer_settings(overrides)}
 
 
 def worker_main(cfg, mult, t0, stop, q):

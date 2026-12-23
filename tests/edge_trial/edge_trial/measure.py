@@ -19,6 +19,7 @@ import time
 import urllib.request
 
 from . import cgroup, fit, load_json
+from .loadgen import LATENCY_BUCKET_PCT, producer_settings
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 BROKERS = ROOT / "brokers"
@@ -348,20 +349,48 @@ def mem_value(snap):
         " (sum of containers)" if len(snap["cg"]) > 1 else "")
 
 
-def hold(ctx, seconds, tick=None, every=5.0):
-    """Wait, sampling memory every few seconds. Returns [(t, mem_bytes)] and the last snapshot."""
+def hold(ctx, seconds, tick=None, every=5.0, keep=None):
+    """Wait, sampling memory every few seconds. Returns [(t, mem_bytes)] and the last snapshot.
+
+    keep, when given, is a list that gets {"t", "usage_usec"} (CPU summed over the containers) at each tick.
+    """
     samples, last = [], None
     end = time.time() + seconds
     while True:
         ctx.guard.check()
         last = snapshot(ctx)
         samples.append((last["t"], mem_value(last)[0]))
+        if keep is not None:
+            keep.append({"t": last["t"], "usage_usec": sum(c["usage_usec"] for c in last["cg"].values())})
         if tick:
             tick()
         left = end - time.time()
         if left <= 0:
             return samples, last
         ctx.guard.sleep(min(every, left))
+
+
+def cpu_sample_cores(ticks):
+    """[[seconds since the first tick, cores used since the tick before]] for each tick after the first."""
+    out = []
+    for a, b in zip(ticks, ticks[1:]):
+        dt = b["t"] - a["t"]
+        cores = (b["usage_usec"] - a["usage_usec"]) / 1e6 / dt if dt > 0 else None
+        out.append([round(b["t"] - ticks[0]["t"], 1), cores])
+    return out
+
+
+def throttle_delta(a_snap, b_snap):
+    """{role: {nr_periods, nr_throttled, throttled_usec}} change between two snapshots; None where a reading is None."""
+    out = {}
+    for role, b in b_snap.get("cg", {}).items():
+        a = a_snap.get("cg", {}).get(role, {})
+        out[role] = {k: (b[k] - a[k] if a.get(k) is not None and b.get(k) is not None else None)
+                     for k in ("nr_periods", "nr_throttled", "throttled_usec")}
+    return out
+
+
+CPU_SOURCE = "cgroup v2 cpu.stat usage_usec, summed over the candidate's containers"
 
 
 def window_mem(ctx, samples, window_s):
@@ -833,11 +862,13 @@ def step_held(point):
     return not failed, failed
 
 
-def saturation_outcome(points, top_mult=None):
+def saturation_outcome(points, top_mult=None, guard_stop=False):
     """The run's result from its points (each with mult, attempt 1 or 2, and the step_held fields plus gen_busy).
 
     action says what the driver does next: "next" (go on), "repeat" (the last step failed once), "stop".
     A generator-bound step (gen_busy at or over 0.80) ends the run and is never the broker's limit.
+    guard_stop says the disk or hold guard ended the run: when the walk ended without a stop and the last point held,
+    that point's rate is recorded as not_saturated_below_mb_s, so the record differs from a run that never ran.
     """
     out = {"ingest_max_mb_s": None, "saturated_at": None, "generator_bound_mb_s": None,
            "not_saturated_below_mb_s": None, "action": "next"}
@@ -861,6 +892,9 @@ def saturation_outcome(points, top_mult=None):
             out["saturated_at"] = {"mult": pt["mult"], "achieved_mb_s": pt["write_mb_s"], "failed": failed}
             out["action"] = "stop"
             return out
+    if guard_stop and points and step_held(points[-1])[0]:
+        out["not_saturated_below_mb_s"] = points[-1]["write_mb_s"]
+        out["action"] = "stop"
     return out
 
 
@@ -869,7 +903,8 @@ def report_window(r):
     ss = r["streams"].values()
     return {"t": r["t"], "hist": r["hist"], "errors": r["errors"], "stalls": r["stalls"],
             "ok_bytes": sum(x["ok_bytes"] for x in ss), "target_bytes": sum(x["target_bytes"] for x in ss),
-            "ok_n": sum(x["ok_n"] for x in ss), "target_n": sum(x["target_n"] for x in ss)}
+            "ok_n": sum(x["ok_n"] for x in ss), "target_n": sum(x["target_n"] for x in ss),
+            "lat_max_ms": r.get("lat_max_ms")}
 
 
 def window_stats(ws, t_from, t_to, workers, interval):
@@ -882,11 +917,13 @@ def window_stats(ws, t_from, t_to, workers, interval):
             hist[b] = hist.get(b, 0) + n
         for e, n in w["errors"].items():
             errors[e] = errors.get(e, 0) + n
+    maxes = [w["lat_max_ms"] for w in rs if w.get("lat_max_ms") is not None]
     span = (len(rs) / workers) * interval if rs else 0.0
     per = (lambda k: sum(w[k] for w in rs) / span) if span else (lambda k: 0.0)
     return {"reports": len(rs), "span_s": span, "ok_bytes_s": per("ok_bytes"), "target_bytes_s": per("target_bytes"),
             "ok_n_s": per("ok_n"), "target_n_s": per("target_n"), "p50_ms": hist_percentile(hist, 0.5),
-            "p99_ms": hist_percentile(hist, 0.99), "errors": errors, "stalls": sum(w["stalls"] for w in rs)}
+            "p99_ms": hist_percentile(hist, 0.99), "errors": errors, "stalls": sum(w["stalls"] for w in rs),
+            "latency_samples": sum(hist.values()), "lat_max_ms": max(maxes) if maxes else None}
 
 
 def proc_cpu_seconds(stat_text, clk_tck):
@@ -978,8 +1015,8 @@ def read_back(topic, last_sent, timeout_s=600):
             "last_sent": last_sent, "errors": errors, "fetch_max_bytes": 16777216, "max_partition_fetch_bytes": 16777216}
 
 
-def _apply_outcome(res, points, top_mult):
-    o = saturation_outcome(points, top_mult)
+def _apply_outcome(res, points, top_mult, guard_stop=False):
+    o = saturation_outcome(points, top_mult, guard_stop)
     for k in ("ingest_max_mb_s", "saturated_at", "generator_bound_mb_s", "not_saturated_below_mb_s"):
         res[k] = o[k]
     return o
@@ -1002,7 +1039,8 @@ def run_steps(ctx, mults, warm_s, hold_s, rate_bytes_s, make_gen, points, mem_pe
                 ctx.guard.sleep(warm_s)
                 a0, p0, t_a = snapshot_cpu(ctx), read_proc_cpu(gen.pids()), time.time()
                 o0 = end_offsets(gen.topics)
-                samples, a1 = hold(ctx, hold_s, every=10.0)
+                ticks = []
+                samples, a1 = hold(ctx, hold_s, every=10.0, keep=ticks)
                 p1, t_b = read_proc_cpu(gen.pids()), time.time()
                 o1 = end_offsets(gen.topics)
                 w = gen.window(t_a, t_b)
@@ -1018,7 +1056,10 @@ def run_steps(ctx, mults, warm_s, hold_s, rate_bytes_s, make_gen, points, mem_pe
                   "p50_ms": w["p50_ms"], "p99_ms": w["p99_ms"], "errors": w["errors"], "stalls": w["stalls"],
                   "broker_cores": cpu_cores(a0, a1), "mem_mib_median": _mib(window_mem(ctx, samples, hold_s)),
                   "mem_mib_peak": _mib(max(mems)), "mem_source": mem_value(a1)[1],
-                  "gen_busy": generator_busy(p0, p1, t_b - t_a, cores), "gen_workers": len(gen.procs)}
+                  "gen_busy": generator_busy(p0, p1, t_b - t_a, cores), "gen_workers": len(gen.procs),
+                  "reports": w["reports"], "latency_samples": w["latency_samples"], "lat_max_ms": w["lat_max_ms"],
+                  "latency_bucket_pct": LATENCY_BUCKET_PCT, "cpu_source": CPU_SOURCE,
+                  "cpu_samples": cpu_sample_cores(ticks), "cpu_throttle": throttle_delta(a0, a1)}
             pt["held"], pt["failed"] = step_held(pt)
             pt["count_check"] = rate_check(f"write step x{mult} attempt {attempt}", w["ok_bytes_s"], w["ok_n_s"],
                                            o0, o1, sizes, t_b - t_a, gen.interval)
@@ -1342,12 +1383,19 @@ def cpu_cores(a_snaps, b_snaps):
     return used / 1e6 / dt
 
 
+def scenario_status(res):
+    """"ok" unless the scenario's own verdict is a fail: "not_run" when only the meter's client crashed, else "failed"."""
+    if res.get("passed") is not False:
+        return "ok"
+    return "not_run" if res.get("why") == ["run failed"] else "failed"
+
+
 def filter_cpu_modes(profile_modes, wanted):
     """The profile's modes, in the profile's order, limited to those wanted (None keeps all)."""
     return [m for m in profile_modes if wanted is None or m in wanted]
 
 
-_STATUS_RANK = {"ok": 0, "partial": 1, "stopped": 2, "error": 3}
+_STATUS_RANK = {"ok": 0, "not_run": 1, "failed": 2, "partial": 3, "stopped": 4, "error": 5}
 
 
 def merge_s5(old, new, modes):
@@ -1447,7 +1495,7 @@ def s10_saturation(ctx, res):
     workers = len(ctx.cpus["harness"])
     points, peaks = [], []
     res.update(points=points, mults=p["sat_mults"], warm_s=p["sat_warm_s"], hold_s=p["sat_hold_s"],
-               gen_workers=workers, harness_cores=workers)
+               gen_workers=workers, harness_cores=workers, producer_config=producer_settings(None))
 
     def after(gen):
         st["payload_bytes"] += gen.total()
@@ -1455,7 +1503,13 @@ def s10_saturation(ctx, res):
     try:
         run_steps(ctx, p["sat_mults"], p["sat_warm_s"], p["sat_hold_s"], lambda m: mix_bps * m,
                   lambda m: Gen(ctx, m, "random", interval_s=2.0, workers=workers), points, peaks, after)
-    finally:
+    except (DiskStop, HoldExceeded):
+        _apply_outcome(res, points, p["sat_mults"][-1], guard_stop=True)
+        raise
+    except BaseException:
+        _apply_outcome(res, points, p["sat_mults"][-1], guard_stop=False)
+        raise
+    else:
         _apply_outcome(res, points, p["sat_mults"][-1])
 
 
@@ -1483,7 +1537,13 @@ def s9_large_records(ctx, res):
     try:
         run_steps(ctx, p["large_mults"], p["large_warm_s"], p["large_hold_s"],
                   lambda m: BASE_RATE * m * RECORD_BYTES, make, points, peaks, after)
-    finally:
+    except (DiskStop, HoldExceeded):
+        _apply_outcome(res, points, p["large_mults"][-1], guard_stop=True)
+        raise
+    except BaseException:
+        _apply_outcome(res, points, p["large_mults"][-1], guard_stop=False)
+        raise
+    else:
         _apply_outcome(res, points, p["large_mults"][-1])
     res["records_sent"] = sent["n"]
 
@@ -1709,11 +1769,15 @@ def derive(m, cand):
         out["restart_max_measured_gb"] = max(g for g, _ in kills)  # the kill restart's largest point, GB of 1e9
     cleans = [r for r in rs if r["kind"] == "clean"]
     empty = [s for g, s in kills if g < 0.01]
-    if cleans and empty and cleans[-1]["gb_retained"] > 0.01:
-        # one clean point: the empty-log restart is the same either way, so it is the base
-        c = cleans[-1]
-        out["restart_seconds_clean_base"] = empty[0]
-        out["restart_seconds_clean_per_gb"] = (c["seconds"] - empty[0]) / c["gb_retained"]
+    above = [c for c in cleans if c["gb_retained"] > 0.01]
+    if above and empty:
+        if len({c["gb_retained"] for c in above}) >= 2:
+            f = fit_point([0.0] + [c["gb_retained"] for c in above], [empty[0]] + [c["seconds"] for c in above],
+                          "restart clean")
+            out["restart_seconds_clean_base"], out["restart_seconds_clean_per_gb"] = f.get("intercept"), f.get("slope")
+        else:
+            # one clean point gives no slope; the empty-log restart is the same either way, so it is the base
+            out["restart_seconds_clean_base"] = empty[0]
     out["drain_mb_s"] = sc.get("7", {}).get("drain_mb_s")
     return out
 
@@ -1741,6 +1805,58 @@ def write_items(m):
     return items
 
 
+def _commit_text(m, commit):
+    """The source line's commit words: the one commit, or the commit each stored scenario ran at."""
+    runs = {**m.get("scenarios", {}), **m.get("scenario_runs", {})}
+    by = {}
+    for k, v in runs.items():
+        if isinstance(v, dict) and v.get("harness_commit"):
+            by.setdefault(v["harness_commit"], []).append(str(k))
+    if not by:
+        return f"harness commit {commit}"
+    parts = ", ".join(f"{c} ({', '.join(sorted(ks))})" for c, ks in by.items())
+    return f"harness commits by scenario: {parts}; row written at {commit}"
+
+
+def _ingest_sentence(s10):
+    """What ingest_mb_s_max is, read from the stored scenario 10 record (also one written before the guard fix)."""
+    if s10.get("saturated_at"):
+        return "ingest_mb_s_max is the last step held before the broker saturated (scenario 10)."
+    if s10.get("status") in ("stopped", "partial") and s10.get("stopped_by") and s10.get("generator_bound_mb_s") is None:
+        return ("ingest_mb_s_max is the highest step run, not a ceiling: scenario 10 ended on a guard before the "
+                f"broker saturated ({s10['stopped_by']}).")
+    if s10.get("generator_bound_mb_s") is not None:
+        return ("ingest_mb_s_max is not the broker's ceiling: the load generator was the limit at "
+                f"{s10['generator_bound_mb_s']:.1f} MB/s (scenario 10).")
+    if s10.get("not_saturated_below_mb_s") is not None:
+        return "ingest_mb_s_max is the top step of the ladder, held; the broker did not saturate (scenario 10)."
+    return None
+
+
+def _fit_sentence(m, p, complete):
+    s8 = m.get("scenarios", {}).get("8")
+    if not s8:
+        return "Fit check (scenario 8) has not run." if complete else None
+    if s8.get("passed") is True:
+        return None
+    why = s8.get("why") or []
+    err = s8.get("run_error")
+    if "OOM kill" in why:
+        oom = s8.get("oom_and_restarts") or {}
+        roles = sorted(r for r, v in oom.items() if str(v).startswith("true")) if isinstance(oom, dict) else []
+        t = (f"Fit check (scenario 8) failed: the {' and '.join(roles) or 'a'} container was killed for memory at the "
+             f"{s8.get('mem_limit')} limit")
+        if err:
+            t += f", then the meter's own client crashed ({err})"
+        t += "."
+        if s8.get("computed_ram_mib") is not None:
+            t += f" The limit came from a computed need of {s8['computed_ram_mib']:.1f} MiB."
+        return t
+    if err:
+        return f"Fit check (scenario 8) not run: the meter's own client crashed ({err}), so there is no fit verdict."
+    return f"Fit check (scenario 8) failed: {', '.join(why)}." if why else "Fit check (scenario 8) failed."
+
+
 def build_candidate(m, cand, profile, run_folder, date, commit, provenance=None):
     p = derive(m, cand)
     reference = bool(cand["reference"])
@@ -1752,18 +1868,15 @@ def build_candidate(m, cand, profile, run_folder, date, commit, provenance=None)
     src = []
     if profile == "reduced":
         src.append("SMOKE RUN, reduced steps, not a measurement.")
-    src.append(f"Run folder {run_folder}; {date}; harness commit {commit}; profile {profile}; "
+    src.append(f"Run folder {run_folder}; {date}; {_commit_text(m, commit)}; profile {profile}; "
                f"box {cand.get('box', '4 cores, 8 GiB')}, load generator on separate cores.")
     if cand.get("note"):
         src.append(cand["note"])
     if reference:
         src.append(NATIVE_REASON)
-    s8 = m.get("scenarios", {}).get("8", {})
-    if s8.get("run_error"):
-        src.append(f"Fit check (scenario 8) not run: the meter's own client crashed ({s8['run_error']}), "
-                   "so there is no fit verdict.")
-    elif complete and not fit_passed:
-        src.append("Fit check (scenario 8) did not pass or has not run.")
+    fit_line = _fit_sentence(m, p, complete)
+    if fit_line:
+        src.append(fit_line)
     if cand.get("min_limit_mib"):
         src.append(f"This candidate's minimum memory is {cand['min_limit_mib']} MiB ({cand['min_limit_why']}); "
                    "the fit check starts the broker no lower than that.")
@@ -1771,7 +1884,11 @@ def build_candidate(m, cand, profile, run_folder, date, commit, provenance=None)
     if low:
         src.append("WARNING: fit with R2 below 0.9: " + "; ".join(low) + ".")
     src.append("CPU and ingest_mb_s_max carried over from H1 for region and HQ.")
-    if "10" not in m.get("scenarios", {}) and p["ingest_mb_s_max"] is not None:
+    if "10" in m.get("scenarios", {}):
+        ing = _ingest_sentence(m["scenarios"]["10"])
+        if ing:
+            src.append(ing)
+    elif p["ingest_mb_s_max"] is not None:
         src.append("ingest_mb_s_max is a floor (scenario 5's top step held).")
     lim = m.get("scenarios", {}).get("2", {}).get("partition_limit")
     if lim:
@@ -1787,8 +1904,14 @@ def build_candidate(m, cand, profile, run_folder, date, commit, provenance=None)
     mems = {v.get("mem_source") for k, v in m.get("scenarios", {}).items() if k in ("1", "2", "3") and v.get("mem_source")}
     if mems:
         src.append("Memory figure: " + "; ".join(sorted(mems)) + ".")
-    if p["restart_seconds_clean_base"] is not None:
-        src.append("Clean-restart base taken from the empty-log kill restart; per-GB from the single clean point.")
+    clean = [r for r in m.get("fill", {}).get("random", {}).get("restarts", [])
+             if r["kind"] == "clean" and r["gb_retained"] > 0.01]
+    if p["restart_seconds_clean_per_gb"] is not None:
+        src.append(f"Clean restart fitted on {len(clean) + 1} points.")
+    elif p["restart_seconds_clean_base"] is not None and clean:
+        c = clean[-1]
+        src.append(f"Clean restart measured once: {c['seconds']:.1f} s at {c['gb_retained']:.1f} GB retained. One point "
+                   "gives no per-GB figure, so restart_seconds_clean_per_gb is null; the base is the empty-log kill restart.")
     doc = {"name": cand["name"], "version": cand["version"], "measured": measured, "source": " ".join(src)}
     for k in BROKER_FIELDS:
         doc[k] = p[k]
@@ -1808,11 +1931,15 @@ def build_candidate(m, cand, profile, run_folder, date, commit, provenance=None)
     return doc
 
 
+def harness_commit():
+    r = sh(["git", "-C", str(ROOT), "rev-parse", "--short", "HEAD"], check=False)
+    return r.stdout.strip() or "unknown"
+
+
 def write_candidate(ctx):
     m = load_m(ctx.out)
     date = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
-    r = sh(["git", "-C", str(ROOT), "rev-parse", "--short", "HEAD"], check=False)
-    commit = r.stdout.strip() or "unknown"
+    commit = harness_commit()
     doc = build_candidate(m, ctx.cand, ctx.a.profile, str(ctx.out), date, commit, ctx.a.provisional)
     d = ctx.out / "candidates"
     d.mkdir(exist_ok=True)
@@ -1869,7 +1996,7 @@ def main(a):
                host=host_info(), max_hold_s=a.max_hold_s, mem_limit_default="8g", cpus_limit=cand.get("cpus_limit", 4))
     run.setdefault("invocations", []).append({"scenario": n, "fill_step": a.fill_step, "filler": a.filler, "started": iso()})
     runj.write_text(json.dumps(run, indent=2, default=str) + "\n")
-    res = {"started": iso(), "profile": a.profile}
+    res = {"started": iso(), "profile": a.profile, "harness_commit": harness_commit()}
     t0 = time.time()
     inv = run["invocations"][-1]
     if ctx.running():
@@ -1880,7 +2007,8 @@ def main(a):
     rc = 0
     try:
         SCENARIOS[n](ctx, res)
-        res["status"] = "ok"
+        res["status"] = scenario_status(res)
+        rc = {"ok": 0, "failed": 5, "not_run": 6}[res["status"]]
     except HoldExceeded as e:
         res.update(status="partial", stopped_by=str(e))
         print(str(e), file=sys.stderr)

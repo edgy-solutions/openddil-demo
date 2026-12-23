@@ -37,6 +37,12 @@ def parse_cpu_stat(text):
     return parse_flat_keyed(text).get("usage_usec")
 
 
+def parse_cpu_throttle(text):
+    """nr_periods, nr_throttled and throttled_usec from cpu.stat; None for a line the file does not have."""
+    d = parse_flat_keyed(text)
+    return {k: d.get(k) for k in ("nr_periods", "nr_throttled", "throttled_usec")}
+
+
 def parse_cpu_max(text):
     """(quota_us or None for 'max', period_us)."""
     q, p = text.split()
@@ -66,8 +72,9 @@ def read(container, d=None):
     d = d or cgroup_dir(container)
     ms = parse_memory_stat((d / "memory.stat").read_text())
     q, p = parse_cpu_max((d / "cpu.max").read_text())
+    cpu_text = (d / "cpu.stat").read_text()
     return {"memory_current": parse_int((d / "memory.current").read_text()),
             "anon": ms["anon"], "file": ms["file"],
-            "usage_usec": parse_cpu_stat((d / "cpu.stat").read_text()),
+            "usage_usec": parse_cpu_stat(cpu_text), **parse_cpu_throttle(cpu_text),
             "memory_max": parse_memory_max((d / "memory.max").read_text()),
             "cpu_quota_us": q, "cpu_period_us": p}

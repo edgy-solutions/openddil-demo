@@ -62,7 +62,8 @@ class FakeGen:
 
     def window(self, a, b):
         return {"ok_bytes_s": self.rate, "target_bytes_s": self.rate, "ok_n_s": self.rate / 100, "target_n_s": self.rate / 100,
-                "p50_ms": 1.0, "p99_ms": 2.0, "errors": {}, "stalls": 0}
+                "p50_ms": 1.0, "p99_ms": 2.0, "errors": {}, "stalls": 0,
+                "reports": 1, "latency_samples": 10, "lat_max_ms": 3.0}
 
     def stop(self):
         self.stopped = True
@@ -98,7 +99,7 @@ def fake_steps(monkeypatch):
     monkeypatch.setattr(measure, "end_offsets", end_offsets)
     monkeypatch.setattr(measure, "value_sizes", lambda b, a, **k: {"t1": {"mean_value_bytes": 1000.0, "sampled": 10}})
     monkeypatch.setattr(measure, "snapshot_cpu", lambda ctx: {"t": 0.0})
-    monkeypatch.setattr(measure, "hold", lambda ctx, s, every=10.0: ([(0, 3.5e8)], {"t": 60.0}))
+    monkeypatch.setattr(measure, "hold", lambda ctx, s, every=10.0, keep=None: ([(0, 3.5e8)], {"t": 60.0}))
     monkeypatch.setattr(measure, "read_proc_cpu", lambda pids: {})
     monkeypatch.setattr(measure, "window_mem", lambda ctx, samples, w: 3.5e8)
     monkeypatch.setattr(measure, "mem_value", lambda last: (3.5e8, "src"))

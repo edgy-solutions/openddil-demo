@@ -108,4 +108,7 @@ Every yardstick write step also counts what the broker stored, so a wrong rate c
   each end.
 - A mismatch, or a count that cannot be taken, makes the scenario status `error` and the exit code 2. The mismatching
   point stays in the results with `count_check.ok` false.
+- Exit codes of `measure`: 0 ok, 2 error (or bad arguments), 3 hold limit reached (`partial`), 4 disk guard (`stopped`),
+  5 the scenario's own check did not pass (`failed`, e.g. the fit check), 6 the meter's client crashed so there is no
+  verdict (`not_run`).
 - A row measured before the count was added says so in its source: "Some write steps carry no broker count".
