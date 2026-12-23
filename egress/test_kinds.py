@@ -262,7 +262,7 @@ def test_report_mode_leaves_result_counts_and_logs_without_value(ts, caplog):
     assert v.format_failures == {"date-time": 1}
     warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
     assert len(warnings) == 1
-    assert "kind=KindT path=$.ts format=date-time count=1" in caplog.text
+    assert "kind=KindT path=/properties/ts format=date-time count=1" in caplog.text
     assert ts not in caplog.text
 
 
@@ -412,3 +412,111 @@ def test_load_kinds_passes_kind_name_and_testdata_loads(tmp_path):
     v = load_kinds(tmp_path, format_mode="report")["KindT"]
     assert v.kind == "KindT"
     assert load_kinds(Path(__file__).parent / "testdata")
+
+
+# --- the pointer named is the schema's, never a record's field name (ADR-0061)
+
+NAME = "SECRET-NAME-123"
+DT = {"type": "string", "format": "date-time"}
+
+
+def _no_name(v, caplog):
+    assert NAME not in caplog.text
+    assert NAME not in repr(v.format_failures)
+    assert NAME not in repr(v._counts)
+
+
+def test_additional_properties_failure_names_the_schema_not_the_field(caplog):
+    schema = {"type": "object", "properties": {"ts": DT}, "additionalProperties": DT}
+    v = _v(schema, "report")
+    with caplog.at_level(logging.WARNING):
+        assert v({"ts": "2026-11-24T10:00:00Z", NAME: "yesterday"}) is None
+    assert v.format_failures == {"date-time": 1}
+    assert list(v._counts) == [("KindT", "/additionalProperties", "date-time")]
+    assert "path=/additionalProperties " in caplog.text
+    _no_name(v, caplog)
+
+
+def test_pattern_properties_failure_names_the_pattern_not_the_field(caplog):
+    schema = {"type": "object", "patternProperties": {"^SECRET": DT}}
+    v = _v(schema, "report")
+    with caplog.at_level(logging.WARNING):
+        assert v({NAME: "yesterday"}) is None
+    assert list(v._counts) == [("KindT", "/patternProperties/^SECRET", "date-time")]
+    assert "path=/patternProperties/^SECRET " in caplog.text
+    _no_name(v, caplog)
+
+
+def test_two_undeclared_names_share_one_schema_pointer(caplog):
+    schema = {"type": "object", "additionalProperties": DT}
+    v = _v(schema, "report")
+    v({"one": "x", "two": "y"})
+    assert v._counts == {("KindT", "/additionalProperties", "date-time"): 2}
+
+
+def test_declared_property_failure_is_named_by_its_schema_pointer(caplog):
+    schema = {"type": "object", "properties": {
+        "ts": DT, "list": {"type": "array", "items": DT}}}
+    v = _v(schema, "report")
+    with caplog.at_level(logging.WARNING):
+        v({"ts": "x", "list": ["2026-11-24T10:00:00Z", "y"]})
+    assert set(v._counts) == {("KindT", "/properties/ts", "date-time"),
+                              ("KindT", "/properties/list/items", "date-time")}
+    assert "path=/properties/ts " in caplog.text
+
+
+def test_pointer_escapes_slash_and_tilde_in_schema_keys():
+    schema = {"type": "object", "properties": {"a/b~c": DT}}
+    v = _v(schema, "report")
+    v({"a/b~c": "x"})
+    assert list(v._counts) == [("KindT", "/properties/a~1b~0c", "date-time")]
+
+
+def test_anyof_value_failing_every_branch_counts_nothing():
+    # Pinned: the format pass sees only a top-level `anyOf` error, never the
+    # `format` errors inside it, and the structural pass has no format
+    # checker, so the record is accepted and the failure is not counted.
+    schema = {"anyOf": [DT, {"type": "string", "format": "date"}]}
+    v = _v(schema, "report")
+    assert v("yesterday") is None
+    assert v.format_failures == {}
+
+
+def test_anyof_one_branch_passing_counts_nothing():
+    schema = {"anyOf": [DT, {"type": "string", "format": "date"}]}
+    v = _v(schema, "report")
+    assert v("2026-11-24") is None
+    assert v.format_failures == {}
+
+
+def test_oneof_failing_one_branch_and_passing_another_counts_nothing():
+    # No over-count: the record is valid overall and nothing is counted.
+    schema = {"oneOf": [DT, {"type": "integer"}]}
+    v = _v(schema, "report")
+    assert v(5) is None
+    assert v.format_failures == {}
+
+
+def test_oneof_failing_its_only_format_branch_counts_nothing():
+    # Pinned under-count: the only branch that fits by type fails its
+    # format, but the failure sits inside the combinator, so it is not seen.
+    schema = {"oneOf": [DT, {"type": "integer"}]}
+    v = _v(schema, "report")
+    assert v("yesterday") is None
+    assert v.format_failures == {}
+
+
+def test_load_kinds_with_a_bad_mode_raises_at_load(tmp_path, monkeypatch):
+    (tmp_path / "KindT.schema.json").write_text(json.dumps(TS_SCHEMA))
+    with pytest.raises(ValueError) as exc:
+        load_kinds(tmp_path, format_mode="strict")
+    assert "OPENDDIL_EGRESS_FORMAT_MODE" in str(exc.value)
+    monkeypatch.setenv("OPENDDIL_EGRESS_FORMAT_MODE", "loud")
+    with pytest.raises(ValueError) as exc:
+        load_kinds(tmp_path)
+    assert "'loud'" in str(exc.value)
+
+
+def test_load_kinds_with_a_bad_mode_raises_even_for_an_empty_directory(tmp_path):
+    with pytest.raises(ValueError):
+        load_kinds(tmp_path, format_mode="strict")

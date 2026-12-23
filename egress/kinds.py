@@ -109,6 +109,19 @@ def _declares_time_format(node: Any) -> bool:
     return False
 
 
+def _schema_pointer(error: Any) -> str:
+    """The RFC 6901 pointer, in the schema, of the node whose `format`
+    refused (the trailing `format` keyword is dropped). Built from the
+    schema path only: the instance path carries property names taken from
+    the record, which are content (ADR-0060), so it is never used. Under
+    `patternProperties` the path holds the pattern, which the schema
+    supplies."""
+    parts = list(error.absolute_schema_path)
+    if parts and parts[-1] == "format":
+        parts.pop()
+    return "".join("/" + str(p).replace("~", "~0").replace("/", "~1") for p in parts)
+
+
 def _first(errors) -> Any:
     return next(iter(sorted(errors, key=str)), None)
 
@@ -141,11 +154,12 @@ class KindValidator:
         for e in format_errors:
             fmt = e.validator_value
             self.format_failures[fmt] = self.format_failures.get(fmt, 0) + 1
-            key = (self.kind, e.json_path, fmt)
+            where = _schema_pointer(e)
+            key = (self.kind, where, fmt)
             n = self._counts[key] = self._counts.get(key, 0) + 1
             if _is_power_of_ten(n):
                 log.warning("format check (%s): kind=%s path=%s format=%s count=%d",
-                            self.mode, self.kind, e.json_path, fmt, n)
+                            self.mode, self.kind, where, fmt, n)
         if self.mode == "enforce" and result is None and format_errors:
             return _first(format_errors).message
         return result
