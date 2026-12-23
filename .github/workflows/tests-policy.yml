@@ -11,8 +11,7 @@ on:
     paths:
       - "policy/**"
       - ".github/workflows/tests-policy.yml"
-  pull_request:
-    branches: [ "master" ]
+  pull_request:  # every pull request, whatever its base, so a PR stacked on another branch runs these checks too
     paths:
       - "policy/**"
       - ".github/workflows/tests-policy.yml"
@@ -27,7 +26,7 @@ jobs:
   rego:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Fetch OPA and check its digest
         run: |
           set -euo pipefail

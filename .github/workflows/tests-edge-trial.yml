@@ -1,0 +1,58 @@
+name: Tests (edge trial and broker conformance)
+
+# tests/edge_trial and tests/broker_conformance are not on master yet; they arrive with demo #48 and #49. This
+# workflow runs for the first time on a PR that changes those folders and includes this file.
+# This file is not in its own path lists: listed there, the workflow started on the PR that added it, on a tree
+# without the two folders, and both jobs failed for want of them. To try a change to this file alone, start it by
+# hand (workflow_dispatch) on a branch that has the folders.
+# units: the edge-trial unit tests, no broker (the conformance tests are not collected here).
+# conformance: the pinned Redpanda in compose, the suite, teardown. A skipped test fails the job.
+on:
+  push:
+    branches: [ "master" ]
+    paths:
+      - "tests/edge_trial/**"
+      - "tests/broker_conformance/**"
+      - "scripts/broker-conformance.sh"
+  pull_request:  # every pull request, whatever its base, so a PR stacked on another branch runs these checks too
+    paths:
+      - "tests/edge_trial/**"
+      - "tests/broker_conformance/**"
+      - "scripts/broker-conformance.sh"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  units:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install pytest pyyaml confluent-kafka
+      - run: python -m pytest -q tests/edge_trial
+
+  conformance:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install -r tests/broker_conformance/requirements.txt
+      - name: Run the conformance suite
+        env:
+          PYTHON: python
+        run: |
+          set -o pipefail
+          scripts/broker-conformance.sh -- -rs 2>&1 | tee conformance.log
+      - name: Fail if any test was skipped
+        run: |
+          if tail -n 1 conformance.log | grep -qi skipped; then
+            echo "a conformance test was skipped" >&2
+            grep -i skipped conformance.log >&2
+            exit 1
+          fi

@@ -9,8 +9,7 @@ on:
     paths:
       - "gateway/**"
       - ".github/workflows/tests-gateway.yml"
-  pull_request:
-    branches: [ "master" ]
+  pull_request:  # every pull request, whatever its base, so a PR stacked on another branch runs these checks too
     paths:
       - "gateway/**"
       - ".github/workflows/tests-gateway.yml"
@@ -19,8 +18,8 @@ jobs:
   gateway-pytest:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
       - name: Install
