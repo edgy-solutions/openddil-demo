@@ -64,7 +64,12 @@ function nullableNum(v: unknown): number | null {
   return v === null || v === undefined || v === '' ? null : num(v);
 }
 
-function mapLogistics(row: Record<string, any>): LogisticsStatus {
+type RawRow = Omit<LogisticsStatus, 'is_transition' | 'is_initial'> & {
+  is_transition: boolean | string;
+  is_initial: boolean | string;
+};
+
+function mapLogistics(row: RawRow): LogisticsStatus {
   return {
     asset_id: row.asset_id,
     edge_id: row.edge_id ?? null,

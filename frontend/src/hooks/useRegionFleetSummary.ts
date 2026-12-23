@@ -51,7 +51,7 @@ interface RawPartial extends Omit<RegionFleetSummary, 'partial_count'> {
   releasability_class: string;
 }
 
-function mapRow(row: Record<string, any>): RawPartial {
+function mapRow(row: RawPartial): RawPartial {
   return {
     region_id: row.region_id,
     releasability_class: row.releasability_class ?? '',
@@ -68,7 +68,7 @@ function mapRow(row: Record<string, any>): RawPartial {
 }
 
 export function useRegionFleetSummary(): ShapeResult<RegionFleetSummary> {
-  const raw = useTableShape<RawPartial>('region_fleet_summary', mapRow);
+  const raw = useTableShape<RawPartial, RawPartial>('region_fleet_summary', mapRow);
 
   const byRegion = new Map<string, RegionFleetSummary>();
   for (const p of raw.data) {

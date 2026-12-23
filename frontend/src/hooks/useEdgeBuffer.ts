@@ -16,7 +16,13 @@ export interface EdgeBufferStatus {
   updated_at: string | null;
 }
 
-function mapEdgeBuffer(row: Record<string, any>): EdgeBufferStatus {
+// Electric returns booleans as the literal strings "t"/"f".
+type RawRow = Omit<EdgeBufferStatus, 'hq_link_severed' | 'probe_healthy'> & {
+  hq_link_severed: boolean | string;
+  probe_healthy: boolean | string;
+};
+
+function mapEdgeBuffer(row: RawRow): EdgeBufferStatus {
   return {
     bridge_group_lag: num(row.bridge_group_lag),
     // Electric returns booleans as the literal strings "t"/"f".

@@ -127,7 +127,7 @@ export function mwoComplianceByFamily(
   for (const row of cm) {
     const family = platformFamily(variantByAsset.get(row.asset_id));
     const overdue = (row.mod_status ?? []).some(
-      (m: any) => m?.state === 'MOD_STATE_OVERDUE' || m?.state === 3,
+      (m) => m?.state === 'MOD_STATE_OVERDUE' || m?.state === 3,
     );
     const entry = byFamily.get(family) ?? { total: 0, compliant: 0 };
     entry.total += 1;

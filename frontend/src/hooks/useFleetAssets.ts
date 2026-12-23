@@ -62,18 +62,23 @@ export interface FleetAsset {
   posture_since: string | null;
 }
 
-export function extractPosition(kinematics: any): { lat: number; lon: number; alt?: number } | null {
+/** The slice of a kinematics blob the position extractors read. */
+interface KinematicsJson {
+  position?: { wgs84?: Record<string, unknown>; ecef?: Record<string, unknown> };
+}
+
+export function extractPosition(kinematics: unknown): { lat: number; lon: number; alt?: number } | null {
   // Tolerant of proto-JSON variants: camelCase from the proto encoder OR
   // short keys from compose-era hand-rolled JSON. Mirrors the projector's
   // edge_assignment.extract_wgs84 logic.
-  const wgs84 = kinematics?.position?.wgs84;
+  const wgs84 = (kinematics as KinematicsJson | null | undefined)?.position?.wgs84;
   if (!wgs84 || typeof wgs84 !== 'object') return extractEcefPosition(kinematics);
-  let lat = wgs84.latitude ?? wgs84.lat;
-  let lon = wgs84.longitude ?? wgs84.lon;
+  let lat: unknown = wgs84.latitude ?? wgs84.lat;
+  let lon: unknown = wgs84.longitude ?? wgs84.lon;
   // Unwrap {unit, value} objects emitted by sensor-ingest's unit-aware
   // encoder. Mirrors projector's extract_wgs84.
-  if (lat && typeof lat === 'object' && 'value' in lat) lat = (lat as any).value;
-  if (lon && typeof lon === 'object' && 'value' in lon) lon = (lon as any).value;
+  if (lat && typeof lat === 'object' && 'value' in lat) lat = lat.value;
+  if (lon && typeof lon === 'object' && 'value' in lon) lon = lon.value;
   if (typeof lat !== 'number' || typeof lon !== 'number') return extractEcefPosition(kinematics);
   if (!Number.isFinite(lat) || !Number.isFinite(lon)) return extractEcefPosition(kinematics);
   // alt is a metres Quantity (Wgs84Position.alt); one referenced to the ground
@@ -84,16 +89,17 @@ export function extractPosition(kinematics: any): { lat: number; lon: number; al
 }
 
 // ECEF-only producers: each axis is a number or {unit, value}; metres only.
-function ecefAxis(v: any): number | null {
+function ecefAxis(v: unknown): number | null {
   if (v && typeof v === 'object') {
-    if (v.unit !== undefined && v.unit !== 'm') return null;
-    v = v.value;
+    const q = v as { unit?: unknown; value?: unknown };
+    if (q.unit !== undefined && q.unit !== 'm') return null;
+    v = q.value;
   }
   return typeof v === 'number' && Number.isFinite(v) ? v : null;
 }
 
-function extractEcefPosition(kinematics: any): { lat: number; lon: number; alt?: number } | null {
-  const ecef = kinematics?.position?.ecef;
+function extractEcefPosition(kinematics: unknown): { lat: number; lon: number; alt?: number } | null {
+  const ecef = (kinematics as KinematicsJson | null | undefined)?.position?.ecef;
   if (!ecef || typeof ecef !== 'object') return null;
   const x = ecefAxis(ecef.x);
   const y = ecefAxis(ecef.y);
@@ -103,7 +109,13 @@ function extractEcefPosition(kinematics: any): { lat: number; lon: number; alt?:
   return g ? { lat: g.lat, lon: g.lon, alt: g.h } : null;
 }
 
-function mapFleetAsset(row: Record<string, any>): FleetAsset {
+type RawRow = Omit<FleetAsset, 'position' | 'operational_state' | 'releasable_to'> &
+  OperationalState & {
+    kinematics?: unknown;
+    releasable_to?: string[] | string;
+  };
+
+function mapFleetAsset(row: RawRow): FleetAsset {
   return {
     asset_id: row.asset_id,
     platform_variant: row.platform_variant ?? null,

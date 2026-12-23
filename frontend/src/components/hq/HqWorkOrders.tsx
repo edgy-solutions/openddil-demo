@@ -19,6 +19,7 @@ import { Layers } from 'lucide-react';
 import { useAllCmState } from '../../hooks';
 import { cmStatusBadge } from '../CmStateCard';
 import { AdvisoryBadge } from '../AdvisoryBadge';
+import type { CmDiscrepancy } from '../../hooks/useCmState';
 
 const CM_RANK: Record<string, number> = {
   CONFIG_STATUS_NOT_MISSION_CAPABLE: 4,
@@ -38,8 +39,8 @@ export default function HqWorkOrders({ wanActive }: { wanActive: boolean }) {
   const items = cm.data
     .flatMap((row) =>
       [...(row.discrepancies ?? []), ...(row.manual_discrepancies ?? [])]
-        .filter((d: any) => d?.recommended_action)
-        .map((d: any, i: number) => ({
+        .filter((d: CmDiscrepancy) => d?.recommended_action)
+        .map((d: CmDiscrepancy, i: number) => ({
           key: `${row.asset_id}:${d.discrepancy_id ?? i}`,
           asset_id: row.asset_id,
           recommended_action: d.recommended_action as string,

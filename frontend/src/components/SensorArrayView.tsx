@@ -145,6 +145,11 @@ export const MRAD_CONFIG: SensorArrayConfig = {
 
 const tweenGroup = new TWEEN.Group();
 
+/** The tween's private target, read to find the tweens that animate a given mesh's scale. */
+interface TweenInternals {
+    _object: unknown;
+}
+
 function getStatusFromHealth(health: number) {
     if (health > 0.97) return { color: COLORS.critical, label: "CRITICAL", class: "bg-red-500/20 text-red-400" };
     if (health > 0.90) return { color: COLORS.warning, label: "DEGRADED", class: "bg-yellow-500/20 text-yellow-400" };
@@ -157,7 +162,7 @@ interface ElementData {
     temp: string;
     load: string;
     healthValue: number;
-    status: any;
+    status: { color: number; label: string; class: string };
     pos: [number, number, number];
     rot?: [number, number, number];
     size: [number, number, number];
@@ -369,14 +374,28 @@ function generateElements(
 //     no leaked state into the next layer.
 //   * tweenGroup only animates mesh scale + group scale-in. Both reset
 //     deterministically on depth change so re-entering a layer is clean.
-function SceneController({ currentDepth, parentId, onDrillDown, onInterrogate, isTransitioning, setIsTransitioning, faces, layers, liveTelemetry, housingSize, isPoweredOff }: any) {
+interface SceneControllerProps {
+    currentDepth: number;
+    parentId: string | null;
+    onDrillDown: (data: ElementData) => void;
+    onInterrogate: (data: ElementData | null) => void;
+    isTransitioning: boolean;
+    setIsTransitioning: (value: boolean) => void;
+    faces: FaceSpec[];
+    layers: LayerSpec[];
+    liveTelemetry: LiveElementTelemetry | undefined;
+    housingSize: [number, number, number];
+    isPoweredOff: boolean;
+}
+
+function SceneController({ currentDepth, parentId, onDrillDown, onInterrogate, isTransitioning, setIsTransitioning, faces, layers, liveTelemetry, housingSize, isPoweredOff }: SceneControllerProps) {
     const { camera } = useThree();
-    const controlsRef = useRef<any>(null);
+    const controlsRef = useRef<React.ComponentRef<typeof OrbitControls>>(null);
     const groupsRef = useRef<THREE.Group[]>([]);
     // Tracks the in-flight depth-0 camera fly-in tween so handleDrillDown
     // and the depth-change useEffect can cancel it cleanly without nuking
     // the layer scale-in or element-pop tweens.
-    const cameraFlyRef = useRef<TWEEN.Tween<any> | null>(null);
+    const cameraFlyRef = useRef<TWEEN.Tween<{ t: number }> | null>(null);
     // Deferred camera-fly timer. The fly is delayed ~250ms after a single
     // click so a follow-up dblclick can intercept and drill instead. Without
     // this delay, the camera moves on the first click, the mesh shifts on
@@ -515,7 +534,7 @@ function SceneController({ currentDepth, parentId, onDrillDown, onInterrogate, i
         const prior = selectedMeshRef.current;
         if (prior && prior !== mesh) {
             tweenGroup.getAll()
-                .filter(t => (t as any)._object === prior.scale)
+                .filter(t => (t as unknown as TweenInternals)._object === prior.scale)
                 .forEach(t => tweenGroup.remove(t));
             prior.scale.set(1, 1, 1);
         }
@@ -531,7 +550,7 @@ function SceneController({ currentDepth, parentId, onDrillDown, onInterrogate, i
         // the new tween effectively starting and ending at the same
         // value.
         tweenGroup.getAll()
-            .filter(t => (t as any)._object === mesh.scale)
+            .filter(t => (t as unknown as TweenInternals)._object === mesh.scale)
             .forEach(t => tweenGroup.remove(t));
         mesh.scale.set(1, 1, 1);
         // Uniform 1.4x — more visible than the prior {1.2, 1.2, 2}
@@ -608,7 +627,7 @@ function SceneController({ currentDepth, parentId, onDrillDown, onInterrogate, i
         const prior = selectedMeshRef.current;
         if (prior) {
             tweenGroup.getAll()
-                .filter(t => (t as any)._object === prior.scale)
+                .filter(t => (t as unknown as TweenInternals)._object === prior.scale)
                 .forEach(t => tweenGroup.remove(t));
             prior.scale.set(1, 1, 1);
             selectedMeshRef.current = null;
@@ -618,7 +637,7 @@ function SceneController({ currentDepth, parentId, onDrillDown, onInterrogate, i
         // the depth change. No camera tween — depth-change useEffect
         // handles the camera hard-snap atomically.
         tweenGroup.getAll()
-            .filter(t => (t as any)._object === mesh.scale)
+            .filter(t => (t as unknown as TweenInternals)._object === mesh.scale)
             .forEach(t => tweenGroup.remove(t));
         mesh.scale.set(1, 1, 1);
         new TWEEN.Tween(mesh.scale, tweenGroup)
@@ -644,7 +663,7 @@ function SceneController({ currentDepth, parentId, onDrillDown, onInterrogate, i
         const prior = selectedMeshRef.current;
         if (prior) {
             tweenGroup.getAll()
-                .filter(t => (t as any)._object === prior.scale)
+                .filter(t => (t as unknown as TweenInternals)._object === prior.scale)
                 .forEach(t => tweenGroup.remove(t));
             prior.scale.set(1, 1, 1);
             selectedMeshRef.current = null;
@@ -730,7 +749,7 @@ function HousingMesh({ size }: { size: [number, number, number] }) {
     );
 }
 
-function ElementMesh({ data, onSelect, onDrillDown }: { data: ElementData, onSelect: any, onDrillDown: any }) {
+function ElementMesh({ data, onSelect, onDrillDown }: { data: ElementData, onSelect(data: ElementData, mesh: THREE.Mesh | null): void, onDrillDown(data: ElementData, mesh: THREE.Mesh | null): void }) {
     const meshRef = useRef<THREE.Mesh>(null);
 
     // Memoize the wireframe EdgesGeometry. Without this, every React

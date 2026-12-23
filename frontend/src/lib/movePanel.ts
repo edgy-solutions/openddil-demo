@@ -270,7 +270,7 @@ export interface DeferredTask {
 }
 
 export function deferredMaintenance(
-  discrepancies: Array<Record<string, any>>,
+  discrepancies: Array<Record<string, unknown>>,
   asOfMs: number,
 ): { items: DeferredTask[]; note: string } {
   const items: DeferredTask[] = [];

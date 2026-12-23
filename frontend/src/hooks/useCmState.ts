@@ -6,6 +6,20 @@
 // names (see ADR-0018). discrepancies / manual_discrepancies are separate
 // jsonb lists (ADR-0009): analyzer-rebuilt vs human-raised.
 import { useTableShape, sqlLiteral, type ShapeResult } from './electric';
+import type { AdvisoryProvenance } from '../lib/valueBasis';
+import type { ManualDiscrepancy } from '../lib/cmReport';
+
+/** An installed part or applied mod: a record whose keys vary by producer. */
+export type CmRecord = { [k: string]: string | number | null | undefined };
+
+/** A discrepancy; the producers carry more keys than the ones named here. */
+export interface CmDiscrepancy {
+  discrepancy_id?: string;
+  description?: string;
+  recommended_action?: string;
+  advisory_provenance?: AdvisoryProvenance | null;
+  [k: string]: unknown;
+}
 
 export interface CmState {
   asset_id: string;
@@ -17,13 +31,13 @@ export interface CmState {
   last_alerted_status: string | null;
   as_of: string | null;
   last_observed_at: string | null;
-  installed: any[];
-  mod_status: any[];
-  discrepancies: any[];
-  manual_discrepancies: any[];
+  installed: CmRecord[];
+  mod_status: CmRecord[];
+  discrepancies: CmDiscrepancy[];
+  manual_discrepancies: ManualDiscrepancy[];
 }
 
-function mapCmState(row: Record<string, any>): CmState {
+function mapCmState(row: CmState): CmState {
   return {
     asset_id: row.asset_id,
     baseline_id: row.baseline_id ?? null,

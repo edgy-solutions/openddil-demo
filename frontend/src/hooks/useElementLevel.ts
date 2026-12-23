@@ -116,7 +116,7 @@ function sendDelete(params: ElementLevelParams, keepalive: boolean) {
   }
 }
 
-function mapRow(r: Record<string, any>): ElementRow {
+function mapRow(r: ElementRow): ElementRow {
   const n = (v: unknown) => (v == null || v === '' ? null : num(v));
   return {
     element_path: String(r.element_path),
@@ -172,7 +172,7 @@ export function useElementLevel(req: ElementLevelRequest): ElementRow[] {
     };
   }, [ctl]);
 
-  return useMemo(() => ((data ?? []) as Record<string, any>[]).map(mapRow), [data]);
+  return useMemo(() => ((data ?? []) as unknown as ElementRow[]).map(mapRow), [data]);
 }
 
 /** The open non-root levels after drilling into `path`. Levels on the path (the path, its

@@ -21,7 +21,7 @@ export interface CapabilityStore {
   interrupt_other_activities?: boolean;
   simulated?: boolean;
   /** Anything else the customer message carries gets passed through. */
-  [k: string]: any;
+  [k: string]: unknown;
 }
 
 export interface CapabilityState {
@@ -35,7 +35,7 @@ export interface CapabilityState {
   updated_at: string;
 }
 
-function mapCapabilityState(row: Record<string, any>): CapabilityState {
+function mapCapabilityState(row: CapabilityState): CapabilityState {
   return {
     asset_id: row.asset_id,
     capabilities: row.capabilities ?? [],

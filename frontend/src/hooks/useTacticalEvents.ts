@@ -23,10 +23,10 @@ export interface TacticalEvent {
   severityBand?: SeverityBand;
   time: string;
   /** the CloudEvent `data` payload. */
-  data: Record<string, any>;
+  data: Record<string, unknown>;
 }
 
-function mapEvent(row: Record<string, any>): TacticalEvent {
+function mapEvent(row: TacticalEvent): TacticalEvent {
   const severity: string | null = row.severity ?? null;
   const { axis, band } = classifySeverity(severity);
   return {

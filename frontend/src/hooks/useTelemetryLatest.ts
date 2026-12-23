@@ -19,6 +19,13 @@ export interface Quantity {
  *  its own column on telemetry_latest_state. Producers that don't fill
  *  the field (legacy DIS, capability-only assets) leave all five fields
  *  null; the GROUND DIAGNOSTICS panel renders "—" per missing axis. */
+/** The sustainment block as far as the SPA reads it; the producer may carry more. */
+export interface Sustainment {
+  thermal?: { component_temperature?: { value?: number } };
+  uptime_hours?: number;
+  [k: string]: unknown;
+}
+
 export interface OperationalState {
   /** POWER_STATE_OFF / STANDBY / OPERATE / MAINTENANCE / SHUTTING_DOWN /
    *  POWER_STATE_UNSPECIFIED. Stored as the proto's enum-name string so
@@ -46,11 +53,11 @@ export interface TelemetryLatest {
   callsign: string | null;
   force_id: string | null;
   /** Nested KinematicState proto (position/velocity/attitude). */
-  kinematics: Record<string, any> | null;
+  kinematics: Record<string, unknown> | null;
   /** Nested SustainmentMetrics proto (thermal/power/fluids/...). */
-  sustainment: Record<string, any> | null;
+  sustainment: Sustainment | null;
   /** Nested Provenance proto (producer_id/source_protocol/...). */
-  provenance: Record<string, any>;
+  provenance: Record<string, unknown>;
   last_sample_at: string | null;
   schema_revision: number;
   /** Phase 5: OperationalState 3-axis breakout. Always present on the
@@ -64,7 +71,9 @@ export interface TelemetryLatest {
   posture_since: string | null;
 }
 
-function mapTelemetry(row: Record<string, any>): TelemetryLatest {
+type RawRow = Omit<TelemetryLatest, 'operational_state'> & OperationalState;
+
+function mapTelemetry(row: RawRow): TelemetryLatest {
   return {
     asset_id: row.asset_id,
     platform_variant: row.platform_variant ?? null,

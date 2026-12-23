@@ -12,7 +12,9 @@ function nullableNum(v: unknown): number | null {
   return v === null || v === undefined || v === '' ? null : num(v);
 }
 
-function mapLinkStatus(row: Record<string, any>): LinkStatusRow {
+type RawRow = Omit<LinkStatusRow, 'declared_idle'> & { declared_idle: boolean | string };
+
+function mapLinkStatus(row: RawRow): LinkStatusRow {
   return {
     id: String(row.id),
     link_state: String(row.link_state ?? ''),

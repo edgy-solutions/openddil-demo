@@ -49,7 +49,7 @@ function _parseJsonbCol<T>(value: unknown, fallback: T): T {
   return value as T;
 }
 
-function mapRow(row: Record<string, any>): AssetElementTelemetryRow {
+function mapRow(row: AssetElementTelemetryRow): AssetElementTelemetryRow {
   return {
     asset_id: row.asset_id,
     platform_variant: row.platform_variant ?? '',

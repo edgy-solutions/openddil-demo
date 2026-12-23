@@ -71,7 +71,7 @@ export interface MemberInput {
   declared: LedgerDeclared;
   fires: LedgerFire[];
   resupplies: MemberResupply[];
-  discrepancies: Array<Record<string, any>>;
+  discrepancies: Array<Record<string, unknown>>;
   episode: Episode | null;
   logistics: { overall_severity: string; computed_at: string | null } | null;
   fleet: MemberFleet | null;

@@ -16,6 +16,7 @@
 import { useState } from 'react';
 import { ShieldAlert, ChevronRight, Wrench, Package } from 'lucide-react';
 import type { CmState } from '../hooks';
+import type { CmDiscrepancy, CmRecord } from '../hooks/useCmState';
 import { SyncingNotice } from './SyncingNotice';
 import { AdvisoryBadge } from './AdvisoryBadge';
 
@@ -78,7 +79,7 @@ function lifecycleLabel(lifecycle: string): string {
 // as "(unverified)" so the operator sees the slot AND understands why
 // it's also showing up in the discrepancies list.
 
-function partLabel(p: any): string {
+function partLabel(p: CmRecord | string | null | undefined): string {
   if (p == null) return 'part';
   if (typeof p === 'string') return p;
   // InstalledCi proto: slot_id + ci_id + installed_at.
@@ -107,14 +108,14 @@ const MOD_STATE_NAMES: Record<number, string> = {
   5: 'WAIVED',
 };
 
-function modStateLabel(state: any): string {
+function modStateLabel(state: string | number | null | undefined): string {
   if (state == null || state === '') return '';
   if (typeof state === 'number') return MOD_STATE_NAMES[state] ?? `STATE_${state}`;
   // Name string already -- strip the MOD_STATE_ prefix for terse display.
   return String(state).replace(/^MOD_STATE_/, '');
 }
 
-function modLabel(m: any): string {
+function modLabel(m: CmRecord | string | null | undefined): string {
   if (m == null) return 'mod';
   if (typeof m === 'string') return m;
   // ModCompliance proto: mod_id + state + (sometimes) status field.
@@ -200,7 +201,7 @@ export default function CmStateCard({ cm, isLoading = false }: { cm: CmState | n
               </button>
               {expandedInstalled && (
                 <div className="mt-1 mb-2 space-y-1 text-[11px] max-h-32 overflow-y-auto pr-1">
-                  {installed.map((p: any, i: number) => (
+                  {installed.map((p, i) => (
                     <div key={p.slot_id ?? p.slotId ?? p.part_id ?? p.identifier ?? p.id ?? i}
                          className="border-l-2 border-cyan-700 pl-2 py-0.5 text-slate-300">
                       {partLabel(p)}
@@ -223,7 +224,7 @@ export default function CmStateCard({ cm, isLoading = false }: { cm: CmState | n
               </button>
               {expandedMods && (
                 <div className="mt-1 mb-2 space-y-1 text-[11px] max-h-32 overflow-y-auto pr-1">
-                  {modStatus.map((m: any, i: number) => (
+                  {modStatus.map((m, i) => (
                     <div key={m.mod_id ?? m.modId ?? m.identifier ?? m.id ?? i}
                          className="border-l-2 border-amber-700 pl-2 py-0.5 text-slate-300">
                       {modLabel(m)}
@@ -246,7 +247,7 @@ export default function CmStateCard({ cm, isLoading = false }: { cm: CmState | n
 
           {expanded && (
             <div className="mt-2 space-y-1 text-[11px] max-h-48 overflow-y-auto pr-1">
-              {[...discrepancies, ...manual].map((d: any, i: number) => (
+              {[...discrepancies, ...manual].map((d: CmDiscrepancy, i) => (
                 <div key={d.discrepancy_id ?? i} className="border-l-2 border-slate-600 pl-2 py-0.5">
                   <div className="text-slate-300">{d.description ?? d.discrepancy_id ?? 'discrepancy'}</div>
                   {d.recommended_action && (

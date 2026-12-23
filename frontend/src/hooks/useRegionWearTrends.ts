@@ -37,13 +37,15 @@ export interface RegionWearTrends {
   partial_count: number;
 }
 
-function mapRow(row: Record<string, any>): RegionWearTrends {
-  const raw = (row.components ?? []) as Array<Record<string, any>>;
+type RawRow = Omit<RegionWearTrends, 'components'> & { components?: Array<Record<string, unknown>> };
+
+function mapRow(row: RawRow): RegionWearTrends {
+  const raw = row.components ?? [];
   return {
     region_id: row.region_id,
     components: raw.map((c) => ({
-      component_id: c.component_id ?? c.componentId ?? '',
-      unit: c.unit ?? '',
+      component_id: (c.component_id ?? c.componentId ?? '') as string,
+      unit: (c.unit ?? '') as string,
       mean_rul_remaining: num(c.mean_rul_remaining ?? c.meanRulRemaining),
       asset_count: num(c.asset_count ?? c.assetCount),
     })),
@@ -54,7 +56,7 @@ function mapRow(row: Record<string, any>): RegionWearTrends {
 }
 
 export function useRegionWearTrends(): ShapeResult<RegionWearTrends> {
-  const raw = useTableShape<RegionWearTrends>('region_wear_trends', mapRow);
+  const raw = useTableShape<RegionWearTrends, RawRow>('region_wear_trends', mapRow);
 
   const byRegion = new Map<string, RegionWearTrends>();
   for (const p of raw.data) {
