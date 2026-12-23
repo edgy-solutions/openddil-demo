@@ -32,10 +32,21 @@ describe('scopeMode', () => {
 
 // --- element-tree walk for wiring tests -------------------------------------
 
-function findByType(node: any, type: string): any {
+/** A rendered element as the wiring tests walk it: just the parts they read. */
+interface TestElement {
+  type?: unknown;
+  props?: {
+    children?: unknown;
+    onChange?: (event: { target: { value: string } }) => void;
+    onClick?: () => void;
+  };
+}
+
+function findByType(node: unknown, type: string): TestElement | null {
   if (!node || typeof node !== 'object') return null;
-  if (node.type === type) return node;
-  const children = node.props?.children;
+  const el = node as TestElement;
+  if (el.type === type) return el;
+  const children = el.props?.children;
   if (Array.isArray(children)) {
     for (const c of children) {
       const found = findByType(c, type);
@@ -115,7 +126,7 @@ describe('ScopeControl labelOf', () => {
     expect(html).toContain('value="edge-01"');
     expect(html).toContain('>FOB ALPHA · edge-01</option>');
     expect(html).toContain('>FOB ALPHA · edge-02</option>');
-    findByType(ScopeControl(props), 'select').props.onChange({ target: { value: 'edge-02' } });
+    findByType(ScopeControl(props), 'select')!.props!.onChange!({ target: { value: 'edge-02' } });
     expect(onSelect).toHaveBeenCalledWith('edge-02');
   });
 });
@@ -132,10 +143,10 @@ describe('ScopeControl onSelect wiring', () => {
       selected: null,
       onSelect,
       emptyText: 'no edges observed yet',
-    } as any);
+    });
     const select = findByType(tree, 'select');
     expect(select).toBeTruthy();
-    select.props.onChange({ target: { value: 'edge-02' } });
+    select!.props!.onChange!({ target: { value: 'edge-02' } });
     expect(onSelect).toHaveBeenCalledWith('edge-02');
   });
 
@@ -148,10 +159,10 @@ describe('ScopeControl onSelect wiring', () => {
       selected: 'region-a',
       onSelect,
       emptyText: 'no regions observed yet',
-    } as any);
+    });
     const select = findByType(tree, 'select');
     expect(select).toBeTruthy();
-    select.props.onChange({ target: { value: 'region-b' } });
+    select!.props!.onChange!({ target: { value: 'region-b' } });
     expect(onSelect).toHaveBeenCalledWith('region-b');
   });
 });

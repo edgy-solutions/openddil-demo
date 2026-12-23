@@ -85,7 +85,7 @@ describe('ringColor — opposing/neutral with junk severity values', () => {
       .toBe(COLOR_OPPOSING);
   });
   it('NEUTRAL + junk severity = slate', () => {
-    expect(ringColor('garbage' as any, 'FORCE_NEUTRAL')).toBe(COLOR_NEUTRAL);
+    expect(ringColor('garbage', 'FORCE_NEUTRAL')).toBe(COLOR_NEUTRAL);
   });
 });
 

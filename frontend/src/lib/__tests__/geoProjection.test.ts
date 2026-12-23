@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { ecefToWgs84, makeProjection } from '../geoProjection';
+import type { Fob } from '../../deployment';
 
 const A = 6378137;
 const F = 1 / 298.257223563;
@@ -45,7 +46,7 @@ describe('ecefToWgs84', () => {
 });
 
 describe('makeProjection fallback centre', () => {
-  const fob = (lat: number, lon: number) => ({ lat, lon }) as any;
+  const fob = (lat: number, lon: number) => ({ lat, lon }) as unknown as Fob;
   const pts = [{ lat: 10, lon: 20 }, { lat: 20, lon: 40 }];
   it('centres on the fallback mean when there are no fobs', () => {
     expect(makeProjection([], 80, pts).center).toEqual({ lat: 15, lon: 30 });
