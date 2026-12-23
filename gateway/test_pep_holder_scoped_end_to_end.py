@@ -182,3 +182,55 @@ def test_stewards_with_no_holds_are_not_admitted_to_a_held_label(
     holder = {"allowed_nations": ["ATL"], "holds": {H: ["H1"]}, "role": HOLDER}
     assert pep._admitted_keys(pep._viewer(holder)) == [key]  # the row is readable by a hold
     assert pep._admitted_keys(pep._viewer(steward)) == []
+
+
+# --- 8. central removes one holder only -----------------------------------------
+def test_with_two_holders_the_central_role_removes_the_stewards_own_value_leaving_the_other(
+        two_holders):
+    """The other direction from the steward's: the central role removes H1, which the steward
+    holds, and keeps H2. It is a central widening, never a holder one."""
+    status, out = _amend(two_holders, "steward-c", dims={H: ["H2"]}, reason="H1 left")
+    assert status == 201, out
+    [rec] = _intake_calls(INTAKE_PATH)
+    assert rec["dims"] == {H: ["H2"]} and rec["authority"] == {H: "central"}
+    assert out["amended"]["authority"] == {H: "central"}
+
+
+# --- 9. the default declare roles ----------------------------------------------
+@pytest.fixture
+def default_roles(door, monkeypatch, tmp_path):
+    """The adopted file's shape, two holders, but with its widening roles renamed to roles that
+    the DEFAULT arrivals roles name; pep.ARRIVALS_DECLARE_ROLES is left as the code sets it."""
+    pep = state["pep"]
+    pol = json.loads(FILE.read_text())
+    dim = pol["policy"]["dimensions"][1]
+    dim["vocabulary"].append("H2")
+    dim["widen_roles"], dim["holder_widen_roles"] = ["supervisor"], ["regional-operator"]
+    _arrange(pep, monkeypatch, pol, ["H1", "H2"], {H: ["H1"]}, tmp_path)
+    monkeypatch.setitem(ENT, "steward-h", (["ATL"], "regional-operator"))
+    monkeypatch.setitem(ENT, "steward-c", (["ATL"], "supervisor"))
+    yield door
+    state.pop("stewards", None)
+
+
+def test_the_default_declare_roles_let_a_steward_and_a_central_role_through_gate_and_door(
+        default_roles):
+    assert {"regional-operator", "supervisor"} <= state["pep"].ARRIVALS_DECLARE_ROLES
+    status, out = _amend(default_roles, "steward-h", dims={H: ["H2"]}, reason="H1 left")
+    assert status == 201, out
+    assert _intake_calls(INTAKE_PATH)[0]["authority"] == {H: "holder"}
+    state["pep"]._amend_pending.clear()
+    status, out = _declare_dims(default_roles, "steward-c", dims={H: []})
+    assert status == 201, out
+    assert _intake_calls(INTAKE_PATH)[1]["authority"] == {H: "central"}
+
+
+def test_known_gap_the_default_declare_roles_do_not_name_the_adopted_files_stewards(door):
+    """KNOWN GAP: the adopted file names `holder-steward` and `rights-steward` as its widening
+    roles, but the default OPENDDIL_ARRIVALS_DECLARE_ROLES names neither, so with the default
+    both are refused at the gate and can never widen. The default should include them (or the
+    file should name roles the default has). Test 6 pins the refusal; this pins the cause."""
+    pol = load_policy(str(FILE))
+    file_roles = set(pol.widen_roles[H]) | set(pol.holder_widen_roles[H])
+    assert file_roles == {HOLDER, CENTRAL}
+    assert file_roles - state["pep"].ARRIVALS_DECLARE_ROLES == file_roles
