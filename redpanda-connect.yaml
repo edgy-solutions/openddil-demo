@@ -11,6 +11,7 @@ input:
 output:
   kafka:
     addresses:
-      - toxiproxy:8474
+      # compose mounts the per-edge files (redpanda-connect-edge-0N.yaml)
+      - toxiproxy:18400
     topic: "${! meta(\"kafka_topic\") }"
     max_retries: 0

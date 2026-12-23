@@ -12,7 +12,7 @@ You are an AI agent working on the `openddil-demo` repository. This repository h
 
 2. **Simulation & Orchestration**:
    - `docker-compose.yml` sets up `redpanda-edge`, `redpanda-hq`, `postgres-hq`, `electric-sync`, `toxiproxy`, and `redpanda-connect`.
-   - Network simulation is driven by Toxiproxy (port 8474 for proxy, 8475 for control API).
+   - Network simulation is driven by Toxiproxy (control API on 8475; one proxy per edge uplink, on 18400 to 18402).
    - The LTAMDS Simulator generates 10Hz telemetry and exposes an anomaly trigger endpoint.
 
 3. **Backend Agents**:

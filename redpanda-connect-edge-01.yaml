@@ -14,6 +14,6 @@ input:
 output:
   kafka:
     addresses:
-      - toxiproxy:8474
+      - toxiproxy:18400
     topic: "${! meta(\"kafka_topic\") }"
     max_retries: 0

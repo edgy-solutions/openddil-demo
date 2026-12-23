@@ -192,17 +192,16 @@ item: add it here, even if it isn't a test-runner item.
    `WindowedTelemetry` proto gained `provenance = 21` in §A; the
    end-to-end exercise of that path is the new follow-up #11.
 
-8. **Per-edge UI link toggle wiring.** The existing UI link toggle in
-   the HQ header drives a single toxiproxy proxy (`hq-link` on 8474),
-   which all three 6a edge-hq-bridges write through. Per-edge
-   severability ("sever edge-02's bridge only") needs per-edge HQ
-   broker listeners — Redpanda advertises ONE address, so multiple
-   proxies don't actually achieve independent sever today (the same
-   Phase 4c.5 convincing-fake failure mode applied one tier up). Wire
-   the UI control surface for per-edge severance once the broker side
-   supports it. Pairs with multi-edge `edge_buffer_monitor` (per-edge
-   `bridge-group-edge-NN` lag) — they're the same demo capability seen
-   from two angles. 6c rewire scope.
+8. **Per-edge UI link toggle wiring.** Delivered at the transport
+   level: compose runs one toxiproxy proxy per uplink (`uplink-edge-01`
+   to `-03` on 18400-18402), each fronting its own redpanda-hq listener,
+   so one edge can be severed on its own (`sever_uplink(edge_id)` in
+   `_ui_helpers.py`). Tests 32/33 sever and restore all three uplinks,
+   because HQ freezes only when every link it monitors is down. The
+   remaining work is the UI control surface for per-edge severance and
+   multi-edge `edge_buffer_monitor` (per-edge `bridge-group-edge-NN`
+   lag) — the same demo capability seen from two angles. 6c rewire
+   scope.
 
 9. **HTTP diagnostic input attribution.** The `redpanda-connect-01` DIS
    mapper accepts diagnostic JSON on port 9999 (single-instance, host-
