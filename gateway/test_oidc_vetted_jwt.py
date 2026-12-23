@@ -248,12 +248,9 @@ def test_an_aud_that_is_not_a_string_or_list_of_strings_is_refused_as_an_auth_er
         oidc.verify_service_token(svc(rsa_key, aud=aud), audience=SVC_AUD)
 
 
-@pytest.mark.parametrize("aud", [123, True, 1.5])
-def test_known_gap_a_scalar_non_string_aud_escapes_as_a_type_error(env, rsa_key, aud):
-    """KNOWN GAP: it should be refused as an AuthError like every other bad `aud`. Today the
-    refusal path in `_verify` runs `list(aud or [])` on the number and raises TypeError, which
-    a caller that catches only AuthError would not turn into a 401."""
-    with pytest.raises(TypeError):
+@pytest.mark.parametrize("aud", [123, True, 1.5, {"a": 1}])
+def test_a_non_string_aud_is_refused_as_an_auth_error(env, rsa_key, aud):
+    with pytest.raises(oidc.AuthError, match="audience"):
         oidc.verify_id_token(mint(rsa_key, aud=aud))
 
 

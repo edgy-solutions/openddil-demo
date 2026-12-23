@@ -393,7 +393,14 @@ def _verify(token: str, *, audience: str, require: list[str]) -> tuple[dict, dic
         raise AuthError("token signature does not verify") from exc
     except jwt.InvalidAudienceError as exc:
         aud = unverified.get("aud")
-        aud = [aud] if isinstance(aud, str) else list(aud or [])
+        # `aud` is unverified and may be any JSON shape; never convert it
+        # with anything that can raise here, or the refusal is lost.
+        if isinstance(aud, list):
+            aud = list(aud)
+        elif aud is None:
+            aud = []
+        else:
+            aud = [aud]
         raise AuthError(f"audience {aud!r} does not include {audience!r}") from exc
     except jwt.InvalidIssuerError as exc:
         raise AuthError(f"issuer mismatch: token says {unverified.get('iss')!r}") from exc
