@@ -382,8 +382,15 @@ def _pid_gone(pid):
     return state in ("Z", "X", "x")
 
 
-def _run_real_timeout(tmp_path, monkeypatch, print_first):
-    """Run the real run_one on a script that hangs, with one child that sleeps."""
+# Long enough for a loaded machine to start the script and its child before
+# the kill. The kill is SIGKILL to the whole group, so once run_one returns
+# nothing can still write the pid file: waiting for it afterwards would not
+# help, and a script killed before it wrote the pid is a too-short window.
+REAL_TIMEOUT_S = 3
+
+
+def _hang_script(tmp_path, print_first):
+    """Write a script that hangs, with one child that sleeps; return the pid file."""
     pid_file = tmp_path / "child.pid"
     lines = ["import subprocess, sys, time"]
     if print_first:
@@ -391,17 +398,37 @@ def _run_real_timeout(tmp_path, monkeypatch, print_first):
     lines += [
         "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'],",
         "                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)",
-        f"open({str(pid_file)!r}, 'w').write(str(child.pid))",
+        # written whole or not at all, so a kill mid-write leaves no empty file
+        f"open({str(pid_file) + '.part'!r}, 'w').write(str(child.pid))",
+        f"import os; os.replace({str(pid_file) + '.part'!r}, {str(pid_file)!r})",
         "time.sleep(60)",
     ]
     (tmp_path / "hang_test.py").write_text("\n".join(lines) + "\n")
+    return pid_file
+
+
+def _kill_left_over(pid_file, pid):
+    if pid is None and pid_file.exists():
+        pid = int(pid_file.read_text() or 0) or None
+    if pid:
+        try:
+            os.kill(pid, 9)
+        except ProcessLookupError:
+            pass
+
+
+def _run_real_timeout(tmp_path, monkeypatch, print_first):
+    """Run the real run_one on a script that hangs, with one child that sleeps."""
+    pid_file = _hang_script(tmp_path, print_first)
     monkeypatch.setattr(run_all, "HERE", tmp_path)
     pid = None
     try:
         t0 = time.monotonic()
-        result = run_all.run_one("hang_test.py", timeout_s=1)
+        result = run_all.run_one("hang_test.py", timeout_s=REAL_TIMEOUT_S)
         elapsed = time.monotonic() - t0
-        assert pid_file.exists()
+        assert pid_file.exists(), (
+            f"the script was killed before it started its child: the machine "
+            f"took over {REAL_TIMEOUT_S}s to start it")
         pid = int(pid_file.read_text())
         deadline = time.monotonic() + 5
         while not _pid_gone(pid) and time.monotonic() < deadline:
@@ -410,13 +437,7 @@ def _run_real_timeout(tmp_path, monkeypatch, print_first):
         assert elapsed < 20
         return result
     finally:
-        if pid is None and pid_file.exists():
-            pid = int(pid_file.read_text() or 0) or None
-        if pid:
-            try:
-                os.kill(pid, 9)
-            except ProcessLookupError:
-                pass
+        _kill_left_over(pid_file, pid)
 
 
 @pytest.mark.skipif(os.name == "nt", reason="process groups differ on Windows")
@@ -424,7 +445,7 @@ def test_run_one_real_timeout_kills_children_and_keeps_last_line(tmp_path, monke
     script, verdict, msg = _run_real_timeout(tmp_path, monkeypatch, print_first=True)
     assert script == "hang_test.py"
     assert verdict == "TIMEOUT"
-    assert "exceeded 1s and was killed with its children" in msg
+    assert f"exceeded {REAL_TIMEOUT_S}s and was killed with its children" in msg
     assert "last output: started" in msg
 
 
@@ -432,5 +453,44 @@ def test_run_one_real_timeout_kills_children_and_keeps_last_line(tmp_path, monke
 def test_run_one_real_timeout_with_no_output(tmp_path, monkeypatch):
     _, verdict, msg = _run_real_timeout(tmp_path, monkeypatch, print_first=False)
     assert verdict == "TIMEOUT"
-    assert "exceeded 1s and was killed with its children" in msg
+    assert f"exceeded {REAL_TIMEOUT_S}s and was killed with its children" in msg
     assert msg.endswith("no output at all")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="process groups differ on Windows")
+def test_main_writes_timeout_for_a_real_timed_out_scenario(tmp_path, monkeypatch):
+    # The real run_one's timeout branch, through main and the written record.
+    # run_one's default timeout is bound when the module loads, so main's call
+    # is wrapped to pass the short one; everything else is main's own path.
+    scripts = tmp_path / "scripts"
+    out = tmp_path / "out"
+    scripts.mkdir()
+    out.mkdir()
+    pid_file = _hang_script(scripts, print_first=True)
+    monkeypatch.setattr(run_all, "HERE", scripts)
+    monkeypatch.setattr(run_all, "wait_for_pipeline_ready", lambda: True)
+    monkeypatch.setattr(run_all, "discover", lambda: ["hang_test.py"])
+    real_one = run_all.run_one
+    monkeypatch.setattr(run_all, "run_one",
+                        lambda script: real_one(script, timeout_s=REAL_TIMEOUT_S))
+
+    def fake_versions_run(cmd, cwd):
+        raise FileNotFoundError("none")
+    monkeypatch.setattr(rr, "run", fake_versions_run)
+    monkeypatch.setenv("HERO_RUN_RECORD_DIR", str(out))
+    try:
+        assert run_all.main() == 1
+    finally:
+        _kill_left_over(pid_file, None)
+    recs, _ = records(out)
+    assert len(recs) == 1
+    rec = recs[0]
+    assert rec["exit_code"] == 1
+    assert rec["counts"] == {"PASS": 0, "SKIP": 0, "FAIL": 0, "TIMEOUT": 1, "NOT_RUN": 0}
+    (entry,) = rec["tests"]
+    assert entry["name"] == "hang_test.py"
+    assert entry["outcome"] == "TIMEOUT"
+    assert entry["skip_reason"] is None
+    assert f"exceeded {REAL_TIMEOUT_S}s and was killed with its children" in entry["last_line"]
+    assert "last output: started" in entry["last_line"]
+    assert entry["duration_s"] >= REAL_TIMEOUT_S - 0.5
