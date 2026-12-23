@@ -14,11 +14,6 @@ export interface Quantity {
   unit: string;
 }
 
-/** Phase 5: operational_state 3-axis posture (ADR-0026). Mirrors the
- *  EntityTelemetryEvent.operational_state proto fields, with each axis as
- *  its own column on telemetry_latest_state. Producers that don't fill
- *  the field (legacy DIS, capability-only assets) leave all five fields
- *  null; the GROUND DIAGNOSTICS panel renders "—" per missing axis. */
 /** The sustainment block as far as the SPA reads it; the producer may carry more. */
 export interface Sustainment {
   thermal?: { component_temperature?: { value?: number } };
@@ -26,6 +21,11 @@ export interface Sustainment {
   [k: string]: unknown;
 }
 
+/** operational_state 3-axis posture (ADR-0026). Mirrors the
+ *  EntityTelemetryEvent.operational_state proto fields, with each axis as
+ *  its own column on telemetry_latest_state. Producers that don't fill
+ *  the field (legacy DIS, capability-only assets) leave all five fields
+ *  null; the GROUND DIAGNOSTICS panel renders "—" per missing axis. */
 export interface OperationalState {
   /** POWER_STATE_OFF / STANDBY / OPERATE / MAINTENANCE / SHUTTING_DOWN /
    *  POWER_STATE_UNSPECIFIED. Stored as the proto's enum-name string so
