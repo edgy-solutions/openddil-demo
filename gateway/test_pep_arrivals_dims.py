@@ -697,3 +697,59 @@ def test_a_decision_with_no_widening_names_no_authority(door, caplog):
         assert _declare_dims(door, "op-atl")[0] == 201
     lines = [r.getMessage() for r in caplog.records if "DECISION" in r.getMessage()]
     assert any("widened=- authority=-" in m for m in lines), lines
+
+
+# --- holder-scoped widening: old-format answer, stored authority, refusal mapping --
+def test_an_old_format_pdp_answer_still_lets_a_central_role_widen_at_both_doors(holder_door):
+    """The PDP answer has no `stewards` member at all (an old policy bundle). The gateway reads
+    it as no stewardship, and a role named in `widen_roles` widens at declare and at amend."""
+    state.pop("stewards")
+    pep = state["pep"]
+    asked = pep.ask_topaz("sup")
+    assert asked["stewards"] == {} and asked["role"] == "supervisor"
+    status, out = _declare_dims(holder_door, "sup", dims={H: []})
+    assert status == 201, out
+    assert _intake_calls(INTAKE_PATH)[0]["authority"] == {H: "central"}
+    pep._amend_pending.clear()
+    status, out = _amend(holder_door, "sup", dims={H: ["H2"]}, reason="central")
+    assert status == 201, out
+    assert _intake_calls(INTAKE_PATH)[1]["authority"] == {H: "central"}
+    assert out["amended"]["authority"] == {H: "central"}
+    # With no stewards a holder-scoped role has nothing to remove, so it is refused as before.
+    status, out = _amend(holder_door, "op-reg", dims={H: ["H1"]})
+    assert (status, out["cause"]) == (400, f"value_not_stewarded: {H}"), out
+
+
+def test_a_posted_authority_round_trips_through_the_wire_and_a_stored_row_carrying_it(holder_door):
+    """Only the gateway's half of the round trip is testable without a database: the record it
+    posts keeps `authority` through JSON, and an amend that reads a stored row carrying an
+    `authority` member is not refused for it and does not carry the old one forward (authority
+    describes the act, not the row)."""
+    assert _amend(holder_door, "op-reg", dims={H: ["H2"]}, reason="H1 left")[0] == 201
+    [posted] = _intake_calls(INTAKE_PATH)
+    assert json.loads(json.dumps(posted))["authority"] == {H: "holder"}
+    row = state["decl_rows"][0]
+    row.update(dims=json.dumps(posted["dims"]), authority=json.dumps(posted["authority"]),
+               declared_at=posted["declared_at"].replace("T", " ").replace("Z", "+00"))
+    state["pep"]._amend_pending.clear()
+    state["calls"].clear()
+    status, out = _amend(holder_door, "op-reg", dims={H: ["H1", "H2"]}, reason="H1 joins")
+    assert status == 201, out
+    assert "authority" not in _intake_calls(INTAKE_PATH)[0]
+    assert "authority" not in out["amended"]
+
+
+def test_door_status_and_cause_map_value_not_stewarded(env):
+    pep = env[0]
+    from openddil_labels.door import DoorRefused, VALUE_NOT_STEWARDED
+    policy = type("P", (), {"declaration": {H: {"values": ["H1"]}}})()
+    refused = DoorRefused(VALUE_NOT_STEWARDED, H)
+    assert pep._door_status(refused) == 400
+    assert pep._door_cause(refused, {"p": policy}) == f"value_not_stewarded: {H}"
+    # A dimension no held policy declares is never echoed.
+    assert pep._door_cause(DoorRefused(VALUE_NOT_STEWARDED, CANARY), {"p": policy}) \
+        == "value_not_stewarded"
+    assert pep._door_cause(DoorRefused(VALUE_NOT_STEWARDED, None), {"p": policy}) \
+        == "value_not_stewarded"
+    # The one reason that is a 403 is still the role rule.
+    assert pep._door_status(DoorRefused("role_not_named_for_dimension", H)) == 403
