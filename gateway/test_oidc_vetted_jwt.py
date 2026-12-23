@@ -176,6 +176,16 @@ def test_nbf_120s_ahead_is_refused(env, rsa_key):
         oidc.verify_id_token(mint(rsa_key, nbf=NOW + 120))
 
 
+@pytest.mark.parametrize("claim", ["exp", "nbf"])
+def test_known_gap_a_time_claim_too_large_for_a_float_escapes_as_an_overflow_error(env, rsa_key, claim):
+    """KNOWN GAP: it should be refused as an AuthError ("malformed time claim") like a time claim
+    of the wrong type. Today `float()` on an integer that large raises OverflowError, which the
+    time check does not catch, so it leaves the verify function. The token must carry a valid
+    signature to get this far."""
+    with pytest.raises(OverflowError):
+        oidc.verify_id_token(mint(rsa_key, **{claim: 10 ** 400}))
+
+
 def test_missing_sub_is_refused(env, rsa_key):
     with pytest.raises(oidc.AuthError, match="subject"):
         oidc.verify_id_token(mint(rsa_key, drop=("sub",)))
