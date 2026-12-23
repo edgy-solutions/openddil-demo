@@ -1,0 +1,55 @@
+processor_resources:
+  - label: asterix_cat048_mapping
+    mapping: |
+      # =========================================================================
+      # ASTERIX CAT048 (monoradar target reports) -> EntityTelemetryEvent
+      # PURE RESHAPING — no arithmetic, no grammar. Identity and provenance only.
+      #
+      # INPUT CONTRACT (from asterix_ingestor.py -> ingress-asterix-raw):
+      #   asterix_category: 48
+      #   record_index:     int
+      #   items:            decoded data items, keyed by ASTERIX item number
+      #                     VERBATIM as the decoder produced them
+      #   ingest:           {edge_id, region_id, source_protocol, decoder,
+      #                      received_at_ns}
+      #
+      # NO KINEMATICS ARE SET, on purpose, and this is an open decision rather
+      # than an oversight:
+      #   - I048/040 is slant range and azimuth (RHO/THETA) measured FROM THE
+      #     RADAR. A WGS-84 position needs the radar's own coordinates, which
+      #     the record does not carry, plus geodesy. That is a reference-data
+      #     join and arithmetic, which a mapping may not do. Where that
+      #     conversion lives is not decided yet.
+      #   - I048/090 is a flight level: a pressure altitude against the
+      #     1013.25 hPa datum, not a geometric height. Putting it in an
+      #     altitude field would state a pressure figure as a height.
+      #   - I048/140 is seconds since midnight and carries no date, so no
+      #     absolute sample_time can be built from it without inventing the day.
+      # The raw items stay visible on Bronze for whoever resolves this.
+      # Absent is better than approximated.
+      # =========================================================================
+
+      # ---- DROP RULE ---------------------------------------------------------
+      # A plot with no track number (I048/161) has no identity that outlives one
+      # scan, and a record with no source id (I048/010) cannot be namespaced.
+      # Neither can be given an honest asset id, so there is no output record.
+      if this.items."010".SAC == null || this.items."010".SIC == null || this.items."161".Tn == null {
+        root = deleted()
+      } else {
+        # ---- IDENTITY -------------------------------------------------------
+        # Same scheme as CAT062: the track number is scoped to the producing
+        # system, so SAC/SIC is the namespace.
+        root.asset.asset_id = "asterix:%v/%v:%v".format(this.items."010".SAC, this.items."010".SIC, this.items."161".Tn)
+
+        # No declared source attribute names a variant; do not infer one.
+        # Identity aliasing of Mode 3/A, aircraft address and callsign is not done here.
+        root.asset.platform_variant = "UNKNOWN"
+
+        # ---- PROVENANCE -----------------------------------------------------
+        root.provenance.producer_id     = "asterix-ingestor"
+        root.provenance.source_protocol = this.ingest.source_protocol | "EUROCONTROL-ASTERIX"
+        root.provenance.edge_id         = this.ingest.edge_id | ""
+        root.provenance.region_id       = this.ingest.region_id | ""
+        # The only time stated truthfully is when OpenDDIL saw the record.
+        root.provenance.ingest_time     = now()
+      }

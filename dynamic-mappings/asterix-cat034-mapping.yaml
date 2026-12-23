@@ -1,0 +1,77 @@
+processor_resources:
+  - label: asterix_cat034_mapping
+    mapping: |
+      # =========================================================================
+      # ASTERIX CAT034 (monoradar service messages) -> EntityTelemetryEvent
+      # PURE RESHAPING — no arithmetic. The data source itself is the asset, and
+      # the only claims made are on the health and functional-mode axes.
+      #
+      # INPUT CONTRACT (from asterix_ingestor.py -> ingress-asterix-raw):
+      #   asterix_category: 34
+      #   record_index:     int
+      #   items:            decoded data items, keyed VERBATIM as the decoder
+      #                     produced them
+      #   ingest:           {edge_id, region_id, source_protocol, decoder,
+      #                      received_at_ns}
+      #
+      # ITEM KEYS, exactly as the decoder gives them:
+      #   "010"  {SAC, SIC}   data source identifier
+      #   "444"  {MsgTyp}     the message type. The decoder's definition file
+      #                       keys it 444, not 000, so that is the key here.
+      #   "050"  {NOGO, "OVL RDP", "OVL XMT", TSV, ...}  system configuration
+      #                       and status. Two key names contain a space.
+      # =========================================================================
+
+      # ---- DROP RULE ---------------------------------------------------------
+      # No source id means nothing to attach a claim to; no NOGO means the
+      # message makes no status claim. Either way there is nothing to say.
+      if this.items."010".SAC == null || this.items."010".SIC == null || this.items."050".NOGO == null {
+        root = deleted()
+      } else {
+        # ---- IDENTITY -------------------------------------------------------
+        # The data source itself is the asset: no track part.
+        root.asset.asset_id = "asterix:%v/%v".format(this.items."010".SAC, this.items."010".SIC)
+        root.asset.platform_variant = "UNKNOWN"
+
+        # ---- HEALTH -----------------------------------------------------------
+        # NOGO = 1 is the source saying it is not fit to use: FAULT. Otherwise an
+        # overload (radar data processor, transmitter) or a time-source problem
+        # is impaired-but-working: DEGRADED. Only an explicit NOGO of 0 with no
+        # such flag is NOMINAL. Any other NOGO value is not understood, and an
+        # unrecognised value must never read as NOMINAL, so the field is unset.
+        # A missing overload or TSV key counts as 0.
+        #
+        # RDPC, RDPR and MSC are not used. Chain selection (RDPC) and a restart
+        # event (RDPR) are not health claims, and MSC is about the monitoring
+        # link, not the radar.
+        #
+        # Only these four keys of "050" are read, and "060" not at all: the
+        # decoder flattens the per-sensor parts of item 050 into one object, so
+        # the other keys cannot be told apart.
+        root.operational_state.health_state = match this.items."050" {
+          this.NOGO == 1 => "HEALTH_STATE_FAULT",
+          this.NOGO == 0 && ((this."OVL RDP" | 0) == 1 || (this."OVL XMT" | 0) == 1 || (this.TSV | 0) == 1) => "HEALTH_STATE_DEGRADED",
+          this.NOGO == 0 => "HEALTH_STATE_NOMINAL",
+          _ => deleted()
+        }
+
+        # ---- FUNCTIONAL MODE --------------------------------------------------
+        # North marker (1) and sector crossing (2) are the antenna sweeping:
+        # SCAN. Any other or absent message type says nothing about what the
+        # radar is doing, so the field is unset.
+        root.operational_state.functional_mode = match this.items."444".MsgTyp {
+          this == 1 || this == 2 => "FUNCTIONAL_MODE_SCAN",
+          _ => deleted()
+        }
+
+        # power_state is never set. The message makes no power claim, and
+        # inferring "on" from the fact that a message arrived is inference from
+        # observation.
+
+        # ---- PROVENANCE -------------------------------------------------------
+        root.provenance.producer_id     = "asterix-ingestor"
+        root.provenance.source_protocol = this.ingest.source_protocol | "EUROCONTROL-ASTERIX"
+        root.provenance.edge_id         = this.ingest.edge_id | ""
+        root.provenance.region_id       = this.ingest.region_id | ""
+        root.provenance.ingest_time     = now()
+      }
