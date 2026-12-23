@@ -81,6 +81,7 @@ from typing import NamedTuple
 import egress_view
 import manual_qa
 import oidc
+import region_combine
 import reports_view
 
 # The contracts label library, vendored as byte copies (see vendor/SOURCE.md).
@@ -2538,6 +2539,19 @@ REGION_CLASS_TABLES = frozenset({
 })
 
 
+# The three region rollup reads that return one combined entry per region
+# (GET /region/fleet-summary, /region/top-factors, /region/wear-trends).
+# Columns: what the combine function reads, `label_key` (read to decide
+# merged_lossy, never returned) and `releasability_class`, the rollup's key
+# column beside region_id.
+_REGION_COMMON_COLUMNS = ["region_id", "releasability_class", "label_key", "observed_at"]
+REGION_COMBINED_COLUMNS = {
+    "region_fleet_summary": _REGION_COMMON_COLUMNS + list(region_combine.FLEET_COUNTS),
+    "region_top_factors": _REGION_COMMON_COLUMNS + ["factors"],
+    "region_wear_trends": _REGION_COMMON_COLUMNS + ["components"],
+}
+
+
 def _class_entry_admitted(viewer: dict, key, body, held: dict | None) -> bool:
     """One registry entry, judged as a class row. Never raises."""
     try:
@@ -4711,6 +4725,58 @@ class Pep(BaseHTTPRequestHandler):
         body = {"edges": [counts[k] for k in sorted(counts)]}
         self._send(200, json.dumps(body).encode(), [("Content-Type", "application/json")])
 
+    def _handle_region_combined(self, parsed, table: str, combine) -> None:
+        """One combined entry per region, from the rollup rows this viewer is
+        admitted to: the shape route's checks in the shape route's order, the
+        same row filter, then region_combine. A row that cannot be read whole
+        is left out and only counted. The class key of a row is read from the
+        store to decide `merged_lossy` and never leaves this method. Query
+        parameters are ignored."""
+        path = parsed.path
+        try:
+            subject, _principal, _session = self._resolve_principal()
+        except oidc.AuthError as exc:
+            self._deny(str(exc), subject="", resource=path, status=401)
+            return
+        try:
+            decision = ask_topaz(subject)
+        except AuthzUnavailable as exc:
+            self._deny(f"PDP unavailable: {exc}", subject=subject, resource=path,
+                       status=503)
+            return
+        if not decision["allow"]:
+            cause = ("subject not in the entitlements corpus"
+                     if not decision["subject_known"]
+                     else "subject holds no nation entitlements")
+            self._deny(cause, subject=subject, resource=path)
+            return
+        viewer = _viewer(decision)
+        policy_clause = row_filter(viewer, table)
+        where = compose(None, policy_clause)
+        logged_where = (compose(None, _class_where_logged(policy_clause))
+                        if LABEL_KEY_FILTER else where)
+        try:
+            rows = _follow_shape(table, where, REGION_COMBINED_COLUMNS[table], "")
+        except ElectricUnavailable as exc:
+            self._deny(f"electric unavailable: {exc}", subject=subject, resource=path,
+                       status=502)
+            return
+        regions, left_out = combine(rows)
+        record_decision(decision_id=new_decision_id(), outcome="allow",
+                        subject=subject, resource=path,
+                        policy_version=decision["policy_version"],
+                        corpus_version=decision["corpus_version"],
+                        allowed_nations=decision["allowed_nations"],
+                        table=table, predicate=logged_where,
+                        rows_read=len(rows), regions=len(regions),
+                        rows_left_out=len(left_out),
+                        **_shape_filter_fields(table, viewer))
+        if left_out:
+            log.warning("region read left rows out route=%s rows_left_out=%d shapes=%s",
+                        path, len(left_out), ",".join(sorted(set(left_out))))
+        body = {"regions": regions, "rows_left_out": len(left_out)}
+        self._send(200, json.dumps(body).encode(), [("Content-Type", "application/json")])
+
     def _arrivals_read_json(self, path: str, enabled: bool | None = None):
         """The pre-checks the two arrivals writes share, before any subject is
         known: route configured, JSON content type, same-site origin, the size
@@ -6715,6 +6781,18 @@ class Pep(BaseHTTPRequestHandler):
             return
         if parsed.path == "/arrivals/summary":
             self._handle_arrivals_summary(parsed)
+            return
+        if parsed.path == "/region/fleet-summary":
+            self._handle_region_combined(parsed, "region_fleet_summary",
+                                         region_combine.combine_fleet)
+            return
+        if parsed.path == "/region/top-factors":
+            self._handle_region_combined(parsed, "region_top_factors",
+                                         region_combine.combine_top_factors)
+            return
+        if parsed.path == "/region/wear-trends":
+            self._handle_region_combined(parsed, "region_wear_trends",
+                                         region_combine.combine_wear_trends)
             return
         if parsed.path == "/declarations/site":
             self._handle_site_get(parsed)

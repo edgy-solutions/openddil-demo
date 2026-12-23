@@ -202,6 +202,18 @@ ROUTES = {
     ("GET", "/arrivals/summary"): _r(
         LF, "counts only; fielding uses policy_predicate (pep.py:3593), telemetry is edge-scoped (pep.py:3589)",
         ["test_probe_05_arrivals_summary_counts"]),
+    ("GET", "/region/fleet-summary"): _r(
+        LF, "region_fleet_summary rows read with row_filter(viewer, table) composed into the where "
+            "(_handle_region_combined); counts and a region id only, the class key is never returned",
+        ["test_probe_05_region_fleet_summary"]),
+    ("GET", "/region/top-factors"): _r(
+        LF, "region_top_factors rows read with row_filter(viewer, table) composed into the where "
+            "(_handle_region_combined); the class key is never returned",
+        ["test_probe_05_region_top_factors"]),
+    ("GET", "/region/wear-trends"): _r(
+        LF, "region_wear_trends rows read with row_filter(viewer, table) composed into the where "
+            "(_handle_region_combined); the class key is never returned",
+        ["test_probe_05_region_wear_trends"]),
     ("GET", "/proxies/"): _r(NRD, "WAN-control relay (proxy state), not a labelled store (pep.py:5102, _handle_wan_control)"),
     ("POST", "/proxies/"): _r(NRD, "WAN-control relay (toxic toggles), not a labelled store (pep.py:4389)"),
     ("GET", "/exercise/"): _r(NRD, "dispatch prefix for the exercise-control relay (pep.py:5105)"),
@@ -823,6 +835,51 @@ def test_probe_05_arrivals_summary_counts(rig):
     unl_all = _summary_counts("all")
     assert unl["undeclared"] == after["undeclared"] + 1, (after, unl)
     assert unl_all["undeclared"] == after_all["undeclared"] + 1, (after_all, unl_all)
+
+
+# --- 5b. /region/fleet-summary, /region/top-factors, /region/wear-trends -----
+
+def _seed_region(table, make):
+    trio(table, lambda k, c: dict(make(k, c), region_id="reg-" + c,
+                                  releasability_class="c-" + k, label_key=None,
+                                  observed_at="2026-01-01T00:00:00Z"))
+
+
+def _region_get(viewer, path):
+    status, raw = call(viewer, "GET", path)
+    assert status == 200, raw
+    assert_positive(raw, path)
+    assert_no_leak(raw, viewer, path)
+    assert b"label_key" not in raw, raw[:400]
+    return json.loads(raw)
+
+
+@viewer_param
+def test_probe_05_region_fleet_summary(rig, viewer):
+    """region_fleet_summary rows labelled BDR/unlabelled/ATL with canaries in region_id; proves the combined read composes row_filter and returns no class key."""
+    _seed_region("region_fleet_summary", lambda k, c: {
+        "nominal": "2", "asset_count": 2})
+    body = _region_get(viewer, "/region/fleet-summary")
+    assert body["rows_left_out"] == 0
+
+
+@viewer_param
+def test_probe_05_region_top_factors(rig, viewer):
+    """region_top_factors rows labelled BDR/unlabelled/ATL with canaries in region_id and factor_id; proves the combined read composes row_filter and returns no class key."""
+    _seed_region("region_top_factors", lambda k, c: {
+        "factors": json.dumps([{"factor_id": "f-" + c, "count": 3}])})
+    body = _region_get(viewer, "/region/top-factors")
+    assert body["rows_left_out"] == 0
+
+
+@viewer_param
+def test_probe_05_region_wear_trends(rig, viewer):
+    """region_wear_trends rows labelled BDR/unlabelled/ATL with canaries in region_id and component_id; proves the combined read composes row_filter and returns no class key."""
+    _seed_region("region_wear_trends", lambda k, c: {
+        "components": json.dumps([{"component_id": "c-" + c, "unit": "h",
+                                   "mean_rul_remaining": 4.5, "asset_count": 2}])})
+    body = _region_get(viewer, "/region/wear-trends")
+    assert body["rows_left_out"] == 0
 
 
 # --- 6. POST /arrivals/declare ----------------------------------------------

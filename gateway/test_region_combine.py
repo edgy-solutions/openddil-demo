@@ -1,0 +1,397 @@
+"""region_combine: the pure combine functions. No server, no lock."""
+from __future__ import annotations
+
+import copy
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from region_combine import (  # noqa: E402
+    combine_fleet, combine_top_factors, combine_wear_trends)
+
+COUNTS = ("nominal", "degraded", "critical", "non_operational", "destroyed",
+          "deactivated", "removed", "asset_count")
+
+
+def fleet_row(region="r1", observed="2026-01-02T00:00:00Z", key="lk2:aaa", **over):
+    row = {"region_id": region, "releasability_class": "c", "label_key": key,
+           "observed_at": observed, **{c: 1 for c in COUNTS}}
+    row.update(over)
+    return row
+
+
+def factor_row(factors, region="r1", key="lk2:aaa", observed="2026-01-02T00:00:00Z"):
+    return {"region_id": region, "label_key": key, "observed_at": observed,
+            "factors": factors}
+
+
+def wear_row(components, region="r1", key="lk2:aaa", observed="2026-01-02T00:00:00Z"):
+    return {"region_id": region, "label_key": key, "observed_at": observed,
+            "components": components}
+
+
+def fac(fid, count, sev=None):
+    return {"factor_id": fid, "count": count, "severity_breakdown": sev or {}}
+
+
+def comp(cid, mean, n, unit="h"):
+    return {"component_id": cid, "unit": unit, "mean_rul_remaining": mean,
+            "asset_count": n}
+
+
+# ---- fleet -------------------------------------------------------------------
+def test_fleet_three_rows_of_one_region_add_up():
+    rows = [fleet_row(nominal=5, asset_count=7), fleet_row(nominal=2, asset_count=3),
+            fleet_row(nominal=1, asset_count=4)]
+    regions, left = combine_fleet(rows)
+    assert left == []
+    assert len(regions) == 1
+    assert regions[0]["nominal"] == 8 and regions[0]["asset_count"] == 14
+    assert regions[0]["degraded"] == 3
+    assert regions[0]["partial_count"] == 3
+
+
+def test_fleet_entry_key_order():
+    regions, _ = combine_fleet([fleet_row()])
+    assert list(regions[0]) == ["region_id", *COUNTS, "observed_at", "partial_count"]
+
+
+def test_fleet_regions_sorted_by_code_point():
+    regions, _ = combine_fleet([fleet_row("b"), fleet_row("B"), fleet_row("a")])
+    assert [r["region_id"] for r in regions] == ["B", "a", "b"]
+
+
+def test_fleet_string_and_int_counts_both_read():
+    regions, left = combine_fleet([fleet_row(nominal="14"), fleet_row(nominal=2)])
+    assert left == [] and regions[0]["nominal"] == 16
+
+
+def test_fleet_absent_or_none_count_is_zero():
+    row = fleet_row()
+    del row["destroyed"]
+    regions, left = combine_fleet([row, fleet_row(removed=None)])
+    assert left == []
+    assert regions[0]["destroyed"] == 1 and regions[0]["removed"] == 1
+
+
+def test_fleet_oldest_observed_at_wins_and_null_does_not():
+    regions, _ = combine_fleet([fleet_row(observed="2026-03-01"),
+                                fleet_row(observed=None),
+                                fleet_row(observed="2026-02-01")])
+    assert regions[0]["observed_at"] == "2026-02-01"
+
+
+def test_fleet_observed_at_none_when_all_null():
+    regions, _ = combine_fleet([fleet_row(observed=None), fleet_row(observed=None)])
+    assert regions[0]["observed_at"] is None
+
+
+@pytest.mark.parametrize("bad,word", [
+    (True, "nominal:not-a-count"),
+    (-1, "nominal:not-a-count"),
+    ("-1", "nominal:not-a-count"),
+    ("1.5", "nominal:not-a-count"),
+    (" 3", "nominal:not-a-count"),
+    ("3 ", "nominal:not-a-count"),
+    ("+3", "nominal:not-a-count"),
+    ("", "nominal:not-a-count"),
+    (1.0, "nominal:not-a-count"),
+    ([1], "nominal:not-a-count"),
+])
+def test_fleet_bad_count_leaves_the_row_out_whole(bad, word):
+    bad_row = fleet_row(nominal=bad, degraded=900, asset_count=900)
+    regions, left = combine_fleet([fleet_row(), bad_row, fleet_row()])
+    assert left == [word]
+    assert regions[0]["partial_count"] == 2
+    assert regions[0]["nominal"] == 2
+    assert regions[0]["degraded"] == 2 and regions[0]["asset_count"] == 2
+
+
+def test_fleet_bad_row_alone_leaves_no_region():
+    regions, left = combine_fleet([fleet_row(nominal=True)])
+    assert regions == [] and left == ["nominal:not-a-count"]
+
+
+@pytest.mark.parametrize("over,word", [
+    ({"region_id": None}, "region_id:missing"),
+    ({"region_id": ""}, "region_id:not-text"),
+    ({"region_id": 7}, "region_id:not-text"),
+    ({"observed_at": 5}, "observed_at:not-text"),
+    ({"label_key": 5}, "label_key:not-text"),
+])
+def test_fleet_bad_common_column_leaves_the_row_out(over, word):
+    regions, left = combine_fleet([fleet_row(**over), fleet_row(nominal=4)])
+    assert left == [word]
+    assert [r["nominal"] for r in regions] == [4]
+
+
+def test_missing_region_id_key_is_left_out():
+    row = fleet_row()
+    del row["region_id"]
+    assert combine_fleet([row]) == ([], ["region_id:missing"])
+
+
+def test_shape_word_holds_no_value_from_the_row():
+    secret = "SECRET-VALUE-9"
+    for rows, fn in [
+        ([fleet_row(nominal=secret, region="reg-" + secret)], combine_fleet),
+        ([factor_row([fac(secret, secret)], region="reg-" + secret)], combine_top_factors),
+        ([wear_row([comp(secret, secret, 1, secret)])], combine_wear_trends),
+        ([fleet_row(observed=[secret])], combine_fleet),
+        ([fleet_row(label_key=[secret])], combine_fleet),
+    ]:
+        _regions, left = fn(rows)
+        assert left, rows
+        assert all(secret not in w for w in left)
+
+
+def test_non_dict_row_is_left_out():
+    assert combine_fleet(["x", None]) == ([], ["row:not-an-object"] * 2)
+
+
+# ---- top factors ---------------------------------------------------------------
+def test_factors_ranking_is_made_after_adding():
+    rows = [factor_row([fac("a", 10), fac("b", 9)]),
+            factor_row([fac("c", 10), fac("b", 9)])]
+    regions, left = combine_top_factors(rows)
+    assert left == []
+    assert [f["factor_id"] for f in regions[0]["factors"]] == ["b", "a", "c"]
+    assert regions[0]["factors"][0]["count"] == 18
+
+
+def test_factors_ties_broken_by_factor_id():
+    regions, _ = combine_top_factors([factor_row([fac("z", 3), fac("B", 3), fac("a", 3)])])
+    assert [f["factor_id"] for f in regions[0]["factors"]] == ["B", "a", "z"]
+
+
+def test_factors_same_rows_in_either_order_give_the_same_answer():
+    rows = [factor_row([fac("a", 2), fac("b", 2)]), factor_row([fac("b", 1), fac("c", 3)])]
+    assert combine_top_factors(rows) == combine_top_factors(rows[::-1])
+
+
+def test_factors_severity_names_added_and_sorted():
+    rows = [factor_row([fac("a", 3, {"minor": 2, "major": 1})]),
+            factor_row([fac("a", 2, {"major": 1, "crit": 1})])]
+    regions, _ = combine_top_factors(rows)
+    f = regions[0]["factors"][0]
+    assert f["severity_breakdown"] == {"crit": 1, "major": 2, "minor": 2}
+    assert list(f["severity_breakdown"]) == ["crit", "major", "minor"]
+    assert list(f) == ["factor_id", "count", "severity_breakdown"]
+
+
+def test_factors_camel_case_keys_and_string_counts_accepted():
+    rows = [factor_row([{"factorId": "a", "count": "4",
+                         "severityBreakdown": {"x": "2"}}])]
+    regions, left = combine_top_factors(rows)
+    assert left == []
+    assert regions[0]["factors"] == [
+        {"factor_id": "a", "count": 4, "severity_breakdown": {"x": 2}}]
+
+
+def test_factors_json_string_column_is_read_and_absent_breakdown_is_empty():
+    rows = [factor_row(json.dumps([{"factor_id": "a", "count": 1}]))]
+    regions, left = combine_top_factors(rows)
+    assert left == [] and regions[0]["factors"][0]["severity_breakdown"] == {}
+
+
+def test_factors_no_cut_is_applied():
+    regions, _ = combine_top_factors([factor_row([fac(f"f{i:03}", 1) for i in range(60)])])
+    assert len(regions[0]["factors"]) == 60
+
+
+def test_factors_entry_keys():
+    regions, _ = combine_top_factors([factor_row([])])
+    assert list(regions[0]) == ["region_id", "factors", "observed_at",
+                                "merged_lossy", "partial_count"]
+
+
+@pytest.mark.parametrize("col,word", [
+    (7, "factors:not-a-list"),
+    ("7", "factors:not-a-list"),
+    ("not json", "factors:not-a-list"),
+    ('{"a": 1}', "factors:not-a-list"),
+    (None, "factors:not-a-list"),
+    ([5], "factors[]:not-an-object"),
+    ([{"count": 1}], "factors[]:factor_id:missing"),
+    ([{"factor_id": "", "count": 1}], "factors[]:factor_id:missing"),
+    ([{"factor_id": "a", "count": True}], "factors[]:count:not-a-count"),
+    ([{"factor_id": "a", "count": -2}], "factors[]:count:not-a-count"),
+    ([{"factor_id": "a", "count": "1.5"}], "factors[]:count:not-a-count"),
+    ([{"factor_id": "a", "count": " 3"}], "factors[]:count:not-a-count"),
+    ([{"factor_id": "a"}], "factors[]:count:not-a-count"),
+    ([{"factor_id": "a", "count": 1, "severity_breakdown": 3}],
+     "factors[]:severity_breakdown:not-an-object"),
+    ([{"factor_id": "a", "count": 1, "severity_breakdown": {"x": -1}}],
+     "factors[]:severity_breakdown:not-a-count"),
+])
+def test_factors_bad_row_left_out_whole(col, word):
+    good = factor_row([fac("a", 5)])
+    # a good factor before the bad one in the same row must not be half used
+    bad = factor_row(col if not isinstance(col, list) else [fac("a", 100), *col])
+    regions, left = combine_top_factors([good, bad])
+    assert left == [word]
+    assert regions[0]["partial_count"] == 1
+    assert regions[0]["factors"] == [fac("a", 5)]
+
+
+def test_factors_missing_region_id_left_out():
+    row = factor_row([fac("a", 1)])
+    row["region_id"] = None
+    assert combine_top_factors([row]) == ([], ["region_id:missing"])
+
+
+# ---- wear trends ----------------------------------------------------------------
+def test_wear_same_component_in_two_units_stays_two_entries():
+    rows = [wear_row([comp("rotor", 100.0, 2, "h")]), wear_row([comp("rotor", 50.0, 2, "cycles")])]
+    regions, _ = combine_wear_trends(rows)
+    got = [(c["component_id"], c["unit"], c["mean_rul_remaining"]) for c in regions[0]["components"]]
+    assert got == [("rotor", "cycles", 50.0), ("rotor", "h", 100.0)]
+
+
+def test_wear_weighted_mean_worked_number():
+    # (100*1 + 40*3) / 4 = 55
+    rows = [wear_row([comp("rotor", 100, 1)]), wear_row([comp("rotor", "40", 3)])]
+    regions, left = combine_wear_trends(rows)
+    assert left == []
+    c = regions[0]["components"][0]
+    assert c == {"component_id": "rotor", "unit": "h", "mean_rul_remaining": 55.0,
+                 "asset_count": 4}
+    assert list(c) == ["component_id", "unit", "mean_rul_remaining", "asset_count"]
+
+
+def test_wear_summed_count_zero_gives_zero_mean():
+    rows = [wear_row([comp("rotor", 90, 0)]), wear_row([comp("rotor", 10, 0)])]
+    regions, _ = combine_wear_trends(rows)
+    c = regions[0]["components"][0]
+    assert c["mean_rul_remaining"] == 0.0 and c["asset_count"] == 0
+
+
+def test_wear_absent_unit_is_empty_string_and_camel_keys_read():
+    rows = [wear_row([{"componentId": "r", "meanRulRemaining": 4, "assetCount": 2}]),
+            wear_row([{"component_id": "r", "unit": None, "mean_rul_remaining": 10,
+                       "asset_count": 2}])]
+    regions, left = combine_wear_trends(rows)
+    assert left == []
+    assert regions[0]["components"] == [
+        {"component_id": "r", "unit": "", "mean_rul_remaining": 7.0, "asset_count": 4}]
+
+
+def test_wear_components_sorted_by_id_then_unit():
+    regions, _ = combine_wear_trends([wear_row([
+        comp("b", 1, 1, "x"), comp("a", 1, 1, "z"), comp("a", 1, 1, "y")])])
+    assert [(c["component_id"], c["unit"]) for c in regions[0]["components"]] == [
+        ("a", "y"), ("a", "z"), ("b", "x")]
+
+
+def test_wear_entry_keys():
+    regions, _ = combine_wear_trends([wear_row([])])
+    assert list(regions[0]) == ["region_id", "components", "observed_at",
+                                "merged_lossy", "partial_count"]
+
+
+@pytest.mark.parametrize("col,word", [
+    (7, "components:not-a-list"),
+    ("nope", "components:not-a-list"),
+    ([5], "components[]:not-an-object"),
+    ([{"unit": "h", "mean_rul_remaining": 1, "asset_count": 1}],
+     "components[]:component_id:missing"),
+    ([comp("c", "nan", 1)], "components[]:mean_rul_remaining:not-a-finite-number"),
+    ([comp("c", "inf", 1)], "components[]:mean_rul_remaining:not-a-finite-number"),
+    ([comp("c", float("inf"), 1)], "components[]:mean_rul_remaining:not-a-finite-number"),
+    ([comp("c", float("nan"), 1)], "components[]:mean_rul_remaining:not-a-finite-number"),
+    ([comp("c", True, 1)], "components[]:mean_rul_remaining:not-a-finite-number"),
+    ([comp("c", "abc", 1)], "components[]:mean_rul_remaining:not-a-finite-number"),
+    ([comp("c", 1, True)], "components[]:asset_count:not-a-count"),
+    ([comp("c", 1, -1)], "components[]:asset_count:not-a-count"),
+    ([comp("c", 1, "1.5")], "components[]:asset_count:not-a-count"),
+    ([comp("c", 1, " 3")], "components[]:asset_count:not-a-count"),
+    ([{"component_id": "c", "unit": 5, "mean_rul_remaining": 1, "asset_count": 1}],
+     "components[]:unit:not-text"),
+])
+def test_wear_bad_row_left_out_whole(col, word):
+    good = wear_row([comp("c", 10, 2)])
+    bad = wear_row(col if not isinstance(col, list) else [comp("c", 999, 50), *col])
+    regions, left = combine_wear_trends([good, bad])
+    assert left == [word]
+    assert regions[0]["partial_count"] == 1
+    assert regions[0]["components"] == [
+        {"component_id": "c", "unit": "h", "mean_rul_remaining": 10.0, "asset_count": 2}]
+
+
+# ---- merged_lossy ----------------------------------------------------------------
+@pytest.mark.parametrize("keys,expected", [
+    (["k1", "k2"], False),
+    (["k1", None], True),
+    ([None, None], True),
+    ([None], False),
+    (["k1"], False),
+])
+def test_merged_lossy(keys, expected):
+    frows = [factor_row([fac("a", 1)], key=k) for k in keys]
+    wrows = [wear_row([comp("c", 1, 1)], key=k) for k in keys]
+    assert combine_top_factors(frows)[0][0]["merged_lossy"] is expected
+    assert combine_wear_trends(wrows)[0][0]["merged_lossy"] is expected
+
+
+def test_merged_lossy_counts_only_rows_read_whole():
+    rows = [factor_row([fac("a", 1)], key="k1"),
+            factor_row("bad", key=None)]
+    regions, left = combine_top_factors(rows)
+    assert left and regions[0]["merged_lossy"] is False
+
+
+def test_merged_lossy_is_per_region():
+    rows = [factor_row([fac("a", 1)], region="r1", key=None),
+            factor_row([fac("a", 1)], region="r2", key="k"),
+            factor_row([fac("a", 1)], region="r2", key="k")]
+    regions, _ = combine_top_factors(rows)
+    assert [(r["region_id"], r["merged_lossy"]) for r in regions] == [("r1", False), ("r2", False)]
+
+
+# ---- the label key never leaves, input never changes --------------------------------
+def _walk(x):
+    if isinstance(x, dict):
+        for k, v in x.items():
+            yield k
+            yield from _walk(v)
+    elif isinstance(x, (list, tuple)):
+        for v in x:
+            yield from _walk(v)
+    else:
+        yield x
+
+
+def _cases():
+    return [
+        (combine_fleet, [fleet_row(key="lk2:SECRETKEY1"), fleet_row(key=None)]),
+        (combine_top_factors, [factor_row([fac("a", 1)], key="lk2:SECRETKEY1"),
+                               factor_row([fac("a", 1)], key=None)]),
+        (combine_wear_trends, [wear_row([comp("c", 1, 1)], key="lk2:SECRETKEY1"),
+                               wear_row([comp("c", 1, 1)], key=None)]),
+    ]
+
+
+@pytest.mark.parametrize("fn,rows", _cases())
+def test_label_key_appears_nowhere_in_the_output(fn, rows):
+    regions, left = fn(rows)
+    leaves = list(_walk(regions)) + list(_walk(left))
+    assert "label_key" not in leaves and "releasability_class" not in leaves
+    assert not any(isinstance(v, str) and "SECRETKEY1" in v for v in leaves)
+
+
+@pytest.mark.parametrize("fn,rows", _cases())
+def test_input_is_not_changed(fn, rows):
+    rows.append(fleet_row(nominal=-1) if fn is combine_fleet else {"region_id": None})
+    before = copy.deepcopy(rows)
+    fn(rows)
+    assert rows == before
+
+
+def test_input_not_changed_when_json_string_column_is_parsed():
+    rows = [factor_row(json.dumps([{"factor_id": "a", "count": 1}]))]
+    before = copy.deepcopy(rows)
+    combine_top_factors(rows)
+    assert rows == before

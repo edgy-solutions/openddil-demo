@@ -1,0 +1,243 @@
+"""Combine one viewer's region rollup rows into one entry per region.
+
+Pure: no I/O, no logging, no import of the gateway. Each function takes the
+rows as the shape reader returns them (a count may be a digit string, a JSON
+column may be a JSON string) and returns (regions, left_out). A row that
+cannot be read whole is left out whole, and left_out holds one short shape
+word for it ("asset_count:not-a-count"), never a value taken from the row.
+
+The class key of a row (`label_key`) is read only to decide `merged_lossy`
+and is never part of the output.
+"""
+from __future__ import annotations
+
+import json
+import math
+
+FLEET_COUNTS = ("nominal", "degraded", "critical", "non_operational",
+                "destroyed", "deactivated", "removed", "asset_count")
+
+
+class _Bad(Exception):
+    """A row cannot be read whole. The message is the shape word."""
+
+
+def _count(value, word: str) -> int:
+    if isinstance(value, bool):
+        raise _Bad(word)
+    if isinstance(value, int):
+        if value < 0:
+            raise _Bad(word)
+        return value
+    if (isinstance(value, str) and value.isascii() and value.isdigit()):
+        return int(value)
+    raise _Bad(word)
+
+
+def _text(value, word: str) -> str:
+    if not isinstance(value, str) or not value:
+        raise _Bad(word)
+    return value
+
+
+def _common(row) -> tuple[str, str | None, bool]:
+    """(region_id, observed_at, has_key) of a row, or _Bad."""
+    if not isinstance(row, dict):
+        raise _Bad("row:not-an-object")
+    rid = row.get("region_id")
+    if rid is None:
+        raise _Bad("region_id:missing")
+    if not isinstance(rid, str) or not rid:
+        raise _Bad("region_id:not-text")
+    observed = row.get("observed_at")
+    if observed is not None and not isinstance(observed, str):
+        raise _Bad("observed_at:not-text")
+    key = row.get("label_key")
+    if key is not None and not isinstance(key, str):
+        raise _Bad("label_key:not-text")
+    return rid, observed, key is not None
+
+
+def _json_list(value, name: str) -> list:
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            raise _Bad(f"{name}:not-a-list") from None
+    if not isinstance(value, list):
+        raise _Bad(f"{name}:not-a-list")
+    return value
+
+
+def _pick(obj: dict, *names):
+    for n in names:
+        if n in obj:
+            return obj[n]
+    return None
+
+
+def _oldest(a: str | None, b: str | None) -> str | None:
+    if a is None:
+        return b
+    if b is None:
+        return a
+    return min(a, b)
+
+
+def _run(rows, read_row, new_entry, add_row, finish):
+    """Shared loop: read each row whole or leave it out, then add it to its
+    region's entry. `read_row(row)` returns the parsed parts; `add_row` is
+    only called once the row was read whole."""
+    acc: dict[str, dict] = {}
+    left_out: list[str] = []
+    for row in rows:
+        try:
+            rid, observed, keyed = _common(row)
+            parts = read_row(row)
+        except _Bad as exc:
+            left_out.append(str(exc))
+            continue
+        e = acc.get(rid)
+        if e is None:
+            e = acc[rid] = new_entry()
+            e["rows"] = 0
+            e["keyless"] = 0
+            e["observed_at"] = None
+        e["rows"] += 1
+        e["keyless"] += 0 if keyed else 1
+        e["observed_at"] = _oldest(e["observed_at"], observed)
+        add_row(e, parts)
+    return [finish(rid, acc[rid]) for rid in sorted(acc)], left_out
+
+
+def combine_fleet(rows) -> tuple[list[dict], list[str]]:
+    def read_row(row):
+        out = {}
+        for c in FLEET_COUNTS:
+            v = row.get(c)
+            out[c] = 0 if v is None else _count(v, f"{c}:not-a-count")
+        return out
+
+    def add_row(e, parts):
+        for c in FLEET_COUNTS:
+            e[c] += parts[c]
+
+    def finish(rid, e):
+        entry = {"region_id": rid}
+        for c in FLEET_COUNTS:
+            entry[c] = e[c]
+        entry["observed_at"] = e["observed_at"]
+        entry["partial_count"] = e["rows"]
+        return entry
+
+    return _run(rows, read_row, lambda: dict.fromkeys(FLEET_COUNTS, 0),
+                add_row, finish)
+
+
+def _lossy(e) -> bool:
+    return e["rows"] > 1 and e["keyless"] > 0
+
+
+def combine_top_factors(rows) -> tuple[list[dict], list[str]]:
+    def read_row(row):
+        out = []
+        for f in _json_list(row.get("factors"), "factors"):
+            if not isinstance(f, dict):
+                raise _Bad("factors[]:not-an-object")
+            fid = _pick(f, "factor_id", "factorId")
+            fid = _text(fid, "factors[]:factor_id:missing")
+            count = _count(f.get("count"), "factors[]:count:not-a-count")
+            sev = _pick(f, "severity_breakdown", "severityBreakdown")
+            if sev is None:
+                sev = {}
+            if not isinstance(sev, dict):
+                raise _Bad("factors[]:severity_breakdown:not-an-object")
+            sev_ok = {}
+            for name, n in sev.items():
+                if not isinstance(name, str):
+                    raise _Bad("factors[]:severity_breakdown:name-not-text")
+                sev_ok[name] = _count(
+                    n, "factors[]:severity_breakdown:not-a-count")
+            out.append((fid, count, sev_ok))
+        return out
+
+    def add_row(e, parts):
+        for fid, count, sev in parts:
+            f = e["factors"].setdefault(fid, {"count": 0, "sev": {}})
+            f["count"] += count
+            for name, n in sev.items():
+                f["sev"][name] = f["sev"].get(name, 0) + n
+
+    def finish(rid, e):
+        ranked = sorted(e["factors"].items(), key=lambda kv: (-kv[1]["count"], kv[0]))
+        return {
+            "region_id": rid,
+            "factors": [{"factor_id": fid, "count": f["count"],
+                         "severity_breakdown": {k: f["sev"][k] for k in sorted(f["sev"])}}
+                        for fid, f in ranked],
+            "observed_at": e["observed_at"],
+            "merged_lossy": _lossy(e),
+            "partial_count": e["rows"],
+        }
+
+    return _run(rows, read_row, lambda: {"factors": {}}, add_row, finish)
+
+
+def _finite(value, word: str) -> float:
+    if isinstance(value, bool):
+        raise _Bad(word)
+    if isinstance(value, (int, float)):
+        try:
+            f = float(value)
+        except OverflowError:
+            raise _Bad(word) from None
+    elif isinstance(value, str):
+        try:
+            f = float(value)
+        except ValueError:
+            raise _Bad(word) from None
+    else:
+        raise _Bad(word)
+    if not math.isfinite(f):
+        raise _Bad(word)
+    return f
+
+
+def combine_wear_trends(rows) -> tuple[list[dict], list[str]]:
+    def read_row(row):
+        out = []
+        for c in _json_list(row.get("components"), "components"):
+            if not isinstance(c, dict):
+                raise _Bad("components[]:not-an-object")
+            cid = _text(_pick(c, "component_id", "componentId"),
+                        "components[]:component_id:missing")
+            unit = c.get("unit")
+            if unit is None:
+                unit = ""
+            if not isinstance(unit, str):
+                raise _Bad("components[]:unit:not-text")
+            mean = _finite(_pick(c, "mean_rul_remaining", "meanRulRemaining"),
+                           "components[]:mean_rul_remaining:not-a-finite-number")
+            n = _count(_pick(c, "asset_count", "assetCount"),
+                       "components[]:asset_count:not-a-count")
+            out.append((cid, unit, mean, n))
+        return out
+
+    def add_row(e, parts):
+        for cid, unit, mean, n in parts:
+            c = e["components"].setdefault((cid, unit), [0.0, 0])
+            c[0] += mean * n
+            c[1] += n
+
+    def finish(rid, e):
+        comps = []
+        for (cid, unit) in sorted(e["components"]):
+            total, n = e["components"][(cid, unit)]
+            comps.append({"component_id": cid, "unit": unit,
+                          "mean_rul_remaining": total / n if n else 0.0,
+                          "asset_count": n})
+        return {"region_id": rid, "components": comps,
+                "observed_at": e["observed_at"], "merged_lossy": _lossy(e),
+                "partial_count": e["rows"]}
+
+    return _run(rows, read_row, lambda: {"components": {}}, add_row, finish)
