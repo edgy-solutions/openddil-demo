@@ -162,6 +162,21 @@ describe('the reason of a read that gave no figures', () => {
     expect(warn).toHaveBeenLastCalledWith('region read fleet summary: status 404');
   });
 
+  it.each([
+    ['an error', { kind: 'error' as const, message: 'x', reason: 'status 502' }],
+    ['an absent', { kind: 'absent' as const, status: 403 }],
+  ])('%s answer that arrives after unmount logs nothing', async (_n, answer) => {
+    let resolve: (v: Awaited<ReturnType<typeof loadRegionFleetSummary>>) => void = () => {};
+    fleet.mockReturnValue(new Promise((r) => { resolve = r; }));
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { unmount } = renderHook(() => useRegionFleetSummary());
+    unmount();
+    await act(async () => { resolve(answer); });
+    expect(warn).not.toHaveBeenCalled();
+    expect(err).not.toHaveBeenCalled();
+    err.mockRestore();
+  });
+
   it('names the top factors read', async () => {
     factors.mockResolvedValue(bad('shape'));
     renderHook(() => useRegionTopFactors());

@@ -292,6 +292,7 @@ export default function HqApp() {
   }, []);
 
   // Phase 6c.1: theater-level rollup sources.
+  // The fleet read is shared with the summary panel, so the route is polled once.
   const regionFleet = useRegionFleetSummary();
   const regionTopFactors = useRegionTopFactors();
   const regionWearTrends = useRegionWearTrends();
@@ -325,7 +326,7 @@ export default function HqApp() {
         <div className="col-span-1 flex flex-col gap-4 overflow-y-auto pr-2 pb-4 min-h-0 max-h-[calc(100vh-140px)]">
           <EdgeAttribution />
           <UnitMovePanels tierKind="hq" />
-          <RegionFleetSummary />
+          <RegionFleetSummary read={regionFleet} />
           <ArrivalsSummary />
           <FleetReadiness fleetSummary={regionFleet.data} read={regionFleet} />
           {/* MunitionsInventory: theater-wide effector rollup by munition

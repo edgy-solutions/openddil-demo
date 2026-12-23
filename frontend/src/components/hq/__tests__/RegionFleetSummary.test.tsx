@@ -4,6 +4,9 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { vi } from 'vitest';
+import fs from 'node:fs';
+import path from 'node:path';
+import type { ComponentProps } from 'react';
 import type { TelemetryWindows } from '../../../hooks/useTelemetryWindows';
 
 let WINDOWS: TelemetryWindows[] = [];
@@ -25,8 +28,10 @@ const rollupDefault = () => ({
   isLoading: false, isError: false, absent: false, rowsLeftOut: 0,
 });
 
+const readNow = () => ({ ...rollupDefault(), ...ROLLUP }) as unknown as ComponentProps<typeof RegionFleetSummary>['read'];
+const hookCalls = vi.fn();
 vi.mock('../../../hooks', () => ({
-  useRegionFleetSummary: () => ({ ...rollupDefault(), ...ROLLUP }),
+  useRegionFleetSummary: () => { hookCalls(); return { ...rollupDefault(), ...ROLLUP }; },
   useAllTelemetryWindows: () => ({ data: WINDOWS, isLoading: false }),
   useFleetAssets: () => ({ data: FLEET, isLoading: false }),
 }));
@@ -66,7 +71,7 @@ describe('RegionFleetSummary element columns', () => {
       win('region-east', { critical_count: 2, degraded_count: 1 }),
       win('region-east', { critical_count: 1 }),
     ];
-    const html = renderToStaticMarkup(<RegionFleetSummary />);
+    const html = renderToStaticMarkup(<RegionFleetSummary read={readNow()} />);
     expect(cell(html, 'region-elements-critical-region-east')).toBe('3');
     expect(cell(html, 'region-elements-degraded-region-east')).toBe('1');
     expect(cell(html, 'region-elements-critical-region-west')).toBe('—');
@@ -76,7 +81,7 @@ describe('RegionFleetSummary element columns', () => {
 
   it('shows the unattributed footer only when a rollup has no region', () => {
     WINDOWS = [win(null, { critical_count: 1 }), win(null, { critical_count: 1 })];
-    const html = renderToStaticMarkup(<RegionFleetSummary />);
+    const html = renderToStaticMarkup(<RegionFleetSummary read={readNow()} />);
     expect(html).toContain('region-elements-unattributed');
     expect(html).toContain('2 element rollup(s) without a region');
   });
@@ -87,7 +92,7 @@ describe('RegionFleetSummary element columns', () => {
       { region_id: 'region-east', posture_status: 'emplaced' },
       { region_id: 'region-east', posture_status: 'moving' },
     ];
-    const html = renderToStaticMarkup(<RegionFleetSummary />);
+    const html = renderToStaticMarkup(<RegionFleetSummary read={readNow()} />);
     expect(cell(html, 'region-posture-emplaced-region-east')).toBe('2');
     expect(cell(html, 'region-posture-moving-region-east')).toBe('1');
     expect(cell(html, 'region-posture-emplacing-region-east')).toBe('0');
@@ -106,7 +111,7 @@ describe('RegionFleetSummary unknown figures', () => {
     ROLLUP = {
       data: [{ ...region('region-east'), ...NONE, partial_count: 0, observed_at: null }],
     };
-    const html = renderToStaticMarkup(<RegionFleetSummary />);
+    const html = renderToStaticMarkup(<RegionFleetSummary read={readNow()} />);
     const tr = row(html, 'region-east');
     expect(tr).toContain('no readable rows');
     // The eight rollup counts are dashes; the remaining cells are the element
@@ -117,36 +122,36 @@ describe('RegionFleetSummary unknown figures', () => {
 
   it('a region with readable rows has no "no readable rows" note', () => {
     ROLLUP = {};
-    expect(renderToStaticMarkup(<RegionFleetSummary />)).not.toContain('no readable rows');
+    expect(renderToStaticMarkup(<RegionFleetSummary read={readNow()} />)).not.toContain('no readable rows');
   });
 
   it('says each left-out row once: under its region, and the rest apart', () => {
     ROLLUP = { rowsLeftOut: 3, data: [{ ...region('region-east'), rows_left_out: 3 }] };
-    const html = renderToStaticMarkup(<RegionFleetSummary />);
+    const html = renderToStaticMarkup(<RegionFleetSummary read={readNow()} />);
     expect(html).toContain('data-testid="region-rows-left-out-region-east"');
     expect(html).not.toContain('data-testid="region-fleet-summary-rows-no-region"');
     expect(html.split('could not be read')).toHaveLength(2);
     // Four in all, three on the region: one names no region.
     ROLLUP = { rowsLeftOut: 4, data: [{ ...region('region-east'), rows_left_out: 3 }] };
-    const more = renderToStaticMarkup(<RegionFleetSummary />);
+    const more = renderToStaticMarkup(<RegionFleetSummary read={readNow()} />);
     expect(more).toContain('data-testid="region-fleet-summary-rows-no-region"');
     expect(more).toContain('1 row(s) could not be read and name no region; they are in no region&#x27;s figures');
     expect(more).toContain('3 row(s) could not be read and are not in these figures');
     ROLLUP = {};
-    const quiet = renderToStaticMarkup(<RegionFleetSummary />);
+    const quiet = renderToStaticMarkup(<RegionFleetSummary read={readNow()} />);
     expect(quiet).not.toContain('could not be read');
   });
 
   it('absent, error and no row yet each read differently', () => {
     ROLLUP = { data: [], absent: true };
-    const absent = renderToStaticMarkup(<RegionFleetSummary />);
+    const absent = renderToStaticMarkup(<RegionFleetSummary read={readNow()} />);
     expect(absent).toContain('Region rollup not offered here');
     expect(absent).not.toContain('Awaiting first emission');
     expect(absent).not.toContain('Region rollup unavailable');
     ROLLUP = { data: [] };
-    expect(renderToStaticMarkup(<RegionFleetSummary />)).toContain('Awaiting first emission');
+    expect(renderToStaticMarkup(<RegionFleetSummary read={readNow()} />)).toContain('Awaiting first emission');
     ROLLUP = { data: [], isError: true };
-    const err = renderToStaticMarkup(<RegionFleetSummary />);
+    const err = renderToStaticMarkup(<RegionFleetSummary read={readNow()} />);
     expect(err).toContain('Region rollup unavailable');
     expect(err).not.toContain('Awaiting first emission');
     ROLLUP = {};
@@ -156,11 +161,31 @@ describe('RegionFleetSummary unknown figures', () => {
 describe('RegionFleetSummary loading', () => {
   it('before the first answer it says loading, and does not mention a shape', () => {
     ROLLUP = { data: [], isLoading: true };
-    const html = renderToStaticMarkup(<RegionFleetSummary />);
+    const html = renderToStaticMarkup(<RegionFleetSummary read={readNow()} />);
     expect(html).toContain('data-testid="region-fleet-summary-loading"');
     expect(html).toContain(REGION_READ_LOADING);
     expect(html).not.toContain('syncing region shape');
     expect(html).not.toContain('Awaiting first emission');
     ROLLUP = {};
+  });
+});
+
+describe('RegionFleetSummary takes its read from the screen', () => {
+  it('does not call useRegionFleetSummary when it renders with a read', () => {
+    hookCalls.mockClear();
+    renderToStaticMarkup(<RegionFleetSummary read={readNow()} />);
+    expect(hookCalls).not.toHaveBeenCalled();
+  });
+
+  // HqApp pulls in the whole data layer, so it is not mounted here: a source
+  // check that the panel starts no poll and the screen starts one.
+  it('the panel source does not call the hook; HqApp calls it once and passes it down', () => {
+    const dir = path.join(__dirname, '..', '..', '..');
+    const panel = fs.readFileSync(path.join(dir, 'components', 'hq', 'RegionFleetSummary.tsx'), 'utf8');
+    const app = fs.readFileSync(path.join(dir, 'HqApp.tsx'), 'utf8');
+    expect(panel).not.toMatch(/useRegionFleetSummary\s*\(/);
+    expect(panel).not.toMatch(/import\s*\{[^}]*\buseRegionFleetSummary\b/);
+    expect(app.match(/useRegionFleetSummary\(\)/g)).toHaveLength(1);
+    expect(app).toContain('<RegionFleetSummary read={regionFleet} />');
   });
 });

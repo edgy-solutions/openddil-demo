@@ -1,6 +1,7 @@
 // =============================================================================
 // RegionFleetSummary — Phase 6b §B observable checkpoint panel
 // =============================================================================
+// The read is passed in by the screen that renders the panel, so the route is polled once.
 // Reads GET /region/fleet-summary (the gateway's combined read of
 // region_fleet_summary, populated by the projector's
 // region_fleet_summary handler from faust-regional's RegionFleetSummary
@@ -22,7 +23,8 @@
 // ElectricSQL hasn't even returned a Shape response yet.
 
 import { useMemo } from 'react';
-import { useRegionFleetSummary, useAllTelemetryWindows, useFleetAssets, type FleetAsset } from '../../hooks';
+import { useAllTelemetryWindows, useFleetAssets, type FleetAsset, type RegionFleetSummary as RegionFleetRow } from '../../hooks';
+import type { RegionReadState } from '../../hooks/useRegionRead';
 import { POSTURE_ORDER, countPosture, postureLabel, type PostureStatus } from '../../lib/posture';
 import { elementCountsByRegion } from '../../hooks/useTelemetryWindows';
 import {
@@ -57,8 +59,8 @@ const POSTURE_COLOR: Record<PostureStatus, string> = {
   emplacing: 'text-violet-400',
 };
 
-export default function RegionFleetSummary() {
-  const rollup = useRegionFleetSummary();
+export default function RegionFleetSummary({ read }: { read: RegionReadState<RegionFleetRow, object> }) {
+  const rollup = read;
   const fleet = useFleetAssets();
   const postureByRegion = useMemo(() => {
     const byRegion = new Map<string, FleetAsset[]>();
