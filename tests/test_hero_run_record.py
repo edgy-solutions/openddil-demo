@@ -1,10 +1,12 @@
 """Pure tests for the hero suite run record and the runner's wiring (made-up results)."""
 import ast
 import json
+import os
 import re
 import stat
 import subprocess
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -362,3 +364,73 @@ def test_run_record_imports_no_suite_modules():
             names.add((n.module or "").split(".")[0])
     assert names
     assert not names & {"_helpers", "run_all"}
+
+
+# h ------------------------------------------------------------------------
+def _pid_gone(pid):
+    """True when the process no longer exists, or is only a zombie or dead."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    try:
+        state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+    except FileNotFoundError:
+        return True  # reaped between the two checks
+    except (OSError, IndexError):
+        return False
+    return state in ("Z", "X", "x")
+
+
+def _run_real_timeout(tmp_path, monkeypatch, print_first):
+    """Run the real run_one on a script that hangs, with one child that sleeps."""
+    pid_file = tmp_path / "child.pid"
+    lines = ["import subprocess, sys, time"]
+    if print_first:
+        lines.append("print('started', flush=True)")
+    lines += [
+        "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'],",
+        "                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)",
+        f"open({str(pid_file)!r}, 'w').write(str(child.pid))",
+        "time.sleep(60)",
+    ]
+    (tmp_path / "hang_test.py").write_text("\n".join(lines) + "\n")
+    monkeypatch.setattr(run_all, "HERE", tmp_path)
+    pid = None
+    try:
+        t0 = time.monotonic()
+        result = run_all.run_one("hang_test.py", timeout_s=1)
+        elapsed = time.monotonic() - t0
+        assert pid_file.exists()
+        pid = int(pid_file.read_text())
+        deadline = time.monotonic() + 5
+        while not _pid_gone(pid) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert _pid_gone(pid), f"child {pid} survived the timeout kill"
+        assert elapsed < 20
+        return result
+    finally:
+        if pid is None and pid_file.exists():
+            pid = int(pid_file.read_text() or 0) or None
+        if pid:
+            try:
+                os.kill(pid, 9)
+            except ProcessLookupError:
+                pass
+
+
+@pytest.mark.skipif(os.name == "nt", reason="process groups differ on Windows")
+def test_run_one_real_timeout_kills_children_and_keeps_last_line(tmp_path, monkeypatch):
+    script, verdict, msg = _run_real_timeout(tmp_path, monkeypatch, print_first=True)
+    assert script == "hang_test.py"
+    assert verdict == "TIMEOUT"
+    assert "exceeded 1s and was killed with its children" in msg
+    assert "last output: started" in msg
+
+
+@pytest.mark.skipif(os.name == "nt", reason="process groups differ on Windows")
+def test_run_one_real_timeout_with_no_output(tmp_path, monkeypatch):
+    _, verdict, msg = _run_real_timeout(tmp_path, monkeypatch, print_first=False)
+    assert verdict == "TIMEOUT"
+    assert "exceeded 1s and was killed with its children" in msg
+    assert msg.endswith("no output at all")
