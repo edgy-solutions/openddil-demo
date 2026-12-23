@@ -463,6 +463,10 @@ def load_sequences(path: str | os.PathLike | None,
             if any(c.isspace() or unicodedata.category(c) == "Cc" for c in url):
                 raise AdapterConfigError(
                     f"{where}: 'url' must not hold white space or control characters")
+            if any(unicodedata.category(c) == "Cf" for c in url):
+                raise AdapterConfigError(
+                    f"{where}: 'url' must not hold format characters "
+                    "(invisible ones such as a zero-width space)")
             parts = urllib.parse.urlsplit(url)
             if not parts.hostname or "@" in parts.netloc:
                 raise AdapterConfigError(
@@ -503,6 +507,10 @@ def load_sequences(path: str | os.PathLike | None,
                     f"{where}: a path under /proxies/ must be written exactly "
                     "/proxies/... in lower case; any other spelling would be sent "
                     "as an ordinary step, without the PEP and without credentials")
+            if not is_link_url(url) and any(
+                    unicodedata.category(c) == "Cc" for c in urllib.parse.unquote(url)):
+                raise AdapterConfigError(
+                    f"{where}: 'url' must not hold percent-encoded control characters")
             if not isinstance(body, dict):
                 raise AdapterConfigError(f"{where}: 'body' must be an object")
             if step_name is not None and not isinstance(step_name, str):

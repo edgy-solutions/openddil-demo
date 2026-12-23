@@ -2316,6 +2316,47 @@ def test_l1_address_with_white_space_or_control_character_is_refused(tmp_path, u
     assert "other" not in str(exc.value) and "p1" not in str(exc.value)
 
 
+def test_l1_plain_address_still_loads_unchanged(tmp_path):
+    out = control.load_sequences(_one_step_file(tmp_path, PEP + "/other"), _lc(subject="svc"))
+    assert out["d"]["steps"][0]["url"] == PEP + "/other"
+
+
+_FORMAT_MSG = "must not hold format characters"
+
+
+@pytest.mark.parametrize("char", ["\u200b", "\u200d", "\ufeff", "\u202e"])
+@pytest.mark.parametrize("base", ["/proxies/p1", "/other"])
+def test_l1_address_with_a_format_character_is_refused(tmp_path, base, char):
+    with pytest.raises(control.AdapterConfigError, match=_FORMAT_MSG) as exc:
+        control.load_sequences(_one_step_file(tmp_path, PEP + base + char),
+                               _lc(subject="svc"))
+    assert "'d'" in str(exc.value) and "step 0" in str(exc.value)
+    assert "other" not in str(exc.value) and "p1" not in str(exc.value)
+
+
+def test_l1_address_without_a_format_character_still_loads(tmp_path):
+    out = control.load_sequences(_one_step_file(tmp_path, PEP + "/other"), _lc(subject="svc"))
+    assert out["d"]["steps"][0]["url"] == PEP + "/other"
+
+
+_ENCODED_CTL_MSG = "must not hold percent-encoded control characters"
+
+
+@pytest.mark.parametrize("path", ["/other%0a", "/other%0A", "/other%0d", "/other%00",
+                                  "/other%09", "/other%7f", "/other?x=%0a"])
+def test_l1_encoded_control_character_in_an_ordinary_step_is_refused(tmp_path, path):
+    with pytest.raises(control.AdapterConfigError, match=_ENCODED_CTL_MSG) as exc:
+        control.load_sequences(_one_step_file(tmp_path, PEP + path), _lc(subject="svc"))
+    assert "'d'" in str(exc.value) and "step 0" in str(exc.value)
+    assert "other" not in str(exc.value)
+
+
+@pytest.mark.parametrize("path", ["/other", "/other%20x", "/other%250a"])
+def test_l1_encoded_space_and_doubly_encoded_control_still_load(tmp_path, path):
+    out = control.load_sequences(_one_step_file(tmp_path, PEP + path), _lc(subject="svc"))
+    assert out["d"]["steps"][0]["url"] == PEP + path
+
+
 @pytest.mark.parametrize("path", ["/proxies/p1/x", "/proxies/p1/x/y/z",
                                   "/proxies/p1/toxics/t/extra", "/proxies/p1/Toxics"])
 def test_l1_link_path_of_an_unknown_shape_is_refused(tmp_path, path):
