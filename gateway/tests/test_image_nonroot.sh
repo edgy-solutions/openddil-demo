@@ -16,6 +16,8 @@
 #         the files are then owned by that uid, the gateway can read them, and
 #         the expectation does not hold. The last line then reads
 #         "PASS (case 2 skipped: running as uid 10001)".
+#         With GATEWAY_IMAGE_TEST_ALL_CASES=1 (CI sets it) a run that would
+#         skip case 2 fails instead, before anything is built.
 #
 # Starts containers: run it under the test lock. Exit 2 "SKIP: no docker" if
 # docker is absent.
@@ -24,6 +26,10 @@ set -u
 if ! command -v docker >/dev/null 2>&1; then
   echo "SKIP: no docker"
   exit 2
+fi
+if [ "${GATEWAY_IMAGE_TEST_ALL_CASES:-0}" = 1 ] && [ "$(id -u)" = 10001 ]; then
+  echo "FAIL - case 2 cannot run as uid 10001 and GATEWAY_IMAGE_TEST_ALL_CASES=1 asks for every case"
+  exit 1
 fi
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"

@@ -304,7 +304,14 @@ jobs:
   # the image from gateway/Dockerfile and runs the container test against it
   # (non-root user, read-only root filesystem, no capabilities). It has read
   # access only: no login and no push, so a pull request build never holds a
-  # write token. A skipped test (no docker) fails the job.
+  # write token. A skipped test (no docker) fails the job, and so does a
+  # skipped second case: GATEWAY_IMAGE_TEST_ALL_CASES=1 asks for every case.
+  #
+  # Where the action commits in these two jobs came from: each was read from
+  # the action's own repository on 23 December 2026, by listing its tags with
+  # `git ls-remote` (checkout also on 22 December). Each has that one source;
+  # none was compared with a second one. The version beside each commit is the
+  # tag that pointed at it on that day.
   test-gateway-image:
     runs-on: ubuntu-latest
     permissions:
@@ -315,7 +322,12 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
+      - name: The all-cases setting refuses a skipped case (stubs, no container)
+        run: bash gateway/tests/test_image_nonroot_all_cases.sh
+
       - name: Container test (non-root, read-only root filesystem)
+        env:
+          GATEWAY_IMAGE_TEST_ALL_CASES: "1"
         run: |
           rc=0
           bash gateway/tests/test_image_nonroot.sh || rc=$?
