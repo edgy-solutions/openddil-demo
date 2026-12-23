@@ -871,7 +871,7 @@ def saturation_outcome(points, top_mult=None, guard_stop=False):
     that point's rate is recorded as not_saturated_below_mb_s, so the record differs from a run that never ran.
     """
     out = {"ingest_max_mb_s": None, "saturated_at": None, "generator_bound_mb_s": None,
-           "not_saturated_below_mb_s": None, "action": "next"}
+           "not_saturated_below_mb_s": None, "action": "next", "first_try_failed_at": None}
     for pt in points:
         held, failed = step_held(pt)
         if held:
@@ -894,6 +894,12 @@ def saturation_outcome(points, top_mult=None, guard_stop=False):
             return out
     if guard_stop and points and step_held(points[-1])[0]:
         out["not_saturated_below_mb_s"] = points[-1]["write_mb_s"]
+        out["action"] = "stop"
+    elif guard_stop and out["action"] == "repeat":
+        # the last point failed on attempt 1 and its repeat never ran: say so, claim nothing else
+        last = points[-1]
+        out["first_try_failed_at"] = {"mult": last["mult"], "achieved_mb_s": last["write_mb_s"],
+                                      "failed": step_held(last)[1]}
         out["action"] = "stop"
     return out
 
@@ -1017,7 +1023,8 @@ def read_back(topic, last_sent, timeout_s=600):
 
 def _apply_outcome(res, points, top_mult, guard_stop=False):
     o = saturation_outcome(points, top_mult, guard_stop)
-    for k in ("ingest_max_mb_s", "saturated_at", "generator_bound_mb_s", "not_saturated_below_mb_s"):
+    for k in ("ingest_max_mb_s", "saturated_at", "generator_bound_mb_s", "not_saturated_below_mb_s",
+              "first_try_failed_at"):
         res[k] = o[k]
     return o
 
@@ -1743,6 +1750,21 @@ def _slope(fitd):
     return fitd["slope"] if fitd and "slope" in fitd else None
 
 
+def restart_fits(m):
+    """The kill-restart fit and the clean-restart fit (fit_point results), each None with too few distinct sizes."""
+    rs = m.get("fill", {}).get("random", {}).get("restarts", [])
+    kills = [(r["gb_retained"], r["seconds"]) for r in rs if r["kind"] == "kill"]
+    out = {"restart kill": None, "restart clean": None}
+    if len({g for g, _ in kills}) >= 2:
+        out["restart kill"] = fit_point([g for g, _ in kills], [s for _, s in kills], "restart kill")
+    empty = [s for g, s in kills if g < 0.01]
+    above = [r for r in rs if r["kind"] == "clean" and r["gb_retained"] > 0.01]
+    if above and empty and len({c["gb_retained"] for c in above}) >= 2:
+        out["restart clean"] = fit_point([0.0] + [c["gb_retained"] for c in above],
+                                         [empty[0]] + [c["seconds"] for c in above], "restart clean")
+    return out
+
+
 def derive(m, cand):
     """Broker parameters from the raw results in measure.json. A field not measured is None."""
     sc = m.get("scenarios", {})
@@ -1763,8 +1785,9 @@ def derive(m, cand):
     out["ingest_mb_s_max"] = (sc["10"] if "10" in sc else sc.get("5", {})).get("ingest_max_mb_s")
     rs = fill.get("random", {}).get("restarts", [])
     kills = [(r["gb_retained"], r["seconds"]) for r in rs if r["kind"] == "kill"]
-    if len({g for g, _ in kills}) >= 2:
-        f = fit_point([g for g, _ in kills], [s for _, s in kills], "restart kill")
+    fits = restart_fits(m)
+    f = fits["restart kill"]
+    if f is not None:
         out["restart_seconds_base"], out["restart_seconds_per_gb"] = f.get("intercept"), f.get("slope")
         out["restart_max_measured_gb"] = max(g for g, _ in kills)  # the kill restart's largest point, GB of 1e9
     cleans = [r for r in rs if r["kind"] == "clean"]
@@ -1772,9 +1795,12 @@ def derive(m, cand):
     above = [c for c in cleans if c["gb_retained"] > 0.01]
     if above and empty:
         if len({c["gb_retained"] for c in above}) >= 2:
-            f = fit_point([0.0] + [c["gb_retained"] for c in above], [empty[0]] + [c["seconds"] for c in above],
-                          "restart clean")
-            out["restart_seconds_clean_base"], out["restart_seconds_clean_per_gb"] = f.get("intercept"), f.get("slope")
+            f = fits["restart clean"]
+            if "error" in f or f["slope"] < 0:
+                # a restart cannot get faster with more data: write no slope, keep the empty-log restart as the base
+                out["restart_seconds_clean_base"] = empty[0]
+            else:
+                out["restart_seconds_clean_base"], out["restart_seconds_clean_per_gb"] = f.get("intercept"), f.get("slope")
         else:
             # one clean point gives no slope; the empty-log restart is the same either way, so it is the base
             out["restart_seconds_clean_base"] = empty[0]
@@ -1787,6 +1813,7 @@ def all_fits(m):
     fits = {"mem vs partitions": sc.get("2", {}).get("fit"), "mem vs clients": sc.get("3", {}).get("fit")}
     for mode, d in sc.get("5", {}).get("modes", {}).items():
         fits[f"cpu {mode}"] = d.get("fit")
+    fits.update({k: v for k, v in restart_fits(m).items() if v is not None})
     return fits
 
 
@@ -1826,8 +1853,13 @@ def _ingest_sentence(s10):
     if s10.get("saturated_at"):
         return "ingest_mb_s_max is the last step held before the broker saturated (scenario 10)."
     if s10.get("status") in ("stopped", "partial") and s10.get("stopped_by") and s10.get("generator_bound_mb_s") is None:
-        return ("ingest_mb_s_max is the highest step run, not a ceiling: scenario 10 ended on a guard before the "
-                f"broker saturated ({s10['stopped_by']}).")
+        t = ("ingest_mb_s_max is the highest step run, not a ceiling: scenario 10 ended on a guard before the "
+             f"broker saturated ({s10['stopped_by']}).")
+        ft = s10.get("first_try_failed_at")
+        if ft:
+            t += (f" The step at x{ft['mult']} had failed once ({ft['achieved_mb_s']:.1f} MB/s) and its repeat had not run "
+                  "when the guard stopped the run, so that step is neither held nor a saturation point.")
+        return t
     if s10.get("generator_bound_mb_s") is not None:
         return ("ingest_mb_s_max is not the broker's ceiling: the load generator was the limit at "
                 f"{s10['generator_bound_mb_s']:.1f} MB/s (scenario 10).")
@@ -1836,14 +1868,28 @@ def _ingest_sentence(s10):
     return None
 
 
+def _first_line(text, limit=120):
+    """The first line of str(text), stripped and cut to limit characters (then "..."); "no message" when empty."""
+    if text is None:
+        return "no message"
+    lines = str(text).strip().splitlines()
+    line = lines[0].strip() if lines else ""
+    if not line:
+        return "no message"
+    return line[:limit] + "..." if len(line) > limit else line
+
+
 def _fit_sentence(m, p, complete):
     s8 = m.get("scenarios", {}).get("8")
     if not s8:
         return "Fit check (scenario 8) has not run." if complete else None
     if s8.get("passed") is True:
         return None
+    if "passed" not in s8:
+        return ("Fit check (scenario 8) gave no verdict: it ended before one was reached "
+                f"(status {s8.get('status') or 'not stored'}).")
     why = s8.get("why") or []
-    err = s8.get("run_error")
+    err = _first_line(s8.get("run_error")) if s8.get("run_error") else None
     if "OOM kill" in why:
         oom = s8.get("oom_and_restarts") or {}
         roles = sorted(r for r, v in oom.items() if str(v).startswith("true")) if isinstance(oom, dict) else []
@@ -1857,7 +1903,8 @@ def _fit_sentence(m, p, complete):
         return t
     if err:
         return f"Fit check (scenario 8) not run: the meter's own client crashed ({err}), so there is no fit verdict."
-    return f"Fit check (scenario 8) failed: {', '.join(why)}." if why else "Fit check (scenario 8) failed."
+    return (f"Fit check (scenario 8) failed: {', '.join(why)}." if why
+            else "Fit check (scenario 8) failed; no reason was stored.")
 
 
 def build_candidate(m, cand, profile, run_folder, date, commit, provenance=None):
@@ -1886,13 +1933,18 @@ def build_candidate(m, cand, profile, run_folder, date, commit, provenance=None)
     low = [f"{k} (R2 {v['r2']:.2f})" for k, v in all_fits(m).items() if v and "r2" in v and v["r2"] < 0.9]
     if low:
         src.append("WARNING: fit with R2 below 0.9: " + "; ".join(low) + ".")
-    src.append("CPU and ingest_mb_s_max carried over from H1 for region and HQ.")
+    ing = None
     if "10" in m.get("scenarios", {}):
         ing = _ingest_sentence(m["scenarios"]["10"])
-        if ing:
-            src.append(ing)
     elif p["ingest_mb_s_max"] is not None:
-        src.append("ingest_mb_s_max is a floor (scenario 5's top step held).")
+        ing = "ingest_mb_s_max is a floor (scenario 5's top step held)."
+    kfit = restart_fits(m)["restart kill"]
+    if kfit is not None and "slope" in kfit and kfit["slope"] < 0:
+        src.append(f"WARNING: the kill-restart fit's per-GB figure is below zero ({kfit['slope']:.3f} s per GB).")
+    src.append("CPU and ingest_mb_s_max were measured once, on the H1 box, and are used unchanged for region and HQ"
+               + ("; what ingest_mb_s_max stands for is said next." if ing else "."))
+    if ing:
+        src.append(ing)
     lim = m.get("scenarios", {}).get("2", {}).get("partition_limit")
     if lim:
         src.append(f"Scenario 2: the broker held {lim['held']} partitions and refused the step to {lim['refused_at']} "
@@ -1909,8 +1961,13 @@ def build_candidate(m, cand, profile, run_folder, date, commit, provenance=None)
         src.append("Memory figure: " + "; ".join(sorted(mems)) + ".")
     clean = [r for r in m.get("fill", {}).get("random", {}).get("restarts", [])
              if r["kind"] == "clean" and r["gb_retained"] > 0.01]
+    cfit = restart_fits(m)["restart clean"]
     if p["restart_seconds_clean_per_gb"] is not None:
         src.append(f"Clean restart fitted on {len(clean) + 1} points.")
+    elif cfit is not None and "slope" in cfit and cfit["slope"] < 0:
+        src.append(f"Clean restart fitted on {len(clean) + 1} points gave a per-GB figure below zero "
+                   f"({cfit['slope']:.3f} s per GB), which a restart cannot have; restart_seconds_clean_per_gb is null "
+                   "and the base is the empty-log kill restart.")
     elif p["restart_seconds_clean_base"] is not None and clean:
         c = clean[-1]
         src.append(f"Clean restart measured once: {c['seconds']:.1f} s at {c['gb_retained']:.1f} GB retained. One point "

@@ -1,4 +1,5 @@
 """Unit tests for the record and wording mends in the measurement harness. Plain dicts and fakes only."""
+import pathlib
 import types
 
 import pytest
@@ -24,7 +25,9 @@ def test_guard_stop_after_held_steps_sets_not_saturated_below():
 
 def test_guard_stop_after_a_failed_first_try_stays_null():
     o = measure.saturation_outcome([pt(40, write=10), pt(60, write=1)], TOP, guard_stop=True)
-    assert o["not_saturated_below_mb_s"] is None and o["action"] == "repeat"
+    assert o["not_saturated_below_mb_s"] is None and o["action"] == "stop"
+    assert o["saturated_at"] is None and o["generator_bound_mb_s"] is None and o["ingest_max_mb_s"] == 10
+    assert o["first_try_failed_at"]["mult"] == 60
 
 
 def test_guard_stop_with_no_points_stays_null():
@@ -216,7 +219,7 @@ def test_fit_sentence_crash_without_kill():
 
 def test_fit_sentence_other_failures():
     assert "Fit check (scenario 8) failed: produce errors, stall." in _src(_m8(passed=False, why=["produce errors", "stall"]))
-    assert "Fit check (scenario 8) failed." in _src(_m8(passed=False))
+    assert "Fit check (scenario 8) failed; no reason was stored." in _src(_m8(passed=False))
 
 
 # ---- part 6 ----------------------------------------------------------------------------
@@ -322,3 +325,312 @@ def test_harness_commit_falls_back_to_unknown(monkeypatch):
     assert measure.harness_commit() == "unknown"
     monkeypatch.setattr(measure, "sh", lambda *a, **k: types.SimpleNamespace(stdout="abc1234\n"))
     assert measure.harness_commit() == "abc1234"
+
+
+# ---- part A: main drives a fit check through scenario_status --------------------------
+
+def _run_main_s8(monkeypatch, tmp_path, fn):
+    class Ctx:
+        def __init__(self, a, cand, prof, guard, cpus):
+            self.m, self.out, self.settings = {}, pathlib.Path(a.out), {}
+
+        def running(self):
+            return False
+
+    monkeypatch.setitem(measure.SCENARIOS, 8, fn)
+    monkeypatch.setattr(measure, "Ctx", Ctx)
+    monkeypatch.setattr(measure, "sh", lambda *a, **k: types.SimpleNamespace(returncode=1, stdout=""))
+    monkeypatch.setattr(measure, "profile_for", lambda c, p: {})
+    monkeypatch.setattr(measure, "plan_cpus", lambda *a: {"broker": [0], "harness": [1], "shared": False})
+    monkeypatch.setattr(measure, "docker_available_cpus", lambda: [0, 1])
+    monkeypatch.setattr(measure.os, "sched_setaffinity", lambda *a: None)
+    monkeypatch.setattr(measure, "host_info", lambda: {})
+    monkeypatch.setattr(measure, "load_m", lambda out: {})
+    saved = {}
+    monkeypatch.setattr(measure, "save_m", lambda out, m: saved.update(m))
+    a = types.SimpleNamespace(candidate="redpanda", scenario=8, out=str(tmp_path), cleanup=False, write=False,
+                              profile="reduced", fill_step=None, filler="random", max_hold_s=10, cpu_modes=None)
+    return measure.main(a), saved["scenarios"]["8"]
+
+
+@pytest.mark.parametrize("upd,status,rc", [
+    (dict(passed=False, why=["OOM kill"]), "failed", 5),
+    (dict(passed=False, why=["OOM kill", "run failed"]), "failed", 5),
+    (dict(passed=False, why=["run failed"]), "not_run", 6),
+    (dict(passed=True), "ok", 0),
+])
+def test_main_stores_the_fit_check_status_and_returns_its_code(monkeypatch, tmp_path, upd, status, rc):
+    got_rc, rec = _run_main_s8(monkeypatch, tmp_path, lambda ctx, res: res.update(**upd))
+    assert rec["status"] == status
+    assert got_rc == rc
+
+
+def test_main_a_disk_stop_before_a_verdict_is_stopped_with_no_passed_key(monkeypatch, tmp_path):
+    def fn(ctx, res):
+        raise measure.DiskStop("disk")
+
+    got_rc, rec = _run_main_s8(monkeypatch, tmp_path, fn)
+    assert rec["status"] == "stopped" and "passed" not in rec
+    assert got_rc == 4
+
+
+# ---- part B: a fit check with no verdict, and a child's error cut to one line ---------
+
+def _s8_src(s8):
+    m = full_m()
+    m["scenarios"]["8"] = s8
+    return _src(m)
+
+
+def test_fit_no_verdict_stopped():
+    s = _s8_src({"status": "stopped", "stopped_by": "disk guard /x/y", "error": "Boom: /a/b"})
+    assert "Fit check (scenario 8) gave no verdict: it ended before one was reached (status stopped)." in s
+    assert "/x/y" not in s and "/a/b" not in s
+
+
+def test_fit_no_verdict_no_status():
+    s = _s8_src({"why": ["x"]})
+    assert "Fit check (scenario 8) gave no verdict: it ended before one was reached (status not stored)." in s
+
+
+def test_fit_failed_without_a_reason():
+    assert "Fit check (scenario 8) failed; no reason was stored." in _s8_src({"passed": False})
+    assert "Fit check (scenario 8) failed; no reason was stored." in _s8_src({"passed": False, "why": []})
+
+
+def test_fit_error_text_is_its_first_line_only():
+    err = "Traceback (most recent call last):\n  File \"/some/path/file.py\", line 3\nValueError: x"
+    s = _s8_src({"passed": False, "why": ["run failed"], "run_error": err})
+    assert "/some/path" not in s and "Traceback (most recent call last):" in s
+    s = _s8_src({"passed": False, "why": ["OOM kill"], "run_error": err, "oom_and_restarts": {"broker": "true"}})
+    assert "/some/path" not in s and "then the meter's own client crashed (Traceback (most recent call last):)." in s
+
+
+def test_fit_long_error_is_cut():
+    s = _s8_src({"passed": False, "why": ["run failed"], "run_error": "e" * 300})
+    assert "e" * 120 + "..." in s and "e" * 121 not in s
+
+
+def test_fit_one_line_errors_keep_their_sentences():
+    s = _s8_src({"passed": False, "why": ["run failed"], "run_error": "KafkaError: gone"})
+    assert "Fit check (scenario 8) not run: the meter's own client crashed (KafkaError: gone), so there is no fit verdict." in s
+    s = _s8_src({"passed": False, "why": ["OOM kill"], "run_error": "KafkaError: gone", "mem_limit": "1g",
+                 "oom_and_restarts": {"broker": "true x1"}, "computed_ram_mib": 512.0})
+    assert ("Fit check (scenario 8) failed: the broker container was killed for memory at the 1g limit, then the "
+            "meter's own client crashed (KafkaError: gone). The limit came from a computed need of 512.0 MiB.") in s
+
+
+def test_first_line_helper():
+    assert measure._first_line("a\nb") == "a"
+    assert measure._first_line("  a  \nb") == "a"
+    assert measure._first_line("") == "no message" and measure._first_line(None) == "no message"
+    assert measure._first_line("x" * 130, 10) == "x" * 10 + "..."
+    assert measure._first_line("x" * 10, 10) == "x" * 10
+
+
+# ---- part C: restart fits ------------------------------------------------------------
+
+def _restart_m(kills, cleans):
+    m = full_m()
+    rs = [{"kind": "kill", "gb_retained": g, "seconds": s} for g, s in kills]
+    rs += [{"kind": "clean", "gb_retained": g, "seconds": s} for g, s in cleans]
+    m["fill"]["random"]["restarts"] = rs
+    return m
+
+
+def test_restart_fits_none_without_restarts():
+    m = full_m()
+    m["fill"]["random"]["restarts"] = []
+    assert measure.restart_fits(m) == {"restart kill": None, "restart clean": None}
+
+
+def test_restart_fits_match_derive_for_the_existing_record():
+    f = measure.restart_fits(full_m())
+    d = measure.derive(full_m(), CAND)
+    assert f["restart kill"]["slope"] == d["restart_seconds_per_gb"]
+    assert f["restart clean"]["slope"] == d["restart_seconds_clean_per_gb"]
+    assert f["restart clean"]["label"] == "restart clean"
+
+
+def test_clean_restart_with_a_falling_time_is_not_written():
+    m = _restart_m([(0.0, 5.0), (10.0, 15.0)], [(10.0, 4.0), (20.0, 3.0)])
+    d = measure.derive(m, CAND)
+    assert d["restart_seconds_clean_per_gb"] is None and d["restart_seconds_clean_base"] == 5.0
+    s = _src(m)
+    assert ("Clean restart fitted on 3 points gave a per-GB figure below zero (-0.100 s per GB), which a restart "
+            "cannot have; restart_seconds_clean_per_gb is null and the base is the empty-log kill restart.") in s
+    assert "Clean restart fitted on 3 points." not in s
+
+
+def test_clean_restart_with_a_rising_time_keeps_its_number():
+    d = measure.derive(full_m(), CAND)
+    assert d["restart_seconds_clean_per_gb"] is not None and d["restart_seconds_clean_per_gb"] > 0
+    s = _src(full_m())
+    assert "Clean restart fitted on 3 points." in s and "below zero" not in s
+
+
+def test_a_scattered_clean_restart_fit_is_kept_and_named():
+    m = _restart_m([(0.0, 5.0), (10.0, 15.0)], [(5.0, 20.0), (10.0, 6.0), (15.0, 30.0), (20.0, 12.0), (25.0, 40.0)])
+    fit = measure.restart_fits(m)["restart clean"]
+    assert fit["r2"] < 0.9 and fit["slope"] > 0
+    assert measure.derive(m, CAND)["restart_seconds_clean_per_gb"] == fit["slope"]
+    assert "restart clean (R2 " in _src(m)
+
+
+def test_a_scattered_kill_restart_fit_is_named():
+    m = _restart_m([(0.0, 5.0), (5.0, 30.0), (10.0, 6.0), (15.0, 35.0), (20.0, 9.0)], [])
+    s = _src(m)
+    assert "WARNING: fit with R2 below 0.9: restart kill (R2 " in s
+
+
+def test_all_fits_lists_only_the_restart_fits_that_exist():
+    m = full_m()
+    m["fill"]["random"]["restarts"] = []
+    assert "restart kill" not in measure.all_fits(m) and "restart clean" not in measure.all_fits(m)
+    assert {"restart kill", "restart clean"} <= set(measure.all_fits(full_m()))
+
+
+def test_a_falling_kill_fit_warns_and_the_fields_stay_numbers():
+    m = _restart_m([(0.0, 15.0), (10.0, 5.0)], [])
+    d = measure.derive(m, CAND)
+    assert d["restart_seconds_per_gb"] == pytest.approx(-1.0) and d["restart_seconds_base"] == pytest.approx(15.0)
+    assert "WARNING: the kill-restart fit's per-GB figure is below zero (-1.000 s per GB)." in _src(m)
+    assert "kill-restart fit's per-GB" not in _src(full_m())
+
+
+# ---- part D: a guard stop while a failed first try waits for its repeat ---------------
+
+def test_outcome_without_a_guard_stop_has_no_first_try_failed_at():
+    o = measure.saturation_outcome([pt(40, write=10), pt(60, write=1)], TOP)
+    assert o["first_try_failed_at"] is None and o["action"] == "repeat"
+
+
+def test_guard_stop_after_a_failed_first_try_records_it():
+    o = measure.saturation_outcome([pt(40, write=10), pt(60, write=1)], TOP, guard_stop=True)
+    assert o["first_try_failed_at"] == {"mult": 60, "achieved_mb_s": 1, "failed": ["write_below_95pct_of_target"]}
+    assert o["action"] == "stop" and o["not_saturated_below_mb_s"] is None
+    assert o["ingest_max_mb_s"] == 10 and o["saturated_at"] is None and o["generator_bound_mb_s"] is None
+
+
+def test_guard_stop_after_a_held_step_has_no_first_try_failed_at():
+    o = measure.saturation_outcome([pt(40, write=10), pt(60, write=15)], TOP, guard_stop=True)
+    assert o["first_try_failed_at"] is None
+
+
+def test_apply_outcome_copies_first_try_failed_at():
+    res = {}
+    measure._apply_outcome(res, [pt(40, write=10), pt(60, write=1)], TOP, guard_stop=True)
+    assert res["first_try_failed_at"]["mult"] == 60
+    res = {}
+    measure._apply_outcome(res, [pt(40, write=10)], TOP, guard_stop=True)
+    assert res["first_try_failed_at"] is None
+
+
+def _drive_s10_failed_first_try(monkeypatch, exc):
+    from edge_trial import mix
+    monkeypatch.setattr(measure, "fill_state", lambda ctx, f: {"payload_bytes": 0})
+    monkeypatch.setattr(mix, "load_scenario", lambda n: None)
+    monkeypatch.setattr(mix, "totals", lambda s, m: {"total": {"bytes_s": 1.0}})
+
+    def steps(ctx, mults, warm, hold_s, rate, make, points, peaks, after):
+        points.extend([pt(40, write=10), pt(60, write=1)])
+        raise exc
+
+    monkeypatch.setattr(measure, "run_steps", steps)
+    ctx = types.SimpleNamespace(prof={"sat_mults": [40, 60, 90], "sat_warm_s": 1, "sat_hold_s": 1}, cpus={"harness": [1, 2]})
+    res = {}
+    with pytest.raises(type(exc)):
+        measure.s10_saturation(ctx, res)
+    return res
+
+
+@pytest.mark.parametrize("exc", [measure.DiskStop("disk"), measure.HoldExceeded("hold")])
+def test_s10_guard_stop_after_a_failed_first_try_records_it(monkeypatch, exc):
+    res = _drive_s10_failed_first_try(monkeypatch, exc)
+    assert res["first_try_failed_at"] == {"mult": 60, "achieved_mb_s": 1, "failed": ["write_below_95pct_of_target"]}
+    assert res["not_saturated_below_mb_s"] is None and res["saturated_at"] is None
+
+
+def test_s10_other_exception_does_not_claim_a_failed_first_try(monkeypatch):
+    res = _drive_s10_failed_first_try(monkeypatch, RuntimeError("boom"))
+    assert res["first_try_failed_at"] is None
+
+
+def test_s9_guard_stop_after_a_failed_first_try_records_it(monkeypatch):
+    ctx = types.SimpleNamespace(prof={"large_mults": [1, 4, 16], "large_warm_s": 1, "large_hold_s": 1}, cpus={"harness": [1]},
+                                m={}, fresh=lambda: None)
+    monkeypatch.setattr(measure, "make_topics", lambda *a, **k: None)
+
+    def steps(ctx, mults, warm, hold_s, rate, make, points, peaks, after):
+        points.extend([pt(1, write=10), pt(4, write=1)])
+        raise measure.DiskStop("disk")
+
+    monkeypatch.setattr(measure, "run_steps", steps)
+    res = {}
+    with pytest.raises(measure.DiskStop):
+        measure.s9_large_records(ctx, res)
+    assert res["first_try_failed_at"]["mult"] == 4 and res["not_saturated_below_mb_s"] is None
+
+
+def test_run_steps_guard_after_a_failed_first_try(fake_steps):
+    calls = {"n": 0}
+
+    class G:
+        @staticmethod
+        def check():
+            calls["n"] += 1
+            if calls["n"] == 2:
+                raise measure.DiskStop("disk")
+
+        @staticmethod
+        def sleep(s):
+            pass
+
+    ctx = types.SimpleNamespace(cpus={"harness": [1, 2]}, guard=G)
+    class Short(FakeGen):  # the broker count matches, but the target was twice what got through: the step fails
+        def window(self, a, b):
+            w = super().window(a, b)
+            w["target_bytes_s"] *= 2
+            return w
+
+    gen = Short(1000 * 1000 / 60)
+    points = []
+    with pytest.raises(measure.DiskStop):
+        measure.run_steps(ctx, [1, 2], 0, 60, lambda m: 1000.0, lambda m: gen, points, [])
+    assert len(points) == 1 and points[0]["attempt"] == 1 and points[0]["held"] is False
+    o = measure.saturation_outcome(points, 2, guard_stop=True)
+    assert o["first_try_failed_at"]["mult"] == 1 and o["action"] == "stop"
+
+
+GUARD_S10 = {"status": "stopped", "stopped_by": "disk guard", "ingest_max_mb_s": 10, "generator_bound_mb_s": None}
+
+
+def test_ingest_sentence_names_a_failed_first_try():
+    s = measure._ingest_sentence({**GUARD_S10, "first_try_failed_at": {"mult": 60, "achieved_mb_s": 1.26, "failed": []}})
+    assert s.endswith(" The step at x60 had failed once (1.3 MB/s) and its repeat had not run when the guard stopped the "
+                      "run, so that step is neither held nor a saturation point.")
+
+
+def test_ingest_sentence_unchanged_without_the_key():
+    assert "failed once" not in measure._ingest_sentence(GUARD_S10)
+    assert "failed once" not in measure._ingest_sentence({**GUARD_S10, "first_try_failed_at": None})
+
+
+# ---- part E: the carried-over sentence ----------------------------------------------
+
+def test_carried_over_sentence_says_what_follows_when_a_sentence_follows():
+    s = _src(full_m())  # scenario 5 floor sentence follows
+    assert ("CPU and ingest_mb_s_max were measured once, on the H1 box, and are used unchanged for region and HQ; "
+            "what ingest_mb_s_max stands for is said next.") in s
+    m = full_m()
+    m["scenarios"]["10"] = {"saturated_at": {"mult": 90}, "ingest_max_mb_s": 12.5}
+    assert "what ingest_mb_s_max stands for is said next." in _src(m)
+    assert "carried over" not in s
+
+
+def test_carried_over_sentence_ends_plainly_when_nothing_follows():
+    m = full_m()
+    m["scenarios"]["5"].pop("ingest_max_mb_s")
+    m["scenarios"]["10"] = {"ingest_max_mb_s": None}
+    s = _src(m)
+    assert "are used unchanged for region and HQ." in s and "said next" not in s

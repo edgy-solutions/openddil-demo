@@ -295,7 +295,7 @@ def test_reduced_source_starts_with_smoke_text():
 
 def test_source_names_folder_date_commit_profile_and_carry_over():
     s = measure.build_candidate(full_m(), CAND, "full", "/the/run", "2026-12-19", "abc1234")["source"]
-    for want in ("/the/run", "2026-12-19", "abc1234", "full", "carried over from H1 for region and HQ"):
+    for want in ("/the/run", "2026-12-19", "abc1234", "full", "were measured once, on the H1 box, and are used unchanged for region and HQ"):
         assert want in s
 
 

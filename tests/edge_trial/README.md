@@ -71,6 +71,12 @@ kernel's platform string (`platform.platform()`) is used.
 - **Saturated.** The first step that is not held and is not held again when repeated once; the run stops there.
   A repeat that holds lets the run go on; both attempts are recorded. `ingest_max_mb_s` is the achieved rate of
   the last held step. If the top multiplier holds, `not_saturated_below_mb_s` is recorded and the figure is a floor.
+- **Stopped by a guard.** When the disk or hold guard ends the run after a held step, `not_saturated_below_mb_s`
+  is recorded with that step's rate, `saturated_at` stays null, and `ingest_max_mb_s` is the highest step run, not a
+  ceiling. When the guard ends the run while a failed first try waits for its repeat, `first_try_failed_at` (the
+  multiplier, the achieved rate and the failed conditions) is recorded in the scenario record and nothing else is
+  claimed. Scenario 9 (large records) stores the same keys the same way, because it applies the same outcome to its
+  own steps.
 - **Generator-bound.** Each step records generator busy: the Gen workers' utime + stime from /proc over the hold,
   over hold seconds x harness cores. At 0.80 or more the run stops and records `generator_bound_mb_s`. That step
   is never counted as the broker's limit.
