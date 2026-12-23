@@ -9,6 +9,7 @@ Run:  python -m pytest gateway/test_settings_list.py -q
 """
 from __future__ import annotations
 
+import ast
 import json
 import os
 import re
@@ -98,8 +99,46 @@ def test_no_unresolved_reads_beyond_the_reviewed_ones():
     assert [{"file": u["file"], "source": u["source"]} for u in fresh] == reviewed, (
         "environment uses with no fixed name changed; each one is reviewed in "
         "gateway/settings.json under `unresolved`. Found: " + json.dumps(fresh))
-    if not reviewed:
-        assert reviewed == [], "the gateway has no unresolved environment reads today"
+
+
+ALLOWED_DEFAULT_NAMES = {"str", "int", "float", "bool", "Path", "__file__"}
+
+
+def _expression_default_names(written, allowed=ALLOWED_DEFAULT_NAMES):
+    """Check every expression default in a written list.
+
+    Returns (how many were checked, problems). A problem is a message for one
+    setting whose default text reads a name outside `allowed`.
+    """
+    checked, problems = 0, []
+    for s in written["settings"]:
+        for r in s["reads"]:
+            if r.get("default_source") != "expression":
+                continue
+            checked += 1
+            found = sorted({n.id for n in ast.walk(ast.parse(r["default"], mode="eval"))
+                            if isinstance(n, ast.Name)})
+            extra = [n for n in found if n not in allowed]
+            if extra:
+                problems.append(
+                    f"{s['name']} ({r['file']}): default {r['default']!r} reads {extra}. "
+                    "A default read from a name can change without the list changing: "
+                    "either make the default a literal, or widen the allowed set on review.")
+    return checked, problems
+
+
+def test_no_expression_default_reads_a_name_of_the_gateway():
+    checked, problems = _expression_default_names(_listed())
+    assert checked > 0, "no expression default was checked; the test would pass on nothing"
+    assert problems == [], "\n".join(problems)
+
+
+def test_the_expression_default_guard_fires_on_a_constant(tmp_path):
+    src = 'import os\nMAX = 5\nX = os.getenv("KEEP_M", str(MAX))\n'
+    written = settings_scan.to_written(settings_scan.scan(_tree(tmp_path, {"m.py": src})))
+    checked, problems = _expression_default_names(written)
+    assert checked == 1
+    assert len(problems) == 1 and "KEEP_M" in problems[0] and "['MAX']" in problems[0]
 
 
 def test_every_listed_name_is_a_plain_string():
