@@ -9,6 +9,7 @@
 // state words and the pill dot come from observed rows only (see
 // lib/linkIndicator.ts and lib/linkStatus.ts), never from these values.
 import type { LinkToxics } from '../../lib/linkControl';
+import { NOT_YET } from '../../lib/notYetKnown';
 
 // The PEP's bounds; a value outside them is refused there, so refuse it here
 // too (same limits LinkToxicsControl enforces). 0 means "no such toxic",
@@ -128,8 +129,10 @@ export function valuesToToxics(v: ShapeValues): LinkToxics | null {
   return { latency_ms: v.lat, jitter_ms: v.jit, bandwidth_kb_s: v.bw };
 }
 
-/** Backlog count as the headers have always shown it: a dash while the probe
- *  is down, x.xK above 1000. */
-export function formatLag(probeDown: boolean, lag: number): string {
-  return probeDown ? '—' : lag > 1000 ? `${(lag / 1000).toFixed(1)}K` : String(lag);
+/** Backlog count as the headers show it: a dash while the probe is down, the
+ *  not-yet-known glyph while there is no reading (null), x.xK above 1000. */
+export function formatLag(probeDown: boolean, lag: number | null): string {
+  if (probeDown) return '—';
+  if (lag == null) return NOT_YET;
+  return lag > 1000 ? `${(lag / 1000).toFixed(1)}K` : String(lag);
 }

@@ -27,7 +27,7 @@ export interface OperationalState {
   /** FUNCTIONAL_MODE_IDLE / ACTIVE / RECEIVE_ONLY / TRANSMIT_ONLY /
    *  FUNCTIONAL_MODE_UNSPECIFIED. */
   functional_mode: string | null;
-  /** HEALTH_STATE_OK / DEGRADED / FAULT / FAILED /
+  /** HEALTH_STATE_NOMINAL / DEGRADED / FAULT / FAILED /
    *  HEALTH_STATE_UNSPECIFIED. */
   health_state: string | null;
   /** Discrete RX cue — independent of functional_mode; true if the

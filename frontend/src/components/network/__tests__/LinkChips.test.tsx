@@ -54,3 +54,17 @@ describe('LinkChips - unreachable', () => {
     expect(h).toContain('2 UNREACHABLE');
   });
 });
+
+describe('LinkChips before the link readings sync', () => {
+  const h = renderToStaticMarkup(<LinkChips counts={null} />);
+
+  it('shows the not-yet-known glyph in each count, never a zero', () => {
+    expect(h.match(/aria-label="not yet known"[^>]*>…</g)).toHaveLength(3);
+    expect(h).not.toMatch(/>0</);
+  });
+
+  it('carries no data-count and says so on the group label', () => {
+    expect(h).not.toContain('data-count');
+    expect(h).toContain('link counts not yet known');
+  });
+});

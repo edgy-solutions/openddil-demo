@@ -57,6 +57,12 @@ import {
 } from './lib/fleetAggregates';
 import { assetCallsign } from './lib/assetLabel';
 import {
+  SEVERITY_FILTERS,
+  classifySeverity,
+  matchesSeverityFilter,
+  type SeverityFilter,
+} from './lib/eventSeverity';
+import {
   POSTURE_ORDER, countPosture, postureClass, postureLabel, postureText, usePostureClock,
 } from './lib/posture';
 import { deployment } from './deployment';
@@ -315,7 +321,7 @@ export default function RegionalApp({ tierScopeValue = null, onOpenHq }: TierSco
   const linkControl = useLinkControl();
   const [isRuleEditorOpen, setIsRuleEditorOpen] = useState(false);
   const [selectedAssetId, setSelectedAssetId] = useState<string | null>(null);
-  const [severityFilter, setSeverityFilter] = useState<string>('ALL');
+  const [severityFilter, setSeverityFilter] = useState<SeverityFilter>('ALL');
   const [selectedRegion, setSelectedRegion] = useState<string | null>(
     () => initialRegion(tierScopeValue),
   );
@@ -393,7 +399,7 @@ export default function RegionalApp({ tierScopeValue = null, onOpenHq }: TierSco
 
   const filteredEvents = useMemo(() => {
     if (severityFilter === 'ALL') return events.data;
-    return events.data.filter((e) => (e.severity ?? '').toUpperCase().includes(severityFilter));
+    return events.data.filter((e) => matchesSeverityFilter(severityFilter, classifySeverity(e.severity)));
   }, [events.data, severityFilter]);
 
   // Pulldown options: union of FOB-declared regions (always available
@@ -542,13 +548,12 @@ export default function RegionalApp({ tierScopeValue = null, onOpenHq }: TierSco
                   <span className="text-[10px] text-slate-500 uppercase tracking-wider">Severity filter</span>
                   <select
                     value={severityFilter}
-                    onChange={(e) => setSeverityFilter(e.target.value)}
+                    onChange={(e) => setSeverityFilter(e.target.value as SeverityFilter)}
                     className="bg-slate-800 border border-slate-700 text-slate-300 text-[10px] rounded px-1 py-0.5"
                   >
-                    <option value="ALL">All</option>
-                    <option value="CRITICAL">Critical</option>
-                    <option value="DEGRADED">Degraded</option>
-                    <option value="MAJOR">Major</option>
+                    {SEVERITY_FILTERS.map((f) => (
+                      <option key={f.value} value={f.value}>{f.label}</option>
+                    ))}
                   </select>
                 </div>
                 <AlertFeed events={filteredEvents} isLoading={events.isLoading} />

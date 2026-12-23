@@ -70,7 +70,7 @@ export default function RegionalHeader({ linkControl, setIsRuleEditorOpen }: Reg
     const t = setInterval(() => setNowMs(Date.now()), 5000);
     return () => clearInterval(t);
   }, []);
-  const lag = status?.bridge_group_lag ?? 0;
+  const lag = status ? status.bridge_group_lag : null;
   // Unrelated to the link label: still backs the MSGS-row dash display.
   const probeDown = status != null && !status.probe_healthy;
   // The right segment (hub -> parent) follows the observed indicator of this

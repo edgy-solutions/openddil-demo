@@ -7,6 +7,7 @@
 import type { ComponentType, ReactNode } from 'react';
 import { TrendingUp } from 'lucide-react';
 import type { Tone } from './tone';
+import { NOT_YET, NOT_YET_LABEL } from '../../lib/notYetKnown';
 import './network.css';
 
 const WIRE: Record<Tone, string> = {
@@ -75,7 +76,7 @@ export function DirectArc({ tone, testId }: { tone: Tone; testId?: string }) {
 export function LinkSummary({
   word, wordClass, value, lag, severed, bufferLabel,
 }: {
-  word?: string; wordClass?: string; value: string; lag: number; severed: boolean; bufferLabel: string;
+  word?: string; wordClass?: string; value: string; lag: number | null; severed: boolean; bufferLabel: string;
 }) {
   return (
     <span className="flex items-center gap-2 whitespace-nowrap">
@@ -85,10 +86,10 @@ export function LinkSummary({
           <span className="h-3 w-px bg-slate-700" />
         </>
       )}
-      <span data-testid="buffer-value" className="text-[13px] font-bold tabular-nums text-slate-100">{value}</span>
+      <span data-testid="buffer-value" aria-label={value === NOT_YET ? NOT_YET_LABEL : undefined} className="text-[13px] font-bold tabular-nums text-slate-100">{value}</span>
       <span className="text-[9px] text-slate-500">MSGS</span>
       <TrendingUp
-        className={`h-3 w-3 transition-all ${lag === 0 ? 'opacity-0' : 'opacity-100'} ${severed ? 'text-rose-500' : 'rotate-180 text-emerald-500'}`}
+        className={`h-3 w-3 transition-all ${lag == null || lag === 0 ? 'opacity-0' : 'opacity-100'} ${severed ? 'text-rose-500' : 'rotate-180 text-emerald-500'}`}
         aria-hidden="true"
       />
       <span className="whitespace-nowrap text-[9px] tracking-wider text-slate-400">{bufferLabel}</span>

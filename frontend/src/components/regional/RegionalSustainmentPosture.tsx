@@ -1165,7 +1165,8 @@ export default function RegionalSustainmentPosture({
     };
     return [uplink, ...childIds.map((id) => classifyLink(linkRows.links.get(id), linkNowMs))];
   }, [linkControl.status, linkControl.children, linkRows.links, uplinkIndicator, linkNowMs]);
-  const linkCounts = summarizeLinks(linkReadings);
+  // Null until the link_status shape has synced: not yet known, not zero.
+  const linkCounts = linkRows.isLoading && !linkRows.isError ? null : summarizeLinks(linkReadings);
   const tiers = useFleetTiers(hardwareFleet, edgeBufferStatus?.hq_link_severed === true);
 
   // Project around the active region's FOBs so the camera bbox is the

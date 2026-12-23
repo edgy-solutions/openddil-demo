@@ -45,9 +45,9 @@ import { SyncingNotice } from './SyncingNotice';
 // unit-tested without React rendering. See operationalStatePills.test.ts.
 import { powerPill, modePill, healthPill } from '../lib/operationalStatePills';
 
-function Pill({ label, cls }: { label: string; cls: string }) {
+function Pill({ label, cls, title }: { label: string; cls: string; title?: string }) {
   return (
-    <span className={`text-[10px] font-bold px-2 py-0.5 rounded-sm border ${cls}`}>
+    <span title={title} className={`text-[10px] font-bold px-2 py-0.5 rounded-sm border ${cls}`}>
       {label}
     </span>
   );

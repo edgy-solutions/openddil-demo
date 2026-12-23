@@ -19,6 +19,7 @@
 import { AlertTriangle, ChevronRight } from 'lucide-react';
 import type { TacticalEvent } from '../hooks';
 import { SyncingNotice } from './SyncingNotice';
+import { classifySeverity, type SeverityAxis, type SeverityBand } from '../lib/eventSeverity';
 import { isPostureEvent } from '../lib/posture';
 import { collapseRepeats, describeTransition, eventCause } from '../lib/alertFeed';
 
@@ -33,16 +34,18 @@ import { collapseRepeats, describeTransition, eventCause } from '../lib/alertFee
 // configuration status badge (cmStatusBadge) now shows a critical
 // discrepancy in red; this feed still colours it amber because the
 // severity column here mixes CM and operational values.
-function severityColors(severity: string | null): string {
-  const s = (severity ?? '').toUpperCase();
-  if (s.includes('CRITICAL') || s.includes('NON_OPERATIONAL')) {
-    return 'border-rose-500 bg-rose-500/10 text-rose-400';
-  }
-  if (s.includes('DEGRADED') || s.includes('NOT_MISSION_CAPABLE') || s.includes('MAJOR') || s.includes('MINOR')) {
-    return 'border-amber-500 bg-amber-500/10 text-amber-400';
-  }
+function severityColors(band: SeverityBand): string {
+  if (band === 'critical') return 'border-rose-500 bg-rose-500/10 text-rose-400';
+  if (band === 'degraded' || band === 'deviates') return 'border-amber-500 bg-amber-500/10 text-amber-400';
+  // ok and not_reported are both neutral: an unreported severity is not ok-green.
   return 'border-slate-500 bg-slate-800/50 text-slate-300';
 }
+
+const AXIS_TAG: Record<SeverityAxis, string | null> = {
+  logistics: 'LOGISTICS',
+  config: 'CONFIG',
+  unknown: null,
+};
 
 // CloudEvent `type` is a reverse-DNS string; show the last segment.
 function shortType(type: string): string {
@@ -105,7 +108,9 @@ export default function AlertFeed({
           const cause = eventCause(e);
           const isOtherAsset = !!selectedAssetId && !!e.subject && e.subject !== selectedAssetId;
           const isClickable = !!onSelectAsset && !!e.subject;
-          const baseColors = severityColors(e.severity);
+          const sev = classifySeverity(e.severity);
+          const axisTag = AXIS_TAG[sev.axis];
+          const baseColors = severityColors(sev.band);
           // Cross-asset rows get a slight background overlay + opacity nudge
           // so they read as "look elsewhere" affordances without burying
           // the severity colour. Same-asset rows render flat.
@@ -151,7 +156,18 @@ export default function AlertFeed({
                 {transition ? (
                   <span className="ml-2 opacity-70">— {transition}</span>
                 ) : e.severity ? (
-                  <span className="ml-2 opacity-70">— {e.severity}</span>
+                  <span className="ml-2 opacity-70">
+                    —{' '}
+                    {axisTag && (
+                      <span
+                        data-testid={`alert-axis-${e.id}`}
+                        className="mr-1 px-1 border border-current rounded-sm text-[9px] tracking-wider"
+                      >
+                        {axisTag}
+                      </span>
+                    )}
+                    {e.severity}
+                  </span>
                 ) : null}
               </div>
               {cause && (

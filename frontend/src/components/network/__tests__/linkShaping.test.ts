@@ -67,3 +67,13 @@ describe('formatLag', () => {
     expect(formatLag(false, 1500)).toBe('1.5K');
   });
 });
+
+describe('formatLag with no reading', () => {
+  it('null lag with the probe up is the not-yet-known glyph', () => {
+    expect(formatLag(false, null)).toBe('…');
+  });
+  it('probe down wins over a null lag, and a real 0 stays 0', () => {
+    expect(formatLag(true, null)).toBe('—');
+    expect(formatLag(false, 0)).toBe('0');
+  });
+});

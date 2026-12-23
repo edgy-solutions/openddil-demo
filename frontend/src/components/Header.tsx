@@ -69,7 +69,7 @@ export default function Header({ linkControl }: HeaderProps) {
   // (+ isError + wall clock) -- it never reads the commanded
   // toggle state and never falls back to it. See lib/linkIndicator.ts.
   const linkIndicator = useLinkIndicator(status, isError);
-  const lag = status?.bridge_group_lag ?? 0;
+  const lag = status ? status.bridge_group_lag : null;
   // Unrelated to the link label above: this still backs the separate
   // "UPLINK BUFFER" MSGS-count row's dash-vs-number display.
   const probeDown = status != null && !status.probe_healthy;
