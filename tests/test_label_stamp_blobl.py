@@ -666,6 +666,67 @@ def test_processor_cites_both_declarations_asset_first(blobl, tmp_path):
     assert "out_meta" not in got
 
 
+def test_processor_with_label_source_unset_cites_no_leading_comma(blobl, tmp_path):
+    pol = _policy_file(tmp_path, _chain_policy())
+    m = dict(DECLARED, **SITE, label_dims=json.dumps({"data_rights_holder": ["H2"]}),
+             label_site_dims=json.dumps({"data_rights_holder": ["H1", "H2"]}))
+    del m["label_source"]
+    (got,) = _run(blobl, _processor(pol), [_record(**m)], tmp_path)
+    prov = got["provenance"]
+    assert _decode(prov["label"])["dims"]["data_rights_holder"] == ["H1", "H2"]
+    assert prov["label_source"] == "site_declaration"
+    assert prov["label_declaration_id"] == "dis:1:1:7,dis:site:9"
+    assert prov["label_declared_under"] == "urn:oid:1.3.6.1.4.1.32473.2,urn:oid:1.3.6.1.4.1.32473.3"
+    for field in ("label_source", "label_declaration_id", "label_declared_under"):
+        assert not prov[field].startswith(",")
+
+
+def test_processor_with_the_asset_citation_wholly_unset_cites_the_site_alone(blobl, tmp_path):
+    pol = _policy_file(tmp_path, _chain_policy())
+    m = dict(SITE, label_dims=json.dumps({"data_rights_holder": ["H2"]}),
+             label_site_dims=json.dumps({"data_rights_holder": ["H1", "H2"]}))
+    (got,) = _run(blobl, _processor(pol), [_record(**m)], tmp_path)
+    prov = got["provenance"]
+    assert prov["label_source"] == "site_declaration"
+    assert prov["label_declaration_id"] == "dis:site:9"
+    assert prov["label_declared_under"] == "urn:oid:1.3.6.1.4.1.32473.3"
+
+
+def _cite_both(blobl, tmp_path, asset_meta, site_meta, asset_dims=None):
+    pol = _policy_file(tmp_path, _chain_policy())
+    m = dict(asset_meta, **site_meta, label_dims=json.dumps(asset_dims or {"data_rights_holder": ["H2"]}),
+             label_site_dims=json.dumps({"data_rights_holder": ["H1", "H2"]}))
+    (got,) = _run(blobl, _processor(pol), [_record(**m)], tmp_path)
+    return got
+
+
+def test_processor_with_the_site_declaration_id_unset_cites_the_asset_alone(blobl, tmp_path):
+    site = dict(SITE)
+    del site["label_site_declaration_id"]
+    prov = _cite_both(blobl, tmp_path, DECLARED, site)["provenance"]
+    assert prov["label_declaration_id"] == "dis:1:1:7"
+    assert prov["label_source"] == "asset_declaration,site_declaration"
+    assert prov["label_declared_under"] == "urn:oid:1.3.6.1.4.1.32473.2,urn:oid:1.3.6.1.4.1.32473.3"
+    assert not prov["label_declaration_id"].endswith(",")
+
+
+def test_processor_with_the_site_declared_under_unset_cites_the_asset_alone(blobl, tmp_path):
+    site = dict(SITE)
+    del site["label_site_declared_under"]
+    prov = _cite_both(blobl, tmp_path, DECLARED, site)["provenance"]
+    assert prov["label_declared_under"] == "urn:oid:1.3.6.1.4.1.32473.2"
+    assert prov["label_source"] == "asset_declaration,site_declaration"
+    assert prov["label_declaration_id"] == "dis:1:1:7,dis:site:9"
+    assert not prov["label_declared_under"].endswith(",")
+
+
+def test_processor_refuses_a_nation_inside_the_asset_dims(blobl, tmp_path):
+    pol = _policy_file(tmp_path, _chain_policy())
+    rec = _record(**DECLARED, label_dims=json.dumps({"nation": ["ATL"], "data_rights_holder": ["H1"]}))
+    (got,) = _run(blobl, _processor(pol), [rec], tmp_path)
+    _refused(got, rec, "dimension_undeclared", "nation")
+
+
 def test_processor_cites_the_site_alone_when_only_the_site_supplied_dims(blobl, tmp_path):
     _, got = _two(blobl, tmp_path, None, {"data_rights_holder": ["H1"]})
     prov = got["provenance"]
@@ -698,3 +759,36 @@ def test_processor_site_dims_that_are_not_json_are_refused(blobl, tmp_path):
     rec, got = _two(blobl, tmp_path, {"data_rights_holder": ["H1"]}, None, {"label_site_dims": "{not json"})
     assert got["provenance"]["label"] == {"key": "refused:dims_malformed", "body": ""}
     assert got["out_meta"] == {"label_no_key": "dims_malformed", "label_no_key_dimension": ""}
+
+
+def test_processor_refuses_a_nation_inside_the_site_dims(blobl, tmp_path):
+    rec, got = _two(blobl, tmp_path, {"data_rights_holder": ["H1"]},
+                    {"nation": ["ATL"], "data_rights_holder": ["H1"]})
+    assert got["provenance"]["label"] == {"key": "refused:dimension_undeclared", "body": ""}
+    assert got["out_meta"] == {"label_no_key": "dimension_undeclared", "label_no_key_dimension": "nation"}
+    assert got["provenance"]["label_source"] == "asset_declaration,site_declaration"
+    assert got["provenance"]["originator_nation"] == "ATL"
+
+
+def test_processor_refuses_a_nation_inside_the_asset_dims_when_the_site_is_present(blobl, tmp_path):
+    rec, got = _two(blobl, tmp_path, {"nation": ["ATL"], "data_rights_holder": ["H1"]},
+                    {"data_rights_holder": ["H1"]})
+    assert got["provenance"]["label"] == {"key": "refused:dimension_undeclared", "body": ""}
+    assert got["out_meta"] == {"label_no_key": "dimension_undeclared", "label_no_key_dimension": "nation"}
+    assert got["provenance"]["label_source"] == "asset_declaration,site_declaration"
+
+
+def test_processor_with_both_citations_wholly_unset_cites_the_empty_string(blobl, tmp_path):
+    prov = _cite_both(blobl, tmp_path, {}, {})["provenance"]
+    assert prov["label_declaration_id"] == ""
+    assert prov["label_declared_under"] == ""
+    assert prov["label_source"] == "site_declaration"  # the source's site half is a literal, so it is never empty
+
+
+def test_processor_a_refusal_with_the_asset_citation_unset_has_no_leading_comma(blobl, tmp_path):
+    got = _cite_both(blobl, tmp_path, {}, SITE, asset_dims={"data_rights_holder": ["H9"]})
+    prov = got["provenance"]
+    assert prov["label"] == {"key": "refused:value_out_of_vocabulary", "body": ""}
+    assert prov["label_source"] == "site_declaration"
+    assert prov["label_declaration_id"] == "dis:site:9"
+    assert prov["label_declared_under"] == "urn:oid:1.3.6.1.4.1.32473.3"
