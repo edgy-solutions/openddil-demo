@@ -79,11 +79,10 @@ def _lc(tmp_path):
                                client_id="c", client_secret_file=str(f))
 
 
-@pytest.mark.parametrize("code", [301, 302, 307, 308])
+@pytest.mark.parametrize("code", [301, 302, 303, 307, 308])
 def test_link_step_with_a_bearer_does_not_follow_a_redirect(net, code):
     fake = net(_routes(code))
-    status, error = _app_send(FIRST, extra_headers={"Authorization": "Bearer tok-1"},
-                              credentialed=True)
+    status, error = _app_send(FIRST, extra_headers={"Authorization": "Bearer tok-1"})
     assert status is None
     assert f"status {code}" in error and "elsewhere.example" in error
     assert "landing" not in error and "x=1" not in error  # host only
@@ -91,16 +90,15 @@ def test_link_step_with_a_bearer_does_not_follow_a_redirect(net, code):
     assert all("authorization" not in h for u, h, _ in fake.seen if u != FIRST)
 
 
-@pytest.mark.parametrize("code", [301, 302, 307, 308])
+@pytest.mark.parametrize("code", [301, 302, 303, 307, 308])
 def test_link_step_in_header_mode_does_not_follow_a_redirect(net, code):
     fake = net(_routes(code))
-    status, error = _app_send(FIRST, extra_headers={"X-OpenDDIL-Subject": "svc"},
-                              credentialed=True)
+    status, error = _app_send(FIRST, extra_headers={"X-OpenDDIL-Subject": "svc"})
     assert status is None and f"status {code}" in error
     assert [u for u, _, _ in fake.seen] == [FIRST]
 
 
-@pytest.mark.parametrize("code", [301, 302, 307, 308])
+@pytest.mark.parametrize("code", [301, 302, 303, 307, 308])
 def test_link_step_through_the_sender_is_failed_and_never_retried(net, code, tmp_path):
     fake = net(_routes(code))
     app = control.AppState.__new__(control.AppState)
@@ -110,7 +108,7 @@ def test_link_step_through_the_sender_is_failed_and_never_retried(net, code, tmp
     assert len(fake.seen) == 1
 
 
-@pytest.mark.parametrize("code", [301, 302, 307, 308])
+@pytest.mark.parametrize("code", [301, 302, 303, 307, 308])
 def test_token_fetch_does_not_follow_a_redirect(net, code, tmp_path):
     fake = net(_routes(code))
     lc = _lc(tmp_path)
@@ -141,8 +139,54 @@ def test_a_request_without_credentials_still_follows_a_redirect(net):
 
 def test_a_credentialed_success_is_unchanged(net):
     fake = net({FIRST: (200, b"{}")})
-    status, error = _app_send(FIRST, extra_headers={"Authorization": "Bearer t"},
-                              credentialed=True)
+    status, error = _app_send(FIRST, extra_headers={"Authorization": "Bearer t"})
     assert (status, error) == (200, None)
     assert fake.seen[0][1]["authorization"] == "Bearer t"
     assert json.loads(fake.seen[0][2]) == {"enabled": False}
+
+
+@pytest.mark.parametrize("name", ["Authorization", "authorization", "AUTHORIZATION"])
+@pytest.mark.parametrize("code", [301, 302, 303, 307, 308])
+def test_an_authorization_header_alone_refuses_a_redirect(net, code, name):
+    fake = net(_routes(code))
+    status, error = _app_send(FIRST, extra_headers={name: "Bearer tok-1"})
+    assert status is None and f"status {code}" in error
+    assert [u for u, _, _ in fake.seen] == [FIRST]
+
+
+@pytest.mark.parametrize("name", ["X-OpenDDIL-Subject", "x-openddil-subject"])
+def test_the_subject_header_alone_refuses_a_redirect(net, name):
+    fake = net(_routes(302))
+    status, error = _app_send(FIRST, extra_headers={name: "svc"})
+    assert status is None and "status 302" in error
+    assert [u for u, _, _ in fake.seen] == [FIRST]
+
+
+def test_a_non_credential_header_still_follows_a_redirect(net):
+    fake = net(_routes(302))
+    status, error = _app_send(FIRST, extra_headers={"X-Other": "1"})
+    assert (status, error) == (200, None)
+    assert [u for u, _, _ in fake.seen] == [FIRST, ELSEWHERE]
+
+
+@pytest.mark.parametrize("code", [301, 302, 303, 307, 308])
+def test_kube_api_request_does_not_follow_a_redirect(monkeypatch, tmp_path, code):
+    fake = FakeNet({"http://kube.internal/api/x": (code, ELSEWHERE),
+                    ELSEWHERE: (200, b"{}")})
+    monkeypatch.setattr(control, "_CREDENTIALED_OPENER",
+                        urllib.request.build_opener(fake, control._NoRedirect))
+    (tmp_path / "token").write_text("kube-token-abc\n", encoding="utf-8")
+    api = control.KubeApi(sa_dir=tmp_path, base_url="http://kube.internal")
+    with pytest.raises(control.KubeApiError) as exc:
+        api._request("GET", "/api/x")
+    assert "kube-token-abc" not in str(exc.value)
+    assert [u for u, _, _ in fake.seen] == ["http://kube.internal/api/x"]
+    assert fake.seen[0][1]["authorization"] == "Bearer kube-token-abc"
+    assert all("authorization" not in h for u, h, _ in fake.seen if u == ELSEWHERE)
+
+
+def test_kube_api_with_a_tls_context_uses_a_no_redirect_opener():
+    import ssl
+    opener = control._kube_opener(ssl.create_default_context())
+    assert any(isinstance(h, control._NoRedirect) for h in opener.handlers)
+    assert not any(type(h) is urllib.request.HTTPRedirectHandler for h in opener.handlers)

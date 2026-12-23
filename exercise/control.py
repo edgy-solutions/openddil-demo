@@ -118,6 +118,14 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 _CREDENTIALED_OPENER = urllib.request.build_opener(_NoRedirect)
 
 
+def _kube_opener(ctx: ssl.SSLContext | None) -> urllib.request.OpenerDirector:
+    """The no-redirect opener for the in-cluster API, on the SA's TLS context
+    when there is one."""
+    if ctx is None:
+        return _CREDENTIALED_OPENER
+    return urllib.request.build_opener(_NoRedirect, urllib.request.HTTPSHandler(context=ctx))
+
+
 class LinkControlError(RuntimeError):
     """A link-control credential could not be obtained. The message is safe to
     record: it never carries the client secret or a token."""
@@ -765,7 +773,7 @@ class KubeApi:
                 data = json.dumps(body).encode("utf-8")
                 headers["Content-Type"] = content_type
             req = urllib.request.Request(base + path, data=data, method=method, headers=headers)
-            with urllib.request.urlopen(req, timeout=KUBE_API_TIMEOUT_S, context=ctx) as resp:
+            with _kube_opener(ctx).open(req, timeout=KUBE_API_TIMEOUT_S) as resp:
                 raw = resp.read()
                 status = resp.status
         except urllib.error.HTTPError as exc:
@@ -1036,12 +1044,15 @@ class AppState:
 
     @staticmethod
     def _send_call(url: str, method: str, body: dict[str, Any],
-                   extra_headers: dict[str, str] | None = None, *,
-                   credentialed: bool = False) -> tuple[int | None, str | None]:
+                   extra_headers: dict[str, str] | None = None
+                   ) -> tuple[int | None, str | None]:
         data = json.dumps(body).encode("utf-8")
         headers = {"Content-Type": "application/json", **(extra_headers or {})}
         req = urllib.request.Request(url, data=data, method=method, headers=headers)
         try:
+            # Any call that carries a credential header refuses redirects.
+            credentialed = any(k.lower() in ("authorization", SUBJECT_HEADER.lower())
+                               for k in headers)
             opener = _CREDENTIALED_OPENER.open if credentialed else urllib.request.urlopen
             with opener(req, timeout=5) as resp:
                 resp.read()
@@ -1066,7 +1077,7 @@ class AppState:
                     raise LinkControlError("link control credentials are not configured")
             except LinkControlError as exc:
                 return None, f"link control credentials unavailable: {exc}"
-            status, error = self._send_call(url, method, body, headers, credentialed=True)
+            status, error = self._send_call(url, method, body, headers)
             if status == 401 and attempt == 0 and lc.mode() == "oidc":
                 lc.drop_token()
                 continue
