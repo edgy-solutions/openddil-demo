@@ -57,7 +57,7 @@ import {
 } from './lib/fleetAggregates';
 import { assetCallsign } from './lib/assetLabel';
 import {
-  NO_FIGURE, NO_READABLE_ROWS, REGION_READ_ERROR, UNIT_NOT_STATED, figure,
+  NO_FIGURE, NO_READABLE_ROWS, REGION_READ_ABSENT, REGION_READ_ERROR, UNIT_NOT_STATED, figure,
   rowsNamingNoRegion, rowsNamingNoRegionText, type PanelRead,
 } from './lib/regionFormat';
 import RowsLeftOutNote from './components/RowsLeftOutNote';
@@ -204,7 +204,9 @@ function RegionFleetBuckets({
       <h2 className="text-sm text-slate-400 tracking-wider uppercase mb-2">
         Fleet Severity (region)
       </h2>
-      {read.isError ? (
+      {read.absent ? (
+        <div className="text-xs text-slate-500" data-testid="region-fleet-absent">{REGION_READ_ABSENT}</div>
+      ) : read.isError ? (
         <div className="text-xs text-slate-500" data-testid="region-fleet-error">
           {REGION_READ_ERROR}
         </div>
@@ -271,7 +273,9 @@ function TopFactors({ row, read }: { row: RegionTopFactors | undefined; read: Pa
       <h2 className="text-sm text-slate-400 tracking-wider uppercase mb-2">
         Top Constraining Factors (region)
       </h2>
-      {read.isError ? (
+      {read.absent ? (
+        <div className="text-xs text-slate-500" data-testid="region-factors-absent">{REGION_READ_ABSENT}</div>
+      ) : read.isError ? (
         <div className="text-xs text-slate-500" data-testid="region-factors-error">
           {REGION_READ_ERROR}
         </div>
@@ -312,7 +316,9 @@ function WearTrends({ row, read }: { row: RegionWearTrends | undefined; read: Pa
       <h2 className="text-sm text-slate-400 tracking-wider uppercase mb-2">
         Wear Trends (region)
       </h2>
-      {read.isError ? (
+      {read.absent ? (
+        <div className="text-xs text-slate-500" data-testid="region-wear-absent">{REGION_READ_ABSENT}</div>
+      ) : read.isError ? (
         <div className="text-xs text-slate-500" data-testid="region-wear-error">
           {REGION_READ_ERROR}
         </div>

@@ -284,12 +284,15 @@ describe('RegionalApp region panels', () => {
     expect(p.textContent).toContain('4 assets');
   });
 
-  it('absent and error read differently: absent keeps the empty wording, error says unavailable', async () => {
+  it('absent, error and no row yet each read differently', async () => {
+    // A refused or missing route is not "awaiting": nothing is on its way.
     h.region['/region/fleet-summary'] = { status: 404 };
     render(<RegionalApp />);
     const p = await panel(/Fleet Severity/);
-    await within(p).findByText(/Awaiting first emission/);
+    expect((await within(p).findByTestId('region-fleet-absent')).textContent)
+      .toBe('Region rollup not offered here');
     expect(p.textContent).not.toContain('unavailable');
+    expect(p.textContent).not.toContain('Awaiting first emission');
     cleanup();
     h.region['/region/fleet-summary'] = { status: 500 };
     render(<RegionalApp />);

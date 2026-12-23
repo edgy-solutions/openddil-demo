@@ -136,11 +136,14 @@ describe('RegionFleetSummary unknown figures', () => {
     expect(quiet).not.toContain('could not be read');
   });
 
-  it('absent keeps the empty wording; an error says unavailable', () => {
+  it('absent, error and no row yet each read differently', () => {
     ROLLUP = { data: [], absent: true };
     const absent = renderToStaticMarkup(<RegionFleetSummary />);
-    expect(absent).toContain('Awaiting first emission');
+    expect(absent).toContain('Region rollup not offered here');
+    expect(absent).not.toContain('Awaiting first emission');
     expect(absent).not.toContain('Region rollup unavailable');
+    ROLLUP = { data: [] };
+    expect(renderToStaticMarkup(<RegionFleetSummary />)).toContain('Awaiting first emission');
     ROLLUP = { data: [], isError: true };
     const err = renderToStaticMarkup(<RegionFleetSummary />);
     expect(err).toContain('Region rollup unavailable');

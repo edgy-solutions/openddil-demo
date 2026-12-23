@@ -4,6 +4,9 @@
 export const NO_FIGURE = '—';
 export const NO_READABLE_ROWS = 'no readable rows';
 export const REGION_READ_ERROR = 'Region rollup unavailable';
+/** The route answered 401, 403 or 404: nothing is on its way, so the panel
+ *  does not say it is awaiting a first row. */
+export const REGION_READ_ABSENT = 'Region rollup not offered here';
 
 /** A count that may be unknown. */
 export function figure(n: number | null): string {

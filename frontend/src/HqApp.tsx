@@ -47,7 +47,8 @@ import {
 } from './hooks';
 import { sumFleetBuckets, mergeTopFactors, mergeWearTrends } from './lib/regionMerge';
 import {
-  NO_FIGURE, REGION_READ_ERROR, UNIT_NOT_STATED, regionsWithoutRowsText, type PanelRead,
+  NO_FIGURE, REGION_READ_ABSENT, REGION_READ_ERROR, UNIT_NOT_STATED, regionsWithoutRowsText,
+  type PanelRead,
 } from './lib/regionFormat';
 import RowsLeftOutNote from './components/RowsLeftOutNote';
 import {
@@ -82,7 +83,9 @@ function FleetReadiness({
       <h2 className="text-sm text-slate-400 tracking-wider uppercase mb-2">
         Fleet-Wide Readiness (theater)
       </h2>
-      {read.isError ? (
+      {read.absent ? (
+        <div className="text-xs text-slate-500" data-testid="hq-fleet-absent">{REGION_READ_ABSENT}</div>
+      ) : read.isError ? (
         <div className="text-xs text-slate-500" data-testid="hq-fleet-error">{REGION_READ_ERROR}</div>
       ) : empty ? (
         <div className="text-xs text-slate-500">
@@ -137,7 +140,9 @@ function TopFactorsTheater({
       <h2 className="text-sm text-slate-400 tracking-wider uppercase mb-2">
         Top Constraining Factors (theater)
       </h2>
-      {read.isError ? (
+      {read.absent ? (
+        <div className="text-xs text-slate-500" data-testid="hq-factors-absent">{REGION_READ_ABSENT}</div>
+      ) : read.isError ? (
         <div className="text-xs text-slate-500" data-testid="hq-factors-error">{REGION_READ_ERROR}</div>
       ) : merged.factors.length === 0 ? (
         <div className="text-xs text-slate-500">
@@ -213,7 +218,9 @@ function WearTrendsTheater({
       <h2 className="text-sm text-slate-400 tracking-wider uppercase mb-2">
         Fleet Wear Trends (theater)
       </h2>
-      {read.isError ? (
+      {read.absent ? (
+        <div className="text-xs text-slate-500" data-testid="hq-wear-absent">{REGION_READ_ABSENT}</div>
+      ) : read.isError ? (
         <div className="text-xs text-slate-500" data-testid="hq-wear-error">{REGION_READ_ERROR}</div>
       ) : merged.components.length === 0 ? (
         <div className="text-xs text-slate-500">
