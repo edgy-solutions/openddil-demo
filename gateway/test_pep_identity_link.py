@@ -99,6 +99,56 @@ def test_refused(monkeypatch, oidc, value, fields):
     assert json.loads(out["body"])["cause"] == "identity_link_mismatch"
 
 
+def test_refusal_writes_no_token_code_or_secret(monkeypatch, oidc):
+    """The refusal's log line, its decision record and its response carry the
+    two identities and nothing from the token exchange: not the id token, the
+    refresh token, the authorization code or the client secret."""
+    import logging
+    import pep as _pep
+    idt, rt, code = "IDT-MARKER-5f1c", "RT-MARKER-9a2e", "CODE-MARKER-77d0"
+    monkeypatch.setattr(oidc, "_http_json", lambda *a, **k: {
+        "id_token": idt, "refresh_token": rt, "refresh_expires_in": 60})
+    monkeypatch.setattr(oidc, "verify_id_token",
+                        lambda tok, nonce=None: {"sub": "s",
+                                                 "upstream_sub": "other"})
+    monkeypatch.setattr(_pep, "AUTH_MODE", "oidc")
+    lines = []
+
+    class Keep(logging.Handler):
+        def emit(self, record):
+            lines.append(record.getMessage())
+    keep = Keep(level=logging.DEBUG)
+    before = [(lg, lg.level) for lg in (_pep.log, _pep.decisions)]
+    for lg, _ in before:
+        lg.addHandler(keep)
+        lg.setLevel(logging.DEBUG)
+    try:
+        _, state, _, nv = _begin(oidc)
+        h = object.__new__(_pep.Pep)
+        h.headers = {"Cookie": nv}
+        out = {}
+
+        def send(status, body, headers=None):
+            out.update(status=status, body=body, headers=list(headers or []))
+        h._send = send
+        h._handle_auth(urllib.parse.urlparse(
+            "/auth/callback?" + urllib.parse.urlencode(
+                {"code": code, "state": state})))
+    finally:
+        for lg, level in before:
+            lg.removeHandler(keep)
+            lg.setLevel(level)
+    assert out["status"] == 403
+    text = "\n".join(lines)
+    # Both the warning and the decision record were captured.
+    assert "cause=identity_link_mismatch" in text
+    assert "DECISION " in text and '"upstream_sub": "other"' in text
+    sent = out["body"].decode() + repr(out["headers"])
+    for secret in (idt, rt, code, "test-only-secret"):
+        assert secret not in text
+        assert secret not in sent
+
+
 # --- the pure function -------------------------------------------------------
 def test_link_mismatch_pure():
     from identity_link import link_mismatch as f
