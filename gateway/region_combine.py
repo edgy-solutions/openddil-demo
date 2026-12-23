@@ -13,6 +13,16 @@ entry as `rows_left_out`, when its region id could be read; a region whose
 rows were all left out still has an entry, with null where its data would be.
 A wear component whose asset counts add up to 0 has a null mean.
 
+Three smaller unknowns are shown the same way, as null and never as a value:
+a region's `observed_at` is null when any row read for it had no time (the
+oldest time is then not known); a factor's `severity_breakdown` is null when
+a row counted assets for that factor and gave no breakdown (the names would
+not add up to the count); a wear component with no unit has a null unit.
+For the unit, absent, null and empty are one thing: the rows' writer leaves
+an empty text out of the stored JSON, so the store cannot hold an empty unit
+apart from none. A wear row whose weighted sum is not a finite number is
+left out.
+
 The class key of a row (`label_key`) is read only to decide `merged_lossy`
 and is never part of the output.
 """
@@ -87,12 +97,8 @@ def _pick(obj: dict, *names):
     return None
 
 
-def _oldest(a: str | None, b: str | None) -> str | None:
-    if a is None:
-        return b
-    if b is None:
-        return a
-    return min(a, b)
+def _oldest(a: str | None, b: str) -> str:
+    return b if a is None else min(a, b)
 
 
 def _run(rows, read_row, new_entry, add_row, finish):
@@ -113,7 +119,8 @@ def _run(rows, read_row, new_entry, add_row, finish):
         e = acc.get(rid)
         if e is None:
             e = acc[rid] = new_entry()
-            e.update(rows=0, keyless=0, left_out=0, observed_at=None)
+            e.update(rows=0, keyless=0, left_out=0, observed_at=None,
+                     observed_unknown=False)
         try:
             observed, keyed = _common(row)
             parts = read_row(row)
@@ -123,14 +130,21 @@ def _run(rows, read_row, new_entry, add_row, finish):
             continue
         e["rows"] += 1
         e["keyless"] += 0 if keyed else 1
-        e["observed_at"] = _oldest(e["observed_at"], observed)
+        if observed is None:
+            e["observed_unknown"] = True
+        else:
+            e["observed_at"] = _oldest(e["observed_at"], observed)
         add_row(e, parts)
     return [finish(rid, acc[rid]) for rid in sorted(acc)], left_out
 
 
 def _marks(e) -> dict:
-    """The fields every entry ends with, whatever the table."""
-    return {"observed_at": e["observed_at"], "merged_lossy": _lossy(e),
+    """The fields every entry ends with, whatever the table. `observed_at`
+    is the oldest time of the rows read, and null when one of them had no
+    time: the oldest is then not known, and a time taken from the others
+    could be newer than the row that had none."""
+    observed = None if e["observed_unknown"] else e["observed_at"]
+    return {"observed_at": observed, "merged_lossy": _lossy(e),
             "partial_count": e["rows"], "rows_left_out": e["left_out"]}
 
 
@@ -178,7 +192,10 @@ def combine_top_factors(rows) -> tuple[list[dict], list[str]]:
             count = _count(f.get("count"), "factors[]:count:not-a-count")
             sev = _pick(f, "severity_breakdown", "severityBreakdown")
             if sev is None:
-                sev = {}
+                # No breakdown for a count above 0: the names are not known.
+                # With a count of 0 there is nothing to break down.
+                out.append((fid, count, None if count else {}))
+                continue
             if not isinstance(sev, dict):
                 raise _Bad("factors[]:severity_breakdown:not-an-object")
             sev_ok = {}
@@ -192,15 +209,21 @@ def combine_top_factors(rows) -> tuple[list[dict], list[str]]:
 
     def add_row(e, parts):
         for fid, count, sev in parts:
-            f = e["factors"].setdefault(fid, {"count": 0, "sev": {}})
+            f = e["factors"].setdefault(
+                fid, {"count": 0, "sev": {}, "sev_unknown": False})
             f["count"] += count
+            if sev is None:
+                f["sev_unknown"] = True
+                continue
             for name, n in sev.items():
                 f["sev"][name] = f["sev"].get(name, 0) + n
 
     def finish(rid, e):
         ranked = sorted(e["factors"].items(), key=lambda kv: (-kv[1]["count"], kv[0]))
         factors = [{"factor_id": fid, "count": f["count"],
-                    "severity_breakdown": {k: f["sev"][k] for k in sorted(f["sev"])}}
+                    "severity_breakdown": (
+                        None if f["sev_unknown"]
+                        else {k: f["sev"][k] for k in sorted(f["sev"])})}
                    for fid, f in ranked]
         return {"region_id": rid, "factors": factors if e["rows"] else None,
                 **_marks(e)}
@@ -236,32 +259,53 @@ def combine_wear_trends(rows) -> tuple[list[dict], list[str]]:
                 raise _Bad("components[]:not-an-object")
             cid = _text(_pick(c, "component_id", "componentId"),
                         "components[]:component_id:missing")
+            # No unit given: absent, null and empty are one thing here (see
+            # the module's note) and are shown as null.
             unit = c.get("unit")
-            if unit is None:
-                unit = ""
-            if not isinstance(unit, str):
+            if unit is not None and not isinstance(unit, str):
                 raise _Bad("components[]:unit:not-text")
+            if unit == "":
+                unit = None
             mean = _finite(_pick(c, "mean_rul_remaining", "meanRulRemaining"),
                            "components[]:mean_rul_remaining:not-a-finite-number")
             n = _count(_pick(c, "asset_count", "assetCount"),
                        "components[]:asset_count:not-a-count")
-            out.append((cid, unit, mean, n))
+            try:
+                weighted = mean * n
+            except OverflowError:
+                weighted = math.inf
+            if not math.isfinite(weighted):
+                raise _Bad("components[]:weighted-sum:not-a-finite-number")
+            out.append((cid, unit, weighted, n))
         return out
 
     def add_row(e, parts):
-        for cid, unit, mean, n in parts:
+        for cid, unit, weighted, n in parts:
             c = e["components"].setdefault((cid, unit), [0.0, 0])
-            c[0] += mean * n
+            c[0] += weighted
             c[1] += n
+
+    def mean_of(total, n):
+        # No asset behind the component: its mean is not known, and null
+        # says so where 0.0 would read as "no life left". The same when the
+        # rows' sums together are past what a number can hold.
+        if not n:
+            return None
+        try:
+            m = total / n
+        except OverflowError:
+            return None
+        return m if math.isfinite(m) else None
 
     def finish(rid, e):
         comps = []
-        for (cid, unit) in sorted(e["components"]):
+        # By component id, then the null unit, then units by code point.
+        order = sorted(e["components"],
+                       key=lambda k: (k[0], k[1] is not None, k[1] or ""))
+        for (cid, unit) in order:
             total, n = e["components"][(cid, unit)]
-            # No asset behind the component: its mean is not known, and null
-            # says so where 0.0 would read as "no life left".
             comps.append({"component_id": cid, "unit": unit,
-                          "mean_rul_remaining": total / n if n else None,
+                          "mean_rul_remaining": mean_of(total, n),
                           "asset_count": n})
         return {"region_id": rid, "components": comps if e["rows"] else None,
                 **_marks(e)}

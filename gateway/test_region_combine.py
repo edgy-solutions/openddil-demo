@@ -87,11 +87,37 @@ def test_fleet_count_of_zero_is_still_a_count():
     assert left == [] and regions[0]["destroyed"] == 0
 
 
-def test_fleet_oldest_observed_at_wins_and_null_does_not():
+def test_fleet_oldest_observed_at_wins():
     regions, _ = combine_fleet([fleet_row(observed="2026-03-01"),
-                                fleet_row(observed=None),
-                                fleet_row(observed="2026-02-01")])
+                                fleet_row(observed="2026-02-01"),
+                                fleet_row(observed="2026-04-01")])
     assert regions[0]["observed_at"] == "2026-02-01"
+
+
+@pytest.mark.parametrize("fn,row", [
+    (combine_fleet, fleet_row),
+    (combine_top_factors, lambda **kw: factor_row([fac("a", 1, {"x": 1})], **kw)),
+    (combine_wear_trends, lambda **kw: wear_row([comp("c", 1, 1)], **kw)),
+])
+def test_one_row_with_no_time_makes_the_regions_oldest_time_unknown(fn, row):
+    # The row with no time may be older than every row that has one.
+    regions, left = fn([row(observed="2026-03-01"), row(observed=None),
+                        row(observed="2026-02-01")])
+    assert left == []
+    assert regions[0]["observed_at"] is None and regions[0]["partial_count"] == 3
+
+
+def test_a_row_left_out_does_not_make_the_time_unknown():
+    regions, _ = combine_fleet([fleet_row(observed="2026-03-01"),
+                                fleet_row(observed=None, asset_count=None)])
+    assert regions[0]["observed_at"] == "2026-03-01"
+    assert regions[0]["rows_left_out"] == 1
+
+
+def test_a_time_unknown_in_one_region_leaves_the_others_alone():
+    regions, _ = combine_fleet([fleet_row(region="r1", observed=None),
+                                fleet_row(region="r2", observed="2026-02-01")])
+    assert [r["observed_at"] for r in regions] == [None, "2026-02-01"]
 
 
 def test_fleet_observed_at_none_when_all_null():
@@ -232,10 +258,49 @@ def test_factors_camel_case_keys_and_string_counts_accepted():
         {"factor_id": "a", "count": 4, "severity_breakdown": {"x": 2}}]
 
 
-def test_factors_json_string_column_is_read_and_absent_breakdown_is_empty():
-    rows = [factor_row(json.dumps([{"factor_id": "a", "count": 1}]))]
+def test_factors_json_string_column_is_read():
+    rows = [factor_row(json.dumps([{"factor_id": "a", "count": 1,
+                                    "severity_breakdown": {"x": 1}}]))]
     regions, left = combine_top_factors(rows)
-    assert left == [] and regions[0]["factors"][0]["severity_breakdown"] == {}
+    assert left == [] and regions[0]["factors"] == [
+        {"factor_id": "a", "count": 1, "severity_breakdown": {"x": 1}}]
+
+
+@pytest.mark.parametrize("entry", [
+    {"factor_id": "a", "count": 2},
+    {"factor_id": "a", "count": 2, "severity_breakdown": None},
+    {"factorId": "a", "count": 2, "severityBreakdown": None},
+])
+def test_factors_no_breakdown_for_a_count_is_null_and_never_empty(entry):
+    regions, left = combine_top_factors([factor_row([entry])])
+    assert left == []
+    assert regions[0]["factors"] == [
+        {"factor_id": "a", "count": 2, "severity_breakdown": None}]
+
+
+def test_factors_one_row_with_no_breakdown_makes_the_added_breakdown_unknown():
+    # The names of the second row alone would add up to 1 of a count of 3.
+    rows = [factor_row([{"factor_id": "a", "count": 2},
+                        fac("b", 1, {"minor": 1})]),
+            factor_row([fac("a", 1, {"major": 1})])]
+    for order in (rows, rows[::-1]):
+        regions, left = combine_top_factors(order)
+        assert left == []
+        assert regions[0]["factors"] == [
+            {"factor_id": "a", "count": 3, "severity_breakdown": None},
+            {"factor_id": "b", "count": 1, "severity_breakdown": {"minor": 1}}]
+
+
+def test_factors_a_written_empty_breakdown_stays_empty():
+    # Written as written: whether the names add up to the count is not checked.
+    regions, _ = combine_top_factors([factor_row([fac("a", 2, {})])])
+    assert regions[0]["factors"][0]["severity_breakdown"] == {}
+
+
+def test_factors_no_breakdown_with_a_count_of_zero_is_empty():
+    regions, left = combine_top_factors([factor_row([{"factor_id": "a", "count": 0}])])
+    assert left == [] and regions[0]["factors"] == [
+        {"factor_id": "a", "count": 0, "severity_breakdown": {}}]
 
 
 def test_factors_no_cut_is_applied():
@@ -318,14 +383,63 @@ def test_wear_a_zero_count_partial_adds_nothing_to_a_known_mean():
     assert c["mean_rul_remaining"] == 10.0 and c["asset_count"] == 4
 
 
-def test_wear_absent_unit_is_empty_string_and_camel_keys_read():
+def test_wear_no_unit_is_null_however_it_was_written_and_camel_keys_read():
+    # Absent, null and empty are one thing: the rows' writer leaves an empty
+    # unit out of the stored JSON.
     rows = [wear_row([{"componentId": "r", "meanRulRemaining": 4, "assetCount": 2}]),
             wear_row([{"component_id": "r", "unit": None, "mean_rul_remaining": 10,
-                       "asset_count": 2}])]
+                       "asset_count": 2}]),
+            wear_row([comp("r", 13, 2, unit="")])]
     regions, left = combine_wear_trends(rows)
     assert left == []
     assert regions[0]["components"] == [
-        {"component_id": "r", "unit": "", "mean_rul_remaining": 7.0, "asset_count": 4}]
+        {"component_id": "r", "unit": None, "mean_rul_remaining": 9.0, "asset_count": 6}]
+
+
+def test_wear_no_unit_is_its_own_entry_and_sorts_first():
+    rows = [wear_row([comp("r", 10, 1, unit="h"), comp("r", 4, 1, unit=""),
+                      comp("a", 1, 1, unit="%")])]
+    regions, _ = combine_wear_trends(rows)
+    assert [(c["component_id"], c["unit"], c["mean_rul_remaining"])
+            for c in regions[0]["components"]] == [
+        ("a", "%", 1.0), ("r", None, 4.0), ("r", "h", 10.0)]
+
+
+def test_wear_absent_mean_leaves_the_row_out_as_today():
+    # Pins today's behaviour; it is not a statement that it is right. The
+    # rows' writer leaves a number that is exactly 0 out of the stored JSON,
+    # so a component whose mean is 0.0 arrives with no mean at all, and its
+    # whole row is left out and counted. An open question for the project
+    # owner (see the pull request).
+    row = wear_row([{"component_id": "c", "unit": "h", "asset_count": 1}])
+    regions, left = combine_wear_trends([row])
+    assert left == ["components[]:mean_rul_remaining:not-a-finite-number"]
+    assert regions[0]["components"] is None and regions[0]["rows_left_out"] == 1
+
+
+@pytest.mark.parametrize("mean,count", [
+    (1e308, 10),                # the product is past the largest float
+    ("1e308", "10"),
+    (1.0, "9" * 400),           # the count is past the largest float
+    (0, int("9" * 400)),
+])
+def test_wear_weighted_sum_not_finite_leaves_the_row_out(mean, count):
+    good = wear_row([comp("c", 10, 2)])
+    bad = wear_row([comp("c", 999, 50), comp("d", mean, count)])
+    regions, left = combine_wear_trends([good, bad])
+    assert left == ["components[]:weighted-sum:not-a-finite-number"]
+    assert regions[0]["components"] == [
+        {"component_id": "c", "unit": "h", "mean_rul_remaining": 10.0, "asset_count": 2}]
+    json.dumps(regions, allow_nan=False)
+
+
+def test_wear_sums_of_two_rows_past_a_float_give_a_null_mean():
+    rows = [wear_row([comp("c", 1e308, 1)]), wear_row([comp("c", 1e308, 1)])]
+    regions, left = combine_wear_trends(rows)
+    assert left == []
+    assert regions[0]["components"] == [
+        {"component_id": "c", "unit": "h", "mean_rul_remaining": None, "asset_count": 2}]
+    json.dumps(regions, allow_nan=False)
 
 
 def test_wear_components_sorted_by_id_then_unit():
