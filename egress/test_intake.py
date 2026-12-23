@@ -1466,6 +1466,47 @@ def test_short_names_objects_and_unknown_types_without_walking_them():
     assert _short(b"xx") == "<bytes>"
 
 
+def _undeclared_message(caplog, value):
+    import time
+    with caplog.at_level("WARNING", logger="egress.intake"):
+        t0 = time.perf_counter()
+        _poll(artifact(contract_version=value), VERSIONED_DECL, _FakeStore(), {})
+        elapsed = time.perf_counter() - t0
+    message = next(r.getMessage() for r in caplog.records
+                   if "contract version undeclared" in r.getMessage())
+    return message, elapsed
+
+
+def test_undeclared_warning_with_a_five_million_char_version_is_short_and_fast(caplog):
+    message, elapsed = _undeclared_message(caplog, "a" * 5_000_000)
+    assert len(message) < 300
+    assert elapsed < 0.5
+
+
+def test_undeclared_warning_with_a_100k_deep_list_version_names_it_by_size(caplog):
+    deep: list = []
+    for _ in range(100_000):
+        deep = [deep]
+    # Driven at _count_contract_version: a record this deep never gets as far
+    # as the warning through run_poll (canonical_sha256 recurses first).
+    from intake import IntakeEntry, VERSION_UNDECLARED, _count_contract_version
+    entry = IntakeEntry.__new__(IntakeEntry)
+    object.__setattr__(entry, "name", "deep")
+    with caplog.at_level("WARNING", logger="egress.intake"):
+        _count_contract_version(entry, (VERSION_UNDECLARED, deep), {})
+    message = next(r.getMessage() for r in caplog.records
+                   if "contract version undeclared" in r.getMessage())
+    assert "version=<array, 1 items>" in message
+    assert len(message) < 300
+
+
+def test_undeclared_warning_escapes_control_and_non_ascii_characters(caplog):
+    message, _ = _undeclared_message(caplog, "a\n\r\x1bb\u00e9")
+    assert all(32 <= ord(c) < 127 for c in message)
+    assert "\\n" in message and "\\r" in message
+    assert "\\u001b" in message and "\\u00e9" in message
+
+
 # --- startup log line per versioned entry ------------------------------------
 
 def test_startup_line_names_the_versions_of_a_versioned_entry(caplog):
