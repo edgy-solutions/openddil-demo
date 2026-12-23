@@ -398,7 +398,9 @@ def test_fake_down_is_502_and_recorded(tier_url, monkeypatch, caplog):
 
 def _break_proxy(kind):
     p = fake["proxies"][EDGE]
-    if kind == "toxics_string":
+    if kind == "toxics_number":
+        p["toxics"] = 5
+    elif kind == "toxics_string":
         p["toxics"] = "nope"
     elif kind == "toxics_object":
         p["toxics"] = {"link_latency": {}}
@@ -408,7 +410,7 @@ def _break_proxy(kind):
         fake["proxies"][EDGE] = []
 
 
-_BROKEN = ["toxics_string", "toxics_object", "attributes_string", "answer_list"]
+_BROKEN = ["toxics_number", "toxics_string", "toxics_object", "attributes_string", "answer_list"]
 
 
 @pytest.mark.parametrize("kind", _BROKEN)
