@@ -666,6 +666,39 @@ def test_processor_cites_both_declarations_asset_first(blobl, tmp_path):
     assert "out_meta" not in got
 
 
+def test_processor_with_label_source_unset_cites_no_leading_comma(blobl, tmp_path):
+    pol = _policy_file(tmp_path, _chain_policy())
+    m = dict(DECLARED, **SITE, label_dims=json.dumps({"data_rights_holder": ["H2"]}),
+             label_site_dims=json.dumps({"data_rights_holder": ["H1", "H2"]}))
+    del m["label_source"]
+    (got,) = _run(blobl, _processor(pol), [_record(**m)], tmp_path)
+    prov = got["provenance"]
+    assert _decode(prov["label"])["dims"]["data_rights_holder"] == ["H1", "H2"]
+    assert prov["label_source"] == "site_declaration"
+    assert prov["label_declaration_id"] == "dis:1:1:7,dis:site:9"
+    assert prov["label_declared_under"] == "urn:oid:1.3.6.1.4.1.32473.2,urn:oid:1.3.6.1.4.1.32473.3"
+    for field in ("label_source", "label_declaration_id", "label_declared_under"):
+        assert not prov[field].startswith(",")
+
+
+def test_processor_with_the_asset_citation_wholly_unset_cites_the_site_alone(blobl, tmp_path):
+    pol = _policy_file(tmp_path, _chain_policy())
+    m = dict(SITE, label_dims=json.dumps({"data_rights_holder": ["H2"]}),
+             label_site_dims=json.dumps({"data_rights_holder": ["H1", "H2"]}))
+    (got,) = _run(blobl, _processor(pol), [_record(**m)], tmp_path)
+    prov = got["provenance"]
+    assert prov["label_source"] == "site_declaration"
+    assert prov["label_declaration_id"] == "dis:site:9"
+    assert prov["label_declared_under"] == "urn:oid:1.3.6.1.4.1.32473.3"
+
+
+def test_processor_refuses_a_nation_inside_the_asset_dims(blobl, tmp_path):
+    pol = _policy_file(tmp_path, _chain_policy())
+    rec = _record(**DECLARED, label_dims=json.dumps({"nation": ["ATL"], "data_rights_holder": ["H1"]}))
+    (got,) = _run(blobl, _processor(pol), [rec], tmp_path)
+    _refused(got, rec, "dimension_undeclared", "nation")
+
+
 def test_processor_cites_the_site_alone_when_only_the_site_supplied_dims(blobl, tmp_path):
     _, got = _two(blobl, tmp_path, None, {"data_rights_holder": ["H1"]})
     prov = got["provenance"]
