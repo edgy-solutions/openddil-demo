@@ -596,3 +596,21 @@ def test_label_stamp_follows_sim_dis_mapping_in_every_pipeline():
             nxt = next(ln for ln in lines[i + 1:] if ln and not ln.startswith("#"))
             assert re.fullmatch(r'- resource: "?label_stamp"?', nxt), f"{p.name}: {nxt!r} follows sim_dis_mapping"
     assert seen >= 1, "no pipeline lists sim_dis_mapping"
+
+
+def test_build_label_for_a_null_release_is_what_declared_from_row_gives(blobl, tmp_path):
+    # Expected values are the contracts library's openddil_labels.stamp.declared_from_row output,
+    # copied in as literals: declared_from_row("ATL", None, dims) gives
+    # {"nation": {"author": "ATL", "release": []}, **dims}, an absent release read as [].
+    docs = [
+        {"dims": {"data_rights_holder": ["H1"]}, "originator_nation": "ATL", "releasable_to": None},
+        {"dims": {}, "originator_nation": "ATL", "releasable_to": None},
+        {"dims": {"data_rights_holder": ["H1"]}, "originator_nation": "ATL", "releasable_to": []},
+    ]
+    want = [
+        {"nation": {"author": "ATL", "release": []}, "data_rights_holder": ["H1"]},
+        {"nation": {"author": "ATL", "release": []}},
+        {"nation": {"author": "ATL", "release": []}, "data_rights_holder": ["H1"]},
+    ]
+    got = _run(blobl, _maps() + '\nroot = this.apply("build_label")\n', docs, tmp_path)
+    assert got == want
