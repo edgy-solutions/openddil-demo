@@ -268,6 +268,18 @@ def test_main_fail_and_skip(wired, tmp_path):
     assert by["test_03_c.py"]["skip_reason"] == "no GPU"
 
 
+def test_main_timeout(wired, tmp_path):
+    # a TIMEOUT alone fails the run: exit 1, recorded as its own outcome
+    wired["results"]["test_02_b.py"] = ("TIMEOUT", "exceeded 300s")
+    assert run_all.main() == 1
+    rec = records(tmp_path)[0][0]
+    assert rec["exit_code"] == 1
+    by = {t["name"]: t for t in rec["tests"]}
+    assert by["test_02_b.py"]["outcome"] == "TIMEOUT"
+    assert by["test_02_b.py"]["skip_reason"] is None
+    assert rec["counts"] == {"PASS": 2, "SKIP": 0, "FAIL": 0, "TIMEOUT": 1, "NOT_RUN": 0}
+
+
 def test_main_gate_failure(wired, tmp_path):
     wired["gate"] = False
     assert run_all.main() == 2
