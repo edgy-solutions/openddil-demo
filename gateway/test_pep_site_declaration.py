@@ -514,6 +514,68 @@ def test_supersede_failure_modes(site):
     assert len(_sent()) == 1
 
 
+def test_a_retry_after_the_partial_failure_makes_a_third_record(site):
+    """The 502 "declared but not withdrawn" answer leaves the old row active. Retrying the whole
+    request is accepted and records another new declaration, so the old one has two successors
+    (the answer's `declaration_id` is the first, which a client can use to withdraw it)."""
+    state["site_rows"] = [_row()]
+    real = state["pep"]._post_json
+    calls = []
+
+    def second_fails(url, obj):
+        calls.append(obj)
+        if len(calls) == 2:
+            raise urllib.error.HTTPError(url, 500, "x", {}, None)
+        real(url, obj)
+
+    state["pep"]._post_json = second_fails
+    try:
+        status, first = _post(site, "op-both", **_body(supersedes=OLD_ID))
+    finally:
+        state["pep"]._post_json = real
+    assert status == 502 and first["declared"] is True and first["withdrawn"] is False
+    status, again = _post(site, "op-both", **_body(supersedes=OLD_ID))
+    assert status == 201 and again["superseded"] == OLD_ID, again
+    new_one, retried_new, retried_old = _sent()
+    assert new_one["declaration_id"] == first["declaration_id"]
+    assert retried_new["declaration_id"] == again["declared"]["declaration_id"]
+    assert retried_new["declaration_id"] != new_one["declaration_id"]
+    assert new_one["supersedes"] == retried_new["supersedes"] == OLD_ID
+    assert retried_old["declaration_id"] == OLD_ID and retried_old["status"] == "withdrawn"
+
+
+def test_known_gap_two_simultaneous_supersedes_of_one_row_both_succeed(site, monkeypatch):
+    """KNOWN GAP: no lock covers the read-then-post, so two supervisors can supersede one row
+    at once. It should let one through and refuse the other (409), or leave one successor.
+    Today both read the active row, both answer 201 and the old row is withdrawn twice."""
+    import threading
+    state["site_rows"] = [_row()]
+    gate = threading.Barrier(2, timeout=3)
+    inner = _site_shape
+
+    def gated(table, where, columns, default_key):
+        rows = inner(table, where, columns, default_key)
+        if table == "site_declaration" and "declaration_id = " in where:
+            try:
+                gate.wait()   # both requests have read the row before either posts
+            except threading.BrokenBarrierError:
+                pass
+        return rows
+
+    monkeypatch.setattr(state["pep"], "_follow_shape", gated)
+    answers = []
+    ts = [threading.Thread(target=lambda: answers.append(
+        _post(site, "op-both", **_body(supersedes=OLD_ID, reason=f"r{i}")))) for i in range(2)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join(20)
+    assert sorted(a[0] for a in answers) == [201, 201], answers
+    sent = _sent()
+    assert sum(1 for r in sent if r["declaration_id"] == OLD_ID and r["status"] == "withdrawn") == 2
+    assert sum(1 for r in sent if r["supersedes"] == OLD_ID and r["status"] == "active") == 2
+
+
 @pytest.mark.parametrize("row", [
     None, _row(status="withdrawn"), _row(owning_tier="tier-other"),
     _row(originator_nation="CRD"), _row(releasable_to="{CRD}"),
