@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import sys
 import threading
 import urllib.error
@@ -75,21 +76,68 @@ def env():
         s.shutdown()
 
 
+# ---- a stand-in for the store's reading of the row filter ----------------------
+# Only the clause shapes row_filter builds are understood. Any other text is
+# an assertion failure, so a changed clause cannot pass by admitting every row.
+_NATION_RULE = re.compile(
+    r"\(originator_nation IS NOT NULL AND originator_nation IN \((?P<lst>[^()]*)\)\)"
+    r" OR \(releasable_to IS NOT NULL AND releasable_to && ARRAY\[(?P<arr>[^\[\]]*)\]::text\[\]\)")
+_KEYS_OR_NATION = re.compile(
+    r"\(\(label_key IN \((?P<keys>[^()]*)\)\) OR \(label_key IS NULL AND \((?P<nation>.*)\)\)\)")
+_KEYLESS_NATION = re.compile(r"\(label_key IS NULL AND \((?P<nation>.*)\)\)")
+
+
+def _quoted(text):
+    return re.findall(r"'([^']*)'", text)
+
+
+def _nation_rule_admits(clause, row):
+    if clause == "false":
+        return False
+    m = _NATION_RULE.fullmatch(clause)
+    assert m, f"a nation rule this stand-in does not read: {clause}"
+    nations = _quoted(m["lst"])
+    assert nations and nations == _quoted(m["arr"])
+    origin, releasable = row.get("originator_nation"), row.get("releasable_to")
+    return ((origin is not None and origin in nations)
+            or (releasable is not None and bool(set(releasable) & set(nations))))
+
+
+def _where_admits(where, row):
+    key = row.get("label_key")
+    m = _KEYS_OR_NATION.fullmatch(where)
+    if m:
+        keys = _quoted(m["keys"])
+        assert keys
+        return ((key is not None and key in keys)
+                or (key is None and _nation_rule_admits(m["nation"], row)))
+    m = _KEYLESS_NATION.fullmatch(where)
+    if m:
+        return key is None and _nation_rule_admits(m["nation"], row)
+    return _nation_rule_admits(where, row)
+
+
 def _fake_shape(table, where, columns, default_key):
     if table == "label_registry":
+        if state.get("registry_down"):
+            raise state["registry_down"]
         return [dict(r) for r in state["registry"]]
     state["reads"].append((table, where, columns))
     if state.get("electric_down"):
         raise state["electric_down"]
+    rows = state["rows"].get(table, [])
+    if state.get("apply_where"):
+        # The filter is read against the whole stored row, as the store does.
+        rows = [r for r in rows if _where_admits(where, r)]
     # Like the store: only the columns asked for come back.
-    return [{k: v for k, v in r.items() if k in columns}
-            for r in state["rows"].get(table, [])]
+    return [{k: v for k, v in r.items() if k in columns} for r in rows]
 
 
 @pytest.fixture
 def rig(env, monkeypatch):
     pep, base = env
-    state.update(reads=[], rows={}, registry=[], electric_down=None, records=[])
+    state.update(reads=[], rows={}, registry=[], electric_down=None, records=[],
+                 registry_down=None, apply_where=False)
     monkeypatch.setattr(pep, "_follow_shape", _fake_shape)
     monkeypatch.setattr(pep, "_label_registry_cache", None)
     monkeypatch.setattr(pep, "_label_registry_failures", 0)
@@ -137,9 +185,12 @@ def _rows(table, key):
     base = {"region_id": "r2", "releasability_class": CANARY, "label_key": key,
             "observed_at": "2026-02-01T00:00:00Z"}
     if table == "region_fleet_summary":
-        good = [dict(base, nominal="3", asset_count="3"),
-                dict(base, region_id="r1", nominal=1, asset_count=1)]
-        bad = dict(base, nominal="x" + CANARY)
+        # every count column, as the store returns a row
+        zeros = dict.fromkeys(("degraded", "critical", "non_operational",
+                               "destroyed", "deactivated", "removed"), 0)
+        good = [dict(base, **zeros, nominal="3", asset_count="3"),
+                dict(base, **zeros, region_id="r1", nominal=1, asset_count=1)]
+        bad = dict(base, **zeros, nominal="x" + CANARY, asset_count=1)
     elif table == "region_top_factors":
         good = [dict(base, factors=json.dumps([{"factor_id": "f1", "count": 2}])),
                 dict(base, region_id="r1", factors=[{"factor_id": "f1", "count": 1}])]
@@ -266,12 +317,20 @@ def test_body_is_combined_sorted_and_counts_a_left_out_row(rig, path):
     status, raw = _get(base, path)
     assert status == 200
     body = json.loads(raw)
-    assert list(body) == ["regions", "rows_left_out"]
+    if table == "region_top_factors":
+        # every top-factors answer says its counts may come from cut lists
+        assert list(body) == ["regions", "rows_left_out", "factors_may_be_cut"]
+        assert body["factors_may_be_cut"] is True
+    else:
+        assert list(body) == ["regions", "rows_left_out"]
     assert body["rows_left_out"] == 1
     assert [r["region_id"] for r in body["regions"]] == ["r1", "r2"]
-    # the bad row (region r2) is out whole; its siblings still count
-    r2 = body["regions"][1]
-    assert r2["partial_count"] == 1
+    # the bad row (region r2) is out whole; its siblings still count, and the
+    # region says it lost a row
+    r1, r2 = body["regions"]
+    assert r2["partial_count"] == 1 and r2["rows_left_out"] == 1
+    assert r1["partial_count"] == 1 and r1["rows_left_out"] == 0
+    assert "merged_lossy" in r1
     if table == "region_fleet_summary":
         assert r2["nominal"] == 3 and body["regions"][0]["nominal"] == 1
     assert CANARY.encode() not in raw
@@ -309,6 +368,150 @@ def test_with_the_key_filter_off_no_key_is_read_and_a_merge_is_lossy(rig):
     state["rows"]["region_top_factors"] = [dict(row, label_key="k1")]
     _status, raw = _get(base, "/region/top-factors")
     assert json.loads(raw)["regions"][0]["merged_lossy"] is False
+
+
+@pytest.mark.parametrize("path", ROUTES)
+def test_a_region_whose_rows_were_all_left_out_is_still_in_the_body(rig, path):
+    _pep, base = rig
+    table = ROUTES[path]
+    good, bad = _rows(table, None)
+    state["rows"][table] = [dict(bad, region_id="r9"), good[1]]
+    status, raw = _get(base, path)
+    assert status == 200
+    body = json.loads(raw)
+    assert [r["region_id"] for r in body["regions"]] == ["r1", "r9"]
+    r9 = body["regions"][1]
+    assert r9["partial_count"] == 0 and r9["rows_left_out"] == 1
+    data = [v for k, v in r9.items()
+            if k not in ("region_id", "partial_count", "rows_left_out", "merged_lossy")]
+    assert data and all(v is None for v in data)
+    assert CANARY.encode() not in raw
+
+
+def test_a_null_fleet_count_is_left_out_and_never_served_as_zero(rig):
+    _pep, base = rig
+    good, _bad = _rows("region_fleet_summary", None)
+    state["rows"]["region_fleet_summary"] = [dict(good[1], destroyed=None, nominal=50)]
+    status, raw = _get(base, "/region/fleet-summary")
+    body = json.loads(raw)
+    assert status == 200 and body["rows_left_out"] == 1
+    (r1,) = body["regions"]
+    assert r1["destroyed"] is None and r1["nominal"] is None
+    assert r1["rows_left_out"] == 1
+
+
+def test_fleet_entries_carry_the_lossy_mark(rig):
+    _pep, base = rig
+    good, _bad = _rows("region_fleet_summary", None)
+    state["rows"]["region_fleet_summary"] = [good[1], dict(good[1], nominal=2)]
+    _status, raw = _get(base, "/region/fleet-summary")
+    (r1,) = json.loads(raw)["regions"]
+    assert r1["nominal"] == 3 and r1["merged_lossy"] is True
+
+
+# ---- the read applies the filter: a row outside the viewer's admission is absent ----
+def _class_rows(table, atl_key, bdr_key):
+    """Five rows that differ only in who may read them. The value 1 marks a
+    row the ATL viewer may read, 100 and up one it may not."""
+    def row(region, key, origin, n):
+        r = {"region_id": region, "releasability_class": f"class-{n}-{key or origin}",
+             "label_key": key, "originator_nation": origin, "releasable_to": None,
+             "observed_at": "2026-02-01T00:00:00Z"}
+        if table == "region_fleet_summary":
+            r.update(dict.fromkeys(("degraded", "critical", "non_operational",
+                                    "destroyed", "deactivated", "removed"), 0),
+                     nominal=n, asset_count=n)
+        elif table == "region_top_factors":
+            r["factors"] = [{"factor_id": "f1", "count": n}]
+        else:
+            r["components"] = [{"component_id": "c1", "unit": "h",
+                                "mean_rul_remaining": n, "asset_count": 1}]
+        return r
+    return [row("r1", atl_key, "ATL", 1),
+            row("r1", bdr_key, "BDR", 100),
+            row("r1", None, "ATL", 1),
+            row("r1", None, "BDR", 1000),
+            row("r2", bdr_key, "BDR", 10000)]
+
+
+def _r1_value(table, region):
+    if table == "region_fleet_summary":
+        return region["nominal"]
+    if table == "region_top_factors":
+        return region["factors"][0]["count"]
+    return region["components"][0]["mean_rul_remaining"]
+
+
+@pytest.mark.parametrize("path", ROUTES)
+def test_key_filter_on_a_row_of_another_class_is_absent(rig, monkeypatch, path):
+    pep, base = rig
+    table = ROUTES[path]
+    atl_key, bdr_key = _key_filter_on(pep, monkeypatch)
+    state["apply_where"] = True
+    state["rows"][table] = _class_rows(table, atl_key, bdr_key)
+    status, raw = _get(base, path, subject="viewer-atl")
+    assert status == 200
+    body = json.loads(raw)
+    # r2 holds only a BDR class row: the region is not in the answer at all
+    assert [r["region_id"] for r in body["regions"]] == ["r1"]
+    (r1,) = body["regions"]
+    assert r1["partial_count"] == 2 and r1["rows_left_out"] == 0
+    # the keyed ATL row and the keyless ATL row, and nothing of the three others
+    assert _r1_value(table, r1) == (1 if table == "region_wear_trends" else 2)
+    assert body["rows_left_out"] == 0
+    (rec,) = state["records"]
+    assert rec["rows_read"] == 2 and rec["regions"] == 1
+    # the other viewer gets the other three rows, and both of its regions
+    state["records"].clear()
+    _status, raw = _get(base, path, subject="viewer-bdr")
+    assert [(r["region_id"], r["partial_count"]) for r in json.loads(raw)["regions"]] == [
+        ("r1", 2), ("r2", 1)]
+
+
+@pytest.mark.parametrize("path", ROUTES)
+def test_key_filter_off_a_row_of_another_nation_is_absent(rig, path):
+    _pep, base = rig
+    table = ROUTES[path]
+    state["apply_where"] = True
+    state["rows"][table] = _class_rows(table, None, None)
+    status, raw = _get(base, path, subject="viewer-atl")
+    assert status == 200
+    (r1,) = json.loads(raw)["regions"]
+    assert r1["region_id"] == "r1" and r1["partial_count"] == 2
+    assert _r1_value(table, r1) == (1 if table == "region_wear_trends" else 2)
+
+
+@pytest.mark.parametrize("registry", ["empty", "unavailable"])
+@pytest.mark.parametrize("path", ROUTES)
+def test_key_filter_on_with_no_registry_no_keyed_row_is_read(rig, monkeypatch, path, registry):
+    """The switch is on and the registry holds nothing, or cannot be read: no
+    class key is admitted, so no keyed row is read, whoever it belongs to. A
+    keyless row is still read by the nation rule."""
+    pep, base = rig
+    table = ROUTES[path]
+    atl_key, bdr_key = _key_filter_on(pep, monkeypatch)
+    if registry == "empty":
+        state["registry"].clear()
+    else:
+        state["registry_down"] = pep.ElectricUnavailable("registry down")
+    state["apply_where"] = True
+    state["rows"][table] = _class_rows(table, atl_key, bdr_key)
+    status, raw = _get(base, path, subject="viewer-atl")
+    assert status == 200
+    (_t, where, _c), = state["reads"]
+    assert "label_key IN" not in where and where.startswith("(label_key IS NULL AND (")
+    (r1,) = json.loads(raw)["regions"]
+    assert r1["region_id"] == "r1" and r1["partial_count"] == 1
+    assert _r1_value(table, r1) == 1
+    (rec,) = state["records"]
+    assert rec["rows_read"] == 1
+
+
+def test_the_stand_in_refuses_a_clause_it_does_not_read():
+    with pytest.raises(AssertionError):
+        _where_admits("true", {"label_key": None, "originator_nation": "ATL"})
+    with pytest.raises(AssertionError):
+        _where_admits("(label_key IS NULL AND (true))", {"label_key": None})
 
 
 # ---- the decision record and the log -------------------------------------------------

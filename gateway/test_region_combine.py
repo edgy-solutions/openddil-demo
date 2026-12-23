@@ -56,7 +56,8 @@ def test_fleet_three_rows_of_one_region_add_up():
 
 def test_fleet_entry_key_order():
     regions, _ = combine_fleet([fleet_row()])
-    assert list(regions[0]) == ["region_id", *COUNTS, "observed_at", "partial_count"]
+    assert list(regions[0]) == ["region_id", *COUNTS, "observed_at", "merged_lossy",
+                                "partial_count", "rows_left_out"]
 
 
 def test_fleet_regions_sorted_by_code_point():
@@ -69,12 +70,21 @@ def test_fleet_string_and_int_counts_both_read():
     assert left == [] and regions[0]["nominal"] == 16
 
 
-def test_fleet_absent_or_none_count_is_zero():
-    row = fleet_row()
-    del row["destroyed"]
-    regions, left = combine_fleet([row, fleet_row(removed=None)])
-    assert left == []
-    assert regions[0]["destroyed"] == 1 and regions[0]["removed"] == 1
+def test_fleet_absent_or_none_count_leaves_the_row_out():
+    """Unknown is not 0. The store's count columns are NOT NULL, so a row
+    without one is refused whole and counted on its region."""
+    absent = fleet_row(nominal=900)
+    del absent["destroyed"]
+    regions, left = combine_fleet([fleet_row(), absent, fleet_row(removed=None, nominal=900)])
+    assert left == ["destroyed:missing", "removed:missing"]
+    (r,) = regions
+    assert r["partial_count"] == 1 and r["rows_left_out"] == 2
+    assert r["nominal"] == 1 and r["destroyed"] == 1 and r["removed"] == 1
+
+
+def test_fleet_count_of_zero_is_still_a_count():
+    regions, left = combine_fleet([fleet_row(destroyed=0), fleet_row(destroyed="0")])
+    assert left == [] and regions[0]["destroyed"] == 0
 
 
 def test_fleet_oldest_observed_at_wins_and_null_does_not():
@@ -110,9 +120,40 @@ def test_fleet_bad_count_leaves_the_row_out_whole(bad, word):
     assert regions[0]["degraded"] == 2 and regions[0]["asset_count"] == 2
 
 
-def test_fleet_bad_row_alone_leaves_no_region():
-    regions, left = combine_fleet([fleet_row(nominal=True)])
-    assert regions == [] and left == ["nominal:not-a-count"]
+def test_fleet_bad_row_alone_leaves_the_region_with_nulls():
+    """A region whose rows were all left out does not vanish: it has an entry,
+    null where a count would be, and says how many rows it lost."""
+    regions, left = combine_fleet([fleet_row(nominal=True, observed="2026-03-03T00:00:00Z")])
+    assert left == ["nominal:not-a-count"]
+    (r,) = regions
+    assert r["region_id"] == "r1"
+    assert all(r[c] is None for c in COUNTS)
+    assert r["observed_at"] is None and r["merged_lossy"] is False
+    assert r["partial_count"] == 0 and r["rows_left_out"] == 1
+
+
+def test_rows_left_out_is_per_region_and_a_row_with_no_region_is_only_in_the_total():
+    rows = [fleet_row("r1"), fleet_row("r1", nominal=-1),
+            fleet_row("r2"), fleet_row("r3", asset_count="x"),
+            fleet_row("r3", observed=7), fleet_row(None)]
+    regions, left = combine_fleet(rows)
+    assert len(left) == 4
+    assert [(r["region_id"], r["partial_count"], r["rows_left_out"]) for r in regions] == [
+        ("r1", 1, 1), ("r2", 1, 0), ("r3", 0, 2)]
+    assert sum(r["rows_left_out"] for r in regions) == 3   # the fourth had no region id
+
+
+def test_factors_and_wear_region_with_all_rows_left_out_has_null_data():
+    f, left_f = combine_top_factors([factor_row("bad")])
+    w, left_w = combine_wear_trends([wear_row("bad")])
+    assert left_f == ["factors:not-a-list"] and left_w == ["components:not-a-list"]
+    assert f == [{"region_id": "r1", "factors": None, "observed_at": None,
+                  "merged_lossy": False, "partial_count": 0, "rows_left_out": 1}]
+    assert w == [{"region_id": "r1", "components": None, "observed_at": None,
+                  "merged_lossy": False, "partial_count": 0, "rows_left_out": 1}]
+    # a region with a row read and nothing in it is an empty list, not null
+    assert combine_top_factors([factor_row([])])[0][0]["factors"] == []
+    assert combine_wear_trends([wear_row([])])[0][0]["components"] == []
 
 
 @pytest.mark.parametrize("over,word", [
@@ -205,7 +246,7 @@ def test_factors_no_cut_is_applied():
 def test_factors_entry_keys():
     regions, _ = combine_top_factors([factor_row([])])
     assert list(regions[0]) == ["region_id", "factors", "observed_at",
-                                "merged_lossy", "partial_count"]
+                                "merged_lossy", "partial_count", "rows_left_out"]
 
 
 @pytest.mark.parametrize("col,word", [
@@ -262,11 +303,19 @@ def test_wear_weighted_mean_worked_number():
     assert list(c) == ["component_id", "unit", "mean_rul_remaining", "asset_count"]
 
 
-def test_wear_summed_count_zero_gives_zero_mean():
+def test_wear_summed_count_zero_gives_a_null_mean():
+    """No asset behind the component: the mean is not known. 0.0 would read
+    as no life left."""
     rows = [wear_row([comp("rotor", 90, 0)]), wear_row([comp("rotor", 10, 0)])]
-    regions, _ = combine_wear_trends(rows)
+    regions, left = combine_wear_trends(rows)
     c = regions[0]["components"][0]
-    assert c["mean_rul_remaining"] == 0.0 and c["asset_count"] == 0
+    assert left == [] and c["mean_rul_remaining"] is None and c["asset_count"] == 0
+
+
+def test_wear_a_zero_count_partial_adds_nothing_to_a_known_mean():
+    rows = [wear_row([comp("rotor", 90, 0)]), wear_row([comp("rotor", 10, 4)])]
+    c = combine_wear_trends(rows)[0][0]["components"][0]
+    assert c["mean_rul_remaining"] == 10.0 and c["asset_count"] == 4
 
 
 def test_wear_absent_unit_is_empty_string_and_camel_keys_read():
@@ -289,7 +338,7 @@ def test_wear_components_sorted_by_id_then_unit():
 def test_wear_entry_keys():
     regions, _ = combine_wear_trends([wear_row([])])
     assert list(regions[0]) == ["region_id", "components", "observed_at",
-                                "merged_lossy", "partial_count"]
+                                "merged_lossy", "partial_count", "rows_left_out"]
 
 
 @pytest.mark.parametrize("col,word", [
@@ -332,6 +381,8 @@ def test_wear_bad_row_left_out_whole(col, word):
 def test_merged_lossy(keys, expected):
     frows = [factor_row([fac("a", 1)], key=k) for k in keys]
     wrows = [wear_row([comp("c", 1, 1)], key=k) for k in keys]
+    # fleet counts too: a keyless row is not known to be disjoint from the rest
+    assert combine_fleet([fleet_row(key=k) for k in keys])[0][0]["merged_lossy"] is expected
     assert combine_top_factors(frows)[0][0]["merged_lossy"] is expected
     assert combine_wear_trends(wrows)[0][0]["merged_lossy"] is expected
 
@@ -341,6 +392,7 @@ def test_merged_lossy_counts_only_rows_read_whole():
             factor_row("bad", key=None)]
     regions, left = combine_top_factors(rows)
     assert left and regions[0]["merged_lossy"] is False
+    assert regions[0]["rows_left_out"] == 1
 
 
 def test_merged_lossy_is_per_region():

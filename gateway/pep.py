@@ -4744,9 +4744,10 @@ class Pep(BaseHTTPRequestHandler):
         """One combined entry per region, from the rollup rows this viewer is
         admitted to: the shape route's checks in the shape route's order, the
         same row filter, then region_combine. A row that cannot be read whole
-        is left out and only counted. With the key filter on, the class key of
-        a row is read from the store to decide `merged_lossy` and never leaves
-        this method. Query parameters are ignored."""
+        is left out and counted, in the body and on its region's entry. With
+        the key filter on, the class key of a row is read from the store to
+        decide `merged_lossy` and never leaves this method. Query parameters
+        are ignored."""
         path = parsed.path
         try:
             subject, _principal, _session = self._resolve_principal()
@@ -4790,6 +4791,12 @@ class Pep(BaseHTTPRequestHandler):
             log.warning("region read left rows out route=%s rows_left_out=%d shapes=%s",
                         path, len(left_out), ",".join(sorted(set(left_out))))
         body = {"regions": regions, "rows_left_out": len(left_out)}
+        if table == "region_top_factors":
+            # A row's factor list may have been cut to its top N where it was
+            # written, and a row does not say whether it was. A count summed
+            # over cut lists can be short, so the answer says so every time,
+            # until a row carries its own mark.
+            body["factors_may_be_cut"] = True
         self._send(200, json.dumps(body).encode(), [("Content-Type", "application/json")])
 
     def _arrivals_read_json(self, path: str, enabled: bool | None = None):

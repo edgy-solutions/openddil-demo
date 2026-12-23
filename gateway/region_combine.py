@@ -6,6 +6,13 @@ column may be a JSON string) and returns (regions, left_out). A row that
 cannot be read whole is left out whole, and left_out holds one short shape
 word for it ("asset_count:not-a-count"), never a value taken from the row.
 
+Unknown is never written as a number. A count that is absent or null leaves
+its row out (the store's count columns are NOT NULL, so this is a refusal of
+a row the store should not hold). A row left out is counted on its region's
+entry as `rows_left_out`, when its region id could be read; a region whose
+rows were all left out still has an entry, with null where its data would be.
+A wear component whose asset counts add up to 0 has a null mean.
+
 The class key of a row (`label_key`) is read only to decide `merged_lossy`
 and is never part of the output.
 """
@@ -40,8 +47,7 @@ def _text(value, word: str) -> str:
     return value
 
 
-def _common(row) -> tuple[str, str | None, bool]:
-    """(region_id, observed_at, has_key) of a row, or _Bad."""
+def _region_id(row) -> str:
     if not isinstance(row, dict):
         raise _Bad("row:not-an-object")
     rid = row.get("region_id")
@@ -49,13 +55,18 @@ def _common(row) -> tuple[str, str | None, bool]:
         raise _Bad("region_id:missing")
     if not isinstance(rid, str) or not rid:
         raise _Bad("region_id:not-text")
+    return rid
+
+
+def _common(row) -> tuple[str | None, bool]:
+    """(observed_at, has_key) of a row whose region id was read, or _Bad."""
     observed = row.get("observed_at")
     if observed is not None and not isinstance(observed, str):
         raise _Bad("observed_at:not-text")
     key = row.get("label_key")
     if key is not None and not isinstance(key, str):
         raise _Bad("label_key:not-text")
-    return rid, observed, key is not None
+    return observed, key is not None
 
 
 def _json_list(value, name: str) -> list:
@@ -87,22 +98,29 @@ def _oldest(a: str | None, b: str | None) -> str | None:
 def _run(rows, read_row, new_entry, add_row, finish):
     """Shared loop: read each row whole or leave it out, then add it to its
     region's entry. `read_row(row)` returns the parsed parts; `add_row` is
-    only called once the row was read whole."""
+    only called once the row was read whole. A row left out counts on its
+    region's entry when its region id could be read, so a region never drops
+    out of the answer because its rows could not be read. `finish` is given
+    an entry with `rows` 0 for such a region."""
     acc: dict[str, dict] = {}
     left_out: list[str] = []
     for row in rows:
         try:
-            rid, observed, keyed = _common(row)
-            parts = read_row(row)
+            rid = _region_id(row)
         except _Bad as exc:
             left_out.append(str(exc))
             continue
         e = acc.get(rid)
         if e is None:
             e = acc[rid] = new_entry()
-            e["rows"] = 0
-            e["keyless"] = 0
-            e["observed_at"] = None
+            e.update(rows=0, keyless=0, left_out=0, observed_at=None)
+        try:
+            observed, keyed = _common(row)
+            parts = read_row(row)
+        except _Bad as exc:
+            left_out.append(str(exc))
+            e["left_out"] += 1
+            continue
         e["rows"] += 1
         e["keyless"] += 0 if keyed else 1
         e["observed_at"] = _oldest(e["observed_at"], observed)
@@ -110,12 +128,20 @@ def _run(rows, read_row, new_entry, add_row, finish):
     return [finish(rid, acc[rid]) for rid in sorted(acc)], left_out
 
 
+def _marks(e) -> dict:
+    """The fields every entry ends with, whatever the table."""
+    return {"observed_at": e["observed_at"], "merged_lossy": _lossy(e),
+            "partial_count": e["rows"], "rows_left_out": e["left_out"]}
+
+
 def combine_fleet(rows) -> tuple[list[dict], list[str]]:
     def read_row(row):
         out = {}
         for c in FLEET_COUNTS:
             v = row.get(c)
-            out[c] = 0 if v is None else _count(v, f"{c}:not-a-count")
+            if v is None:
+                raise _Bad(f"{c}:missing")
+            out[c] = _count(v, f"{c}:not-a-count")
         return out
 
     def add_row(e, parts):
@@ -125,9 +151,8 @@ def combine_fleet(rows) -> tuple[list[dict], list[str]]:
     def finish(rid, e):
         entry = {"region_id": rid}
         for c in FLEET_COUNTS:
-            entry[c] = e[c]
-        entry["observed_at"] = e["observed_at"]
-        entry["partial_count"] = e["rows"]
+            entry[c] = e[c] if e["rows"] else None
+        entry.update(_marks(e))
         return entry
 
     return _run(rows, read_row, lambda: dict.fromkeys(FLEET_COUNTS, 0),
@@ -135,6 +160,10 @@ def combine_fleet(rows) -> tuple[list[dict], list[str]]:
 
 
 def _lossy(e) -> bool:
+    """More than one row was combined and at least one had no class key. A
+    keyless row is not known to be disjoint from the others, so a sum over
+    them may count an asset twice. This holds for fleet counts as for factor
+    counts and wear means."""
     return e["rows"] > 1 and e["keyless"] > 0
 
 
@@ -170,15 +199,11 @@ def combine_top_factors(rows) -> tuple[list[dict], list[str]]:
 
     def finish(rid, e):
         ranked = sorted(e["factors"].items(), key=lambda kv: (-kv[1]["count"], kv[0]))
-        return {
-            "region_id": rid,
-            "factors": [{"factor_id": fid, "count": f["count"],
-                         "severity_breakdown": {k: f["sev"][k] for k in sorted(f["sev"])}}
-                        for fid, f in ranked],
-            "observed_at": e["observed_at"],
-            "merged_lossy": _lossy(e),
-            "partial_count": e["rows"],
-        }
+        factors = [{"factor_id": fid, "count": f["count"],
+                    "severity_breakdown": {k: f["sev"][k] for k in sorted(f["sev"])}}
+                   for fid, f in ranked]
+        return {"region_id": rid, "factors": factors if e["rows"] else None,
+                **_marks(e)}
 
     return _run(rows, read_row, lambda: {"factors": {}}, add_row, finish)
 
@@ -233,11 +258,12 @@ def combine_wear_trends(rows) -> tuple[list[dict], list[str]]:
         comps = []
         for (cid, unit) in sorted(e["components"]):
             total, n = e["components"][(cid, unit)]
+            # No asset behind the component: its mean is not known, and null
+            # says so where 0.0 would read as "no life left".
             comps.append({"component_id": cid, "unit": unit,
-                          "mean_rul_remaining": total / n if n else 0.0,
+                          "mean_rul_remaining": total / n if n else None,
                           "asset_count": n})
-        return {"region_id": rid, "components": comps,
-                "observed_at": e["observed_at"], "merged_lossy": _lossy(e),
-                "partial_count": e["rows"]}
+        return {"region_id": rid, "components": comps if e["rows"] else None,
+                **_marks(e)}
 
     return _run(rows, read_row, lambda: {"components": {}}, add_row, finish)

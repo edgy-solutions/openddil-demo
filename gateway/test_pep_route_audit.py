@@ -857,8 +857,11 @@ def _region_get(viewer, path):
 @viewer_param
 def test_probe_05_region_fleet_summary(rig, viewer):
     """region_fleet_summary rows labelled BDR/unlabelled/ATL with canaries in region_id; proves the combined read composes row_filter and returns no class key."""
+    # every count column, as the store returns a row: a row without one is
+    # left out by the combine
     _seed_region("region_fleet_summary", lambda k, c: {
-        "nominal": "2", "asset_count": 2})
+        "nominal": "2", "degraded": 0, "critical": 0, "non_operational": 0,
+        "destroyed": 0, "deactivated": 0, "removed": 0, "asset_count": 2})
     body = _region_get(viewer, "/region/fleet-summary")
     assert body["rows_left_out"] == 0
 
