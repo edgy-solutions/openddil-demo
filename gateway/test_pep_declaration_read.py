@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import subprocess
 import sys
 import threading
 import urllib.error
@@ -143,6 +144,23 @@ def test_the_default_is_hidden(pep):
     assert pep.DECLARATION_TABLE == "asset_declaration"
 
 
+@pytest.mark.parametrize("env_value, hidden", [(None, True), ("false", False), ("no", True)])
+def test_the_environment_variable_reaches_the_gateway(env_value, hidden):
+    """The gateway reads the switch once, when it is imported. A fresh
+    interpreter imports it with the variable unset, set to `false` and set to
+    another value, and prints the module constant the sources route reads."""
+    name = "OPENDDIL_ASSET_EXISTENCE_HIDDEN"
+    env = {k: v for k, v in os.environ.items() if k != name}
+    env.update(OPENDDIL_ELECTRIC_URL="http://127.0.0.1:9", OPENDDIL_TOPAZ_URL="http://127.0.0.1:9")
+    if env_value is not None:
+        env[name] = env_value
+    r = subprocess.run(
+        [sys.executable, "-c", "import pep; print('hidden=%r' % pep.ASSET_EXISTENCE_HIDDEN)"],
+        cwd=HERE, env=env, capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr[-400:]
+    assert r.stdout.strip().splitlines()[-1] == f"hidden={hidden!r}"
+
+
 # ---------------------------------------------------------------------------
 # 2. central
 # ---------------------------------------------------------------------------
@@ -236,6 +254,50 @@ def test_with_no_dimension_but_nation_nobody_is_central(pep, monkeypatch):
     assert pep._door_dimensions() == ()
     for role in ("supervisor", "auditor", "observer"):
         assert pep._declaration_central(role) is False
+
+
+# Two pending policies beside the active one. The active policy declares the
+# first dimension alone (widen_roles [supervisor]). The middle pending policy
+# names [supervisor, auditor] for the first dimension and [auditor] for the
+# second. The newest pending policy names [supervisor, observer] for both.
+TWO_PENDING = "declaration-read-set-two-pending.json"
+
+
+def test_two_pending_policies_the_newest_judges_what_the_active_one_lacks(pep, monkeypatch):
+    ps = _held(TWO_PENDING)
+    monkeypatch.setattr(pep, "DOOR_POLICIES", ps)
+    assert len(ps.policies) == 4 and pep._door_dimensions() == (DIM, SECOND)
+    # in the active policy and in the newest one for the first dimension, and
+    # in the newest one for the second: central for both
+    assert pep._central_dimensions("supervisor") == (DIM, SECOND)
+    assert pep._declaration_central("supervisor") is True
+    # the newest policy names it for both, the active one does not name it for
+    # the first: the active policy still judges what it declares
+    assert pep._central_dimensions("observer") == (SECOND,)
+    assert pep._declaration_central("observer") is False
+    # named by the middle policy only, for both: a pending policy that is not
+    # the newest judges nothing
+    assert pep._central_dimensions("auditor") == ()
+    assert pep._declaration_central("auditor") is False
+
+
+def test_two_pending_policies_agree_with_the_door(pep, monkeypatch):
+    from openddil_labels.door import DoorAccepted  # noqa: PLC0415
+
+    ps = _held(TWO_PENDING)
+    monkeypatch.setattr(pep, "DOOR_POLICIES", ps)
+    seen = set()
+    for role in ("supervisor", "auditor", "observer", "regional-operator"):
+        # a request that widens the second dimension only; the door chooses the
+        # newest held policy that declares both
+        got = pep.check_dims({DIM: ["H1", "H2"], SECOND: ["C1"]}, ps.policies, ps.active,
+                             stored={DIM: ["H1", "H2"], SECOND: ["C1", "C2"]},
+                             role=role, stewards={})
+        door_central = isinstance(got, DoorAccepted) and (SECOND, "central") in got.authority
+        assert (SECOND in pep._central_dimensions(role)) is door_central, role
+        seen.add((role, door_central))
+    assert seen == {("supervisor", True), ("observer", True),
+                    ("auditor", False), ("regional-operator", False)}
 
 
 def test_declared_by_clause(pep, monkeypatch):
