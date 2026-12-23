@@ -17,7 +17,7 @@
 // work-orders topic, and the title becomes accurate again.
 import { Layers } from 'lucide-react';
 import { useAllCmState } from '../../hooks';
-import { cmStatusBadge } from '../CmStateCard';
+import { cmStatusBadge } from '../cmStatusBadge';
 import { AdvisoryBadge } from '../AdvisoryBadge';
 import type { CmDiscrepancy } from '../../hooks/useCmState';
 

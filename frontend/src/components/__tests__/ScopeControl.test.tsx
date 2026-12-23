@@ -11,7 +11,8 @@
 // (the same onChange closure the browser would call) without jsdom.
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
-import ScopeControl, { scopeMode } from '../ScopeControl';
+import ScopeControl from '../ScopeControl';
+import { scopeMode } from '../scopeMode';
 
 // --- scopeMode: the count-based rule, standalone ----------------------------
 

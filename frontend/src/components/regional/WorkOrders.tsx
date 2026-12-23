@@ -21,7 +21,7 @@
 // that link is genuinely severed, the panel shows the freeze.
 import { ClipboardList, Lock } from 'lucide-react';
 import { useAllCmState, useEdgeBuffer } from '../../hooks';
-import { cmStatusBadge } from '../CmStateCard';
+import { cmStatusBadge } from '../cmStatusBadge';
 import { AdvisoryBadge } from '../AdvisoryBadge';
 import type { CmDiscrepancy } from '../../hooks/useCmState';
 import type { AdvisoryProvenance } from '../../lib/valueBasis';

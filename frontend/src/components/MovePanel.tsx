@@ -32,6 +32,7 @@ import {
 } from '../lib/posture';
 import type { LinkStatusRow } from '../lib/linkStatus';
 import { moveInputs, unitForAsset, type MoveStandard } from '../deployment';
+import { PHASE_RANK, unitPhase } from './movePhase';
 import {
   useAllCmState,
   useAllLogisticsStatus,
@@ -153,19 +154,6 @@ function maybeText<T>(m: Maybe<T>, fmt: (v: T) => string): ReactNode {
 // ---------------------------------------------------------------------------
 // Phase helpers
 // ---------------------------------------------------------------------------
-
-const PHASE_RANK: Record<string, number> = { march_ordered: 0, moving: 1, emplacing: 2, emplaced: 3 };
-
-/** The unit's phase is its least advanced member phase. */
-export function unitPhase(members: MemberInput[]): string | null {
-  let best: string | null = null;
-  for (const m of members) {
-    if (!m.episode) continue;
-    const p = m.episode.phase;
-    if (best === null || (PHASE_RANK[p] ?? 0) < (PHASE_RANK[best] ?? 0)) best = p;
-  }
-  return best;
-}
 
 function Timing({
   testId, label, measured, standardS, variant, running, member,
