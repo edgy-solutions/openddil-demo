@@ -224,8 +224,8 @@ def test_a_client_where_composed_in_front_keeps_precedence(env, monkeypatch):
     env.reg["rows"] = [row]
     pred = env.policy_predicate(["ATL"])
     got = env.compose("region_id = 'reg-1'", env.row_filter(ATL, "region_top_factors"))
-    assert got == (f"(region_id = 'reg-1') AND ((label_key IN ('{key}')) OR "
-                   f"(label_key IS NULL AND ({pred})))")
+    assert got == (f"(region_id = 'reg-1') AND (((label_key IN ('{key}')) OR "
+                   f"(label_key IS NULL AND ({pred}))))")
 
 
 def test_the_in_list_quotes_like_the_asset_filter(env, monkeypatch):
@@ -233,7 +233,7 @@ def test_the_in_list_quotes_like_the_asset_filter(env, monkeypatch):
     key, row = _class(p, ["ATL"])
     env.reg["rows"] = [row]
     assert env.row_filter(ATL, "region_fleet_summary").startswith(
-        "(label_key IN (" + env._sql_str(key) + ")) OR ")
+        "((label_key IN (" + env._sql_str(key) + ")) OR ")
 
 
 @pytest.mark.parametrize("table", ["region_fleet_summary", "region_top_factors",

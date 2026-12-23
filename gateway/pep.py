@@ -2602,7 +2602,7 @@ def row_filter(viewer: dict, table: str | None = None) -> str:
         keys = _admitted_class_keys(viewer)
         if not keys:
             return nation
-        return "(" + _in_list(keys) + ") OR " + nation
+        return "((" + _in_list(keys) + ") OR " + nation + ")"
     keys = _admitted_keys(viewer)
     if not keys:
         return "false"
@@ -2612,11 +2612,12 @@ def row_filter(viewer: dict, table: str | None = None) -> str:
 def _class_where_logged(policy_clause: str) -> str:
     """The clause row_filter built for a region class table, with the keys
     named and not printed: the nation fallback part is kept as built. With no
-    class key admitted the clause carries no key and is logged as built."""
-    if not policy_clause.startswith("(label_key IN ("):
+    class key admitted the clause carries no key and is logged as built. The
+    logged form is one parenthesised group, like the clause."""
+    if not policy_clause.startswith("((label_key IN ("):
         return policy_clause
-    return ("(label_key IN (<admitted class keys>) OR "
-            + policy_clause[policy_clause.index("(label_key IS NULL AND ("):] + ")")
+    return ("((label_key IN (<admitted class keys>)) OR "
+            + policy_clause[policy_clause.index("(label_key IS NULL AND ("):])
 
 
 def _key_fields(viewer: dict) -> dict:
