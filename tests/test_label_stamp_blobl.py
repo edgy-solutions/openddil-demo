@@ -731,3 +731,20 @@ def test_processor_site_dims_that_are_not_json_are_refused(blobl, tmp_path):
     rec, got = _two(blobl, tmp_path, {"data_rights_holder": ["H1"]}, None, {"label_site_dims": "{not json"})
     assert got["provenance"]["label"] == {"key": "refused:dims_malformed", "body": ""}
     assert got["out_meta"] == {"label_no_key": "dims_malformed", "label_no_key_dimension": ""}
+
+
+def test_processor_refuses_a_nation_inside_the_site_dims(blobl, tmp_path):
+    rec, got = _two(blobl, tmp_path, {"data_rights_holder": ["H1"]},
+                    {"nation": ["ATL"], "data_rights_holder": ["H1"]})
+    assert got["provenance"]["label"] == {"key": "refused:dimension_undeclared", "body": ""}
+    assert got["out_meta"] == {"label_no_key": "dimension_undeclared", "label_no_key_dimension": "nation"}
+    assert got["provenance"]["label_source"] == "asset_declaration,site_declaration"
+    assert got["provenance"]["originator_nation"] == "ATL"
+
+
+def test_processor_refuses_a_nation_inside_the_asset_dims_when_the_site_is_present(blobl, tmp_path):
+    rec, got = _two(blobl, tmp_path, {"nation": ["ATL"], "data_rights_holder": ["H1"]},
+                    {"data_rights_holder": ["H1"]})
+    assert got["provenance"]["label"] == {"key": "refused:dimension_undeclared", "body": ""}
+    assert got["out_meta"] == {"label_no_key": "dimension_undeclared", "label_no_key_dimension": "nation"}
+    assert got["provenance"]["label_source"] == "asset_declaration,site_declaration"
