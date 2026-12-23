@@ -21,14 +21,20 @@ Steps:
    not arrived after the same wait.
 5. Re-enable the proxy and report whether edge-02's record arrives.
 
-Step 5 is reported, not asserted. The bridge configs set `max_retries: 0`, so a
-record produced while the link is down may be dropped rather than held and
-delivered on restore. The script prints `PASS` if it arrives and an `INFO` line
-with the bridge's recent log if it does not; neither changes the exit code.
+Step 5 is reported, not asserted. The bridge configs set `max_retries: 0`. In
+the Connect `kafka` output that means there is no limit on retries, not that a
+failed write is dropped: the write is retried with backoff, and a batch that
+gives up is handed back to the input, which sends it again. So a record produced
+while the link is down is expected to be held and delivered after the restore,
+and it can arrive more than once. The script prints `PASS` with the number of
+copies HQ holds if it arrives, and an `INFO` line with the bridge's recent log
+if it has not arrived within the wait; neither changes the exit code.
 
 Each wait is 60 seconds (override with `WAIT=`). Needs docker compose v2.24 or
 later (for `!reset` and `!override`), `curl`, and the images already pulled;
-nothing is pulled. Tests that start containers should run under the shared test
-lock if your machine has one.
+nothing is pulled.
+
+The test starts containers and publishes a loopback port. On a shared test
+machine it must run under that machine's test lock.
 
     bash tests/compose_uplinks/sever_one_uplink.sh

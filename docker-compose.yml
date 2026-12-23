@@ -529,7 +529,6 @@ services:
   toxiproxy:
     image: ghcr.io/shopify/toxiproxy:latest
     ports:
-      - "8474:8474" # Proxy port
       - "8475:8475" # API port
     volumes:
       - ./toxiproxy.json:/etc/toxiproxy.json

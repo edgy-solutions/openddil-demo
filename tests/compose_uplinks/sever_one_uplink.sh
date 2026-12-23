@@ -65,8 +65,11 @@ wait_for() {
 produce() {  # produce <edge 1-3> <marker>
   printf '%s\n' "$2" | dc exec -T "redpanda-edge-0$1" rpk topic produce tactical-events >/dev/null
 }
+hq_count() { # hq_count <marker>: how many copies of the record HQ holds
+  dc exec -T redpanda-hq rpk topic consume tactical-events -o :end -f '%v\n' 2>/dev/null | grep -cx "$1" || true
+}
 hq_has() {   # hq_has <marker>
-  dc exec -T redpanda-hq rpk topic consume tactical-events -o :end -f '%v\n' 2>/dev/null | grep -qx "$1"
+  [[ "$(hq_count "$1")" -ge 1 ]]
 }
 api() {      # api <path> [json body]
   if [[ $# -gt 1 ]]; then
@@ -125,14 +128,17 @@ done
 if wait_for hq_has "second-$RUN-edge-02"; then fail "edge-02 second record reached HQ through a severed uplink"
 else pass "edge-02 second record has not reached HQ after ${WAIT}s"; fi
 
-# Step 5: restore. Reported, not asserted: the bridge sets max_retries: 0, so the
-# record may have been dropped rather than held back.
+# Step 5: restore. Reported, not asserted. In this output `max_retries: 0` means
+# no limit on retries, not "do not retry": a write that fails is retried, and a
+# batch that gives up is handed back to the input and sent again. So the record
+# is expected to be held and delivered after the restore, and may be delivered
+# more than once. The copy count is printed.
 api /proxies/uplink-edge-02 '{"enabled":true}' >/dev/null
 echo "uplink-edge-02 re-enabled"
 if wait_for hq_has "second-$RUN-edge-02"; then
-  echo "PASS: edge-02 second record arrived after the uplink was restored"
+  echo "PASS: edge-02 second record arrived after the uplink was restored (copies at HQ: $(hq_count "second-$RUN-edge-02"))"
 else
-  echo "INFO: edge-02 second record did not arrive within ${WAIT}s of the restore (dropped, not delayed)"
+  echo "INFO: edge-02 second record did not arrive within ${WAIT}s of the restore (not delivered yet; the bridge log follows)"
   dc logs --no-log-prefix --tail 15 edge-hq-bridge-02 2>&1 | sed 's/^/  bridge-02: /' || true
 fi
 
