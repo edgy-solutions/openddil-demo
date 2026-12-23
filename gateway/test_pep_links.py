@@ -396,6 +396,44 @@ def test_fake_down_is_502_and_recorded(tier_url, monkeypatch, caplog):
     assert code == 200 and json.loads(body)["health"] == "lost"
 
 
+def _break_proxy(kind):
+    p = fake["proxies"][EDGE]
+    if kind == "toxics_string":
+        p["toxics"] = "nope"
+    elif kind == "toxics_object":
+        p["toxics"] = {"link_latency": {}}
+    elif kind == "attributes_string":
+        p["toxics"] = [{"name": "link_latency", "attributes": "nope"}]
+    elif kind == "answer_list":
+        fake["proxies"][EDGE] = []
+
+
+_BROKEN = ["toxics_string", "toxics_object", "attributes_string", "answer_list"]
+
+
+@pytest.mark.parametrize("kind", _BROKEN)
+def test_malformed_proxy_answer_on_a_post_is_502_and_recorded(tier_url, caplog, kind):
+    _break_proxy(kind)
+    with caplog.at_level("INFO"):
+        code, body = _post(tier_url + "/links/edge-01", "supervisor.1", {"delay_ms": 5})
+    assert code == 502
+    assert json.loads(body) == {"error": "wan control upstream unavailable"}
+    recs = _decisions(caplog)
+    assert len(recs) == 1
+    assert recs[0]["outcome"] == "allow" and recs[0]["upstream_error"] == "upstream unavailable"
+    assert _events(caplog, "condition_imposed") == []
+    assert [c[:2] for c in fake["calls"]] == [("GET", "/proxies/" + EDGE)]
+
+
+@pytest.mark.parametrize("kind", _BROKEN)
+def test_malformed_proxy_answer_on_a_get_is_502(tier_url, kind):
+    _break_proxy(kind)
+    code, body = _get(tier_url + "/links/edge-01", "supervisor.1")
+    assert code == 502
+    assert json.loads(body) == {"error": "wan control upstream unavailable"}
+    assert [c[:2] for c in fake["calls"]] == [("GET", "/proxies/" + EDGE)]
+
+
 # --- the record and the event -------------------------------------------------
 
 @pytest.mark.parametrize("payload, action, names", [

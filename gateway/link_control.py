@@ -186,8 +186,35 @@ LATENCY_TOXIC = "link_latency"
 BANDWIDTH_TOXIC = "link_bandwidth"
 
 
-def _toxics_by_name(proxy: dict) -> dict:
-    return {t.get("name"): t for t in (proxy.get("toxics") or []) if isinstance(t, dict)}
+def _parse_proxy(body: bytes) -> tuple[dict, dict]:
+    """The mechanism's answer for one proxy -> (proxy, its toxics by name).
+    The one place an answer is checked for shape: anything that is not the
+    documented shape raises AdapterUnavailable, naming the type of the bad
+    value and never the value itself."""
+    try:
+        proxy = json.loads(body)
+    except ValueError as exc:
+        raise AdapterUnavailable(f"unreadable proxy: {exc}") from exc
+    if not isinstance(proxy, dict):
+        raise AdapterUnavailable(f"unreadable proxy: answer is {type(proxy).__name__}, not object")
+    raw = proxy.get("toxics")
+    if raw is None:
+        raw = []
+    if not isinstance(raw, list):
+        raise AdapterUnavailable(f"unreadable proxy: toxics is {type(raw).__name__}, not list")
+    out = {}
+    for t in raw:
+        if not isinstance(t, dict):
+            continue
+        name = t.get("name")
+        if name is not None and not isinstance(name, str):
+            raise AdapterUnavailable(f"unreadable proxy: toxic name is {type(name).__name__}")
+        attrs = t.get("attributes")
+        if attrs is not None and not isinstance(attrs, dict):
+            raise AdapterUnavailable(
+                f"unreadable proxy: toxic attributes is {type(attrs).__name__}, not object")
+        out[name] = t
+    return proxy, out
 
 
 def _attr(toxic, key: str) -> int:
@@ -222,13 +249,7 @@ class ToxiproxyAdapter:
             return None
         if not 200 <= status < 300:
             raise AdapterUnavailable(f"upstream answered {status}")
-        try:
-            proxy = json.loads(body)
-            if not isinstance(proxy, dict):
-                raise ValueError("not an object")
-            toxics = _toxics_by_name(proxy)
-        except ValueError as exc:
-            raise AdapterUnavailable(f"unreadable proxy: {exc}") from exc
+        proxy, toxics = _parse_proxy(body)
         return Condition(
             sever=proxy.get("enabled") is False,
             delay_ms=_attr(toxics.get(LATENCY_TOXIC), "latency"),
@@ -262,12 +283,8 @@ class ToxiproxyAdapter:
         status, body = self._call("GET", base)
         if not 200 <= status < 300:
             return Refused(status, body)
-        try:
-            proxy = json.loads(body)
-            present = _toxics_by_name(proxy)
-            enabled_now = proxy.get("enabled") is not False
-        except (ValueError, AttributeError) as exc:
-            raise AdapterUnavailable(f"unreadable proxy: {exc}") from exc
+        proxy, present = _parse_proxy(body)
+        enabled_now = proxy.get("enabled") is not False
         last = Applied(status, body)
 
         calls = []
