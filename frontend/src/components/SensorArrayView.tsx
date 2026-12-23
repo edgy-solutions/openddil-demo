@@ -25,6 +25,7 @@ import { SchematicMaterial } from '../render/SchematicMaterial';
 import { RenderModeScene } from '../render/RenderModeScene';
 import { useRenderMode, type RenderMode } from '../render/renderMode';
 import { sourceWords } from '../lib/condition';
+import { NOT_YET } from '../lib/notYetKnown';
 import ElementLevelSubscription from './ElementLevelSubscription';
 import { levelsAfterDrill, mergeLevelRows, type ElementRow } from '../hooks/useElementLevel';
 
@@ -190,6 +191,16 @@ export interface LiveElementTelemetry {
 // Status pill rendered when no liveTelemetry entry exists for this
 // element_id. Distinct color (medium slate) so the operator can tell
 // "telemetry hasn't arrived yet" from "telemetry says nominal".
+/** The STATUS badge: the element's own label, or NOT_YET in neutral slate
+ *  when nothing is selected or the label is empty. Never a green default. */
+// eslint-disable-next-line react-refresh/only-export-components -- pure helper, exported for its test
+export function statusBadge(
+    status: { label: string; class: string } | undefined,
+): { label: string; className: string } {
+    if (!status?.label) return { label: NOT_YET, className: 'bg-slate-700/30 text-slate-400' };
+    return { label: status.label, className: status.class || 'bg-green-500/20 text-green-400' };
+}
+
 const NO_DATA_STATUS = {
     color: 0x475569,
     label: 'NO DATA',
@@ -1050,8 +1061,8 @@ export default function SensorArrayView({ coreTemp, uptimeHours, config = LTAMDS
                     <div className="pt-4 border-t border-cyan-900/50">
                         <div className="flex justify-between items-center">
                             <span className="text-xs">STATUS</span>
-                            <span className={`px-2 py-0.5 rounded text-[0.7rem] font-bold ${selectedElement?.status.class || 'bg-green-500/20 text-green-400'}`}>
-                                {selectedElement?.status.label || 'NOMINAL'}
+                            <span className={`px-2 py-0.5 rounded text-[0.7rem] font-bold ${statusBadge(selectedElement?.status).className}`}>
+                                {statusBadge(selectedElement?.status).label}
                             </span>
                         </div>
                         {(liveTelemetry[selectedElement?.id ?? '']?.subtreeChanges ?? 0) > 0 && (
