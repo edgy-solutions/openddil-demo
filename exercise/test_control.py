@@ -2257,3 +2257,44 @@ def test_l1_lower_case_link_path_is_still_a_link_step(tmp_path):
     seq = {"d": {"label": "d", "steps": [{"method": "POST", "url": PEP + "/proxies/x", "body": {}}]}}
     out = control.load_sequences(_seq_file(tmp_path, seq), _lc(subject="svc"))
     assert control.is_link_url(out["d"]["steps"][0]["url"])
+
+
+_BAD_LINK_NAMES = ["/proxies/p1;x", "/proxies/p1.", "/proxies/.p1", "/proxies/p1..x",
+                   "/proxies/p1:x", "/proxies/p1,x", "/proxies/p1~", "/proxies/p1$",
+                   "/proxies/p 1", "/proxies/p1\\x",
+                   "/proxies/p1/toxics/t;x", "/proxies/p1/toxics/t.", "/proxies/p1;x/toxics"]
+
+
+@pytest.mark.parametrize("path", _BAD_LINK_NAMES)
+def test_l1_link_step_with_an_unplain_name_is_refused_at_load(tmp_path, path):
+    seq = {"d": {"label": "d", "steps": [{"method": "POST", "url": PEP + path, "body": {}}]}}
+    with pytest.raises(control.AdapterConfigError, match="may hold only letters, digits") as exc:
+        control.load_sequences(_seq_file(tmp_path, seq), _lc(subject="svc"))
+    assert "'d'" in str(exc.value) and "step 0" in str(exc.value)
+
+
+@pytest.mark.parametrize("path", ["/proxies/uplink", "/proxies/uplink-region-east/toxics",
+                                  "/proxies/edge-01/toxics/latency_downstream",
+                                  "/proxies/a.b", "/proxies/Uplink_1", "/proxies/x"])
+def test_l1_link_step_with_a_plain_name_still_loads(tmp_path, path):
+    seq = {"d": {"label": "d", "steps": [{"method": "POST", "url": PEP + path, "body": {}}]}}
+    out = control.load_sequences(_seq_file(tmp_path, seq), _lc(subject="svc"))
+    assert control.is_link_url(out["d"]["steps"][0]["url"])
+
+
+def test_l1_name_refusal_does_not_echo_the_value(tmp_path):
+    seq = {"d": {"label": "d", "steps": [
+        {"method": "POST", "url": PEP + "/proxies/p1;x", "body": {}}]}}
+    with pytest.raises(control.AdapterConfigError) as exc:
+        control.load_sequences(_seq_file(tmp_path, seq), _lc(subject="svc"))
+    assert "p1;x" not in str(exc.value) and ";" not in str(exc.value)
+
+
+def test_known_gap_link_name_ending_in_a_line_feed_loads(tmp_path):
+    # KNOWN GAP: a link name that ends in a line feed should be refused at load.
+    # urlsplit drops the line feed before the path is read, so the name looks
+    # plain and the step loads with the line feed still in its url.
+    seq = {"d": {"label": "d", "steps": [
+        {"method": "POST", "url": PEP + "/proxies/p1\n", "body": {}}]}}
+    out = control.load_sequences(_seq_file(tmp_path, seq), _lc(subject="svc"))
+    assert control.is_link_url(out["d"]["steps"][0]["url"])

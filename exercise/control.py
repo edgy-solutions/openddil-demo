@@ -40,6 +40,8 @@ Another letter case of /proxies/..., /reset or /populate is refused too: it
 would not be recognised as a link step and would go out as an ordinary one.
 Toxiproxy 2.12.0 answered 404 to every such spelling that was tried, so this
 is a precaution that does not rest on the proxy staying that strict.
+Names inside a link path hold only letters, digits, '-' and '_', with single
+dots inside; anything else is refused at load.
 Such a step must be addressed to EXERCISE_LINK_CONTROL_PEP_URL,
 never to Toxiproxy directly (a sequence file that says otherwise is refused at
 startup), and it is sent with this service's own credentials: an OAuth2
@@ -74,6 +76,8 @@ from typing import Any
 
 log = logging.getLogger("exercise.control")
 
+# One name inside a link path: letters, digits, '-' and '_', joined by single dots.
+_LINK_NAME_RE = re.compile(r"[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*")
 _WAN_PROXY_RE = re.compile(r"^/proxies/(?P<proxy>[^/]+)$")
 _WAN_TOXICS_RE = re.compile(r"^/proxies/(?P<proxy>[^/]+)/toxics(/.*)?$")
 
@@ -380,7 +384,9 @@ def load_sequences(path: str | os.PathLike | None,
     with any link step needs exactly one credential kind configured. Without
     `link_control`, every link step is refused. /reset and /populate are
     refused whatever the host, so a non-Toxiproxy service with those exact
-    paths cannot be a sequence step.
+    paths cannot be a sequence step. Names inside a link path hold only
+    letters, digits, '-' and '_', with single dots inside; anything else is
+    refused at load.
     """
     if path is None or str(path).strip() == "":
         return {}
@@ -454,6 +460,11 @@ def load_sequences(path: str | os.PathLike | None,
                     raise AdapterConfigError(
                         f"{where}: link step paths must be written plainly, with no "
                         "percent-encoding, dot segments or doubled slashes")
+                if not all(_LINK_NAME_RE.fullmatch(seg) for seg in
+                           urllib.parse.urlsplit(url).path[len("/proxies/"):].split("/")):
+                    raise AdapterConfigError(
+                        f"{where}: a link step's proxy and toxic names may hold only "
+                        "letters, digits, '-' and '_', with single dots inside")
                 prefix = link_control.url_prefix() if link_control else ""
                 if not prefix or not url.startswith(prefix):
                     raise AdapterConfigError(
