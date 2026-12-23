@@ -40,10 +40,10 @@ import { RenderModeMenu } from '../render/RenderModeMenu';
 import { useRenderModePreference } from '../render/renderMode';
 import { useTransitPhase, transitClass } from './EdgeTransit';
 import {
-    findSchematic,
     UnknownPlatformBadge,
     type SchematicProps,
 } from './platform-schematics';
+import { findSchematic } from './platform-schematics/registry';
 import FaultReportOverlay from './FaultReportOverlay';
 import ManualOverlay from './ManualOverlay';
 import { useCmState } from '../hooks';

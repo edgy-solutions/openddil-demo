@@ -1,7 +1,5 @@
 // Row helpers shared by the ledger-reading cards (inventory rollup and the
 // per-launcher loadout card), so both render the same numbers the same way.
-import { isAbsent, type Maybe } from '../lib/movePanel';
-
 export function LedgerBadge() {
   return (
     <span
@@ -15,10 +13,4 @@ export function LedgerBadge() {
       LEDGER
     </span>
   );
-}
-
-export function numOrDash(m: Maybe<number>) {
-  return isAbsent(m)
-    ? <span className="text-slate-600 cursor-help" title={m.absent}>—</span>
-    : <>{m.value}</>;
 }
