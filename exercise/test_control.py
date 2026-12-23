@@ -2357,6 +2357,20 @@ def test_l1_encoded_space_and_doubly_encoded_control_still_load(tmp_path, path):
     assert out["d"]["steps"][0]["url"] == PEP + path
 
 
+# KNOWN GAP: a link step's query and fragment are not checked at load. The path
+# rules above read only the path, so a link step may carry any query or fragment,
+# a percent-encoded control character included, and it is sent on with the step's
+# credentials. What it should do: refuse a link step whose address has a query or
+# a fragment (no link step needs either), or check both as the path is checked.
+# This test pins what the loader does today and is to be turned round with the fix.
+@pytest.mark.parametrize("tail", ["/proxies/p1?x=1", "/proxies/p1?x=%0a",
+                                  "/proxies/p1#f%0a", "/proxies/p1/toxics?a=b%00"])
+def test_known_gap_link_step_query_and_fragment_are_not_checked(tmp_path, tail):
+    out = control.load_sequences(_one_step_file(tmp_path, PEP + tail), _lc(subject="svc"))
+    assert out["d"]["steps"][0]["url"] == PEP + tail
+    assert control.is_link_url(out["d"]["steps"][0]["url"])
+
+
 @pytest.mark.parametrize("path", ["/proxies/p1/x", "/proxies/p1/x/y/z",
                                   "/proxies/p1/toxics/t/extra", "/proxies/p1/Toxics"])
 def test_l1_link_path_of_an_unknown_shape_is_refused(tmp_path, path):
