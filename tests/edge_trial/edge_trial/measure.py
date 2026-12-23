@@ -1868,14 +1868,20 @@ def _ingest_sentence(s10):
     return None
 
 
+_ABS_PATH = re.compile(r"(?<![\w/.])(?:/|~/)[^\s'\"/:,;()\[\]]+/[^\s'\"/:,;()\[\]]*(?:/[^\s'\"/:,;()\[\]]*)*")
+
+
 def _first_line(text, limit=120):
-    """The first line of str(text), stripped and cut to limit characters (then "..."); "no message" when empty."""
+    """The first line of str(text), stripped, with every absolute path of two or more parts (starting / or ~/)
+    cut to ".../" plus its last part so no folder names reach a row, then cut to limit characters (then "...");
+    "no message" when empty."""
     if text is None:
         return "no message"
     lines = str(text).strip().splitlines()
     line = lines[0].strip() if lines else ""
     if not line:
         return "no message"
+    line = _ABS_PATH.sub(lambda mt: ".../" + mt.group(0).rsplit("/", 1)[1], line)
     return line[:limit] + "..." if len(line) > limit else line
 
 
@@ -1968,6 +1974,10 @@ def build_candidate(m, cand, profile, run_folder, date, commit, provenance=None)
         src.append(f"Clean restart fitted on {len(clean) + 1} points gave a per-GB figure below zero "
                    f"({cfit['slope']:.3f} s per GB), which a restart cannot have; restart_seconds_clean_per_gb is null "
                    "and the base is the empty-log kill restart.")
+    elif cfit is not None and "error" in cfit:
+        n = len({r["gb_retained"] for r in clean})
+        src.append(f"Clean restart measured at {n} sizes, but the fit gave no line ({_first_line(cfit['error'])}); "
+                   "restart_seconds_clean_per_gb is null and the base is the empty-log kill restart.")
     elif p["restart_seconds_clean_base"] is not None and clean:
         c = clean[-1]
         src.append(f"Clean restart measured once: {c['seconds']:.1f} s at {c['gb_retained']:.1f} GB retained. One point "

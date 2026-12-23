@@ -634,3 +634,52 @@ def test_carried_over_sentence_ends_plainly_when_nothing_follows():
     m["scenarios"]["10"] = {"ingest_max_mb_s": None}
     s = _src(m)
     assert "are used unchanged for region and HQ." in s and "said next" not in s
+
+
+def test_a_clean_restart_fit_that_errors_says_so(monkeypatch):
+    m = _restart_m([(0.0, 5.0), (10.0, 15.0)], [(10.0, 4.0), (20.0, 6.0)])
+    real = measure.fit_point
+
+    def fake(*a, **k):
+        label = k.get("label", a[-1] if a else None)
+        if label == "restart clean":
+            return {"error": "no line through these points", "label": label}
+        return real(*a, **k)
+
+    monkeypatch.setattr(measure, "fit_point", fake)
+    d = measure.derive(m, CAND)
+    assert d["restart_seconds_clean_per_gb"] is None and d["restart_seconds_clean_base"] == 5.0
+    s = _src(m)
+    assert ("Clean restart measured at 2 sizes, but the fit gave no line (no line through these points); "
+            "restart_seconds_clean_per_gb is null and the base is the empty-log kill restart.") in s
+    assert "Clean restart measured once" not in s and "One point gives no per-GB figure" not in s
+
+
+def test_one_clean_point_still_says_measured_once():
+    # passes before and after the change
+    m = _restart_m([(0.0, 5.0), (10.0, 15.0)], [(10.0, 4.0)])
+    s = _src(m)
+    assert "Clean restart measured once: 4.0 s at 10.0 GB retained. One point gives no per-GB figure" in s
+    assert "fit gave no line" not in s
+
+
+def test_first_line_trims_absolute_paths():
+    r = measure._first_line("FileNotFoundError: [Errno 2] No such file or directory: '/opt/app/work/run/measure.json'")
+    assert "/opt/app" not in r and "work/run" not in r and "'.../measure.json'" in r
+    assert measure._first_line("~/a/b") == ".../b"
+    assert measure._first_line("/tmp/x/y.json") == ".../y.json"
+    assert measure._first_line("/tmp/x/") == ".../"
+    two = measure._first_line("copy /srv/a/one.txt to /srv/b/c/two.txt")
+    assert two == "copy .../one.txt to .../two.txt"
+    assert measure._first_line("/tmp") == "/tmp"
+
+
+def test_first_line_leaves_rates_fractions_and_urls_alone():
+    # passes before and after the change
+    t = "held 3.5 MB/s at 2/3 of the ladder, see http://localhost:9092/a/b and ./rel/x"
+    assert measure._first_line(t) == t
+
+
+def test_fit_error_path_does_not_reach_the_row():
+    s = _s8_src({"passed": False, "why": ["run failed"], "run_error": "OSError: cannot open /srv/data/runs/r1/out.json"})
+    assert "/srv/data" not in s and ".../out.json" in s
