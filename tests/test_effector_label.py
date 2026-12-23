@@ -181,6 +181,17 @@ def test_an_effector_record_with_a_null_launcher_goes_to_the_dlq_unlabelled(blob
     assert "originator_nation" not in out[0]["provenance"]
 
 
+def test_an_effector_record_with_an_empty_launcher_is_handled_like_the_null_one(blobl, tmp_path):
+    null = _effector("fire", None)
+    empty = _effector("fire", "")
+    assert empty["launcher_urn"] == ""
+    a, b = (_run(tmp_path, [r], [{"resource": "dis_effector"}])[0] for r in (null, empty))
+    assert b["is_dlq"] == "true" and b["is_effector"] is None
+    assert b["dlq_reason"] == "effector record missing event_urn or launcher_urn"
+    assert _label_of(b) is None
+    assert (a["is_dlq"], a["dlq_reason"], _label_of(a)) == (b["is_dlq"], b["dlq_reason"], _label_of(b))
+
+
 def test_an_effector_record_with_no_launcher_field_is_handled_like_the_null_one(blobl, tmp_path):
     null = _effector("fire", None)
     absent = {k: v for k, v in null.items() if k != "launcher_urn"}

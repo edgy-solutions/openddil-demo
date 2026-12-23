@@ -1233,3 +1233,94 @@ def test_run_poll_first_time_unknown_stores_provisional():
     decision = store.upserts[0]["decision"]
     assert decision["provisional"] is True
     assert counters.get("provisional:" + REASON_ANSWERED_RECORD_UNKNOWN) == 1
+
+
+# --- startup: the column check is really called -----------------------------
+
+
+class _StartupColumnsConn:
+    def __init__(self, columns: set[str]) -> None:
+        self._columns = columns
+
+    async def fetch(self, query: str, table: str) -> list[dict]:
+        return [{"attname": c} for c in sorted(self._columns)]
+
+    async def close(self) -> None:
+        pass
+
+
+def _drive_startup(monkeypatch, tmp_path, columns: set[str]) -> int:
+    """Run `_main_async` with the broker, the table check and the store faked
+    (no `confluent_kafka` needed); return its exit value."""
+    import types
+
+    import intake
+    import startup
+
+    config_path = tmp_path / "intake.json"
+    config_path.write_text(
+        '[{"name": "n1", "source_destination": "system:relay-a", "kind": "KindQ",'
+        ' "poll": {"url": "http://x", "interval_s": 5, "items_pointer": ""},'
+        ' "answers": {"topic": "t", "kind": "KindR", "ref_pointer": "/a", "id_pointer": "/b"},'
+        ' "approvers": {"array_pointer": "/e", "subject_field": "subject"},'
+        ' "onward_topic": "o"}]',
+        encoding="utf-8",
+    )
+    kafka = types.ModuleType("confluent_kafka")
+    kafka.Consumer = lambda conf: object()
+    admin = types.ModuleType("confluent_kafka.admin")
+    admin.AdminClient = lambda conf: object()
+    monkeypatch.setitem(sys.modules, "confluent_kafka", kafka)
+    monkeypatch.setitem(sys.modules, "confluent_kafka.admin", admin)
+
+    async def connect(dsn):
+        return _StartupColumnsConn(columns)
+
+    real_require_columns = startup.require_columns
+
+    async def require_columns(dsn, cols):
+        await real_require_columns(dsn, cols, connect=connect)
+
+    async def no_tables(dsn, names):
+        return None
+
+    async def no_entry(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(intake, "CONFIG_PATH", str(config_path))
+    monkeypatch.setattr(intake, "KINDS_DIR", tmp_path)
+    monkeypatch.setattr(intake, "store_dsn_from_env", lambda: "postgres://stand-in")
+    monkeypatch.setattr(intake, "load_intake_config", lambda path, decls: load_intake_config(
+        path, {"KindQ": QUOTE_DECL, "KindR": RECORD_DECL}))
+    monkeypatch.setattr(intake, "require_topics", lambda admin, names: None)
+    monkeypatch.setattr(intake, "require_tables", no_tables)
+    monkeypatch.setattr(intake, "require_columns", require_columns)
+    monkeypatch.setattr(intake, "load_registry_versions", lambda dest: {})
+    monkeypatch.setattr(intake, "IntakeStore", lambda dsn: object())
+    monkeypatch.setattr(intake, "_run_entry_forever", no_entry)
+    monkeypatch.setattr(intake, "_AnswersConsumer", lambda consumer, topic: object())
+    monkeypatch.setattr(intake.signal_module, "signal", lambda *a: None)
+    # the entry's kinds are declared here, not loaded from a schema directory
+    monkeypatch.setattr("kinds.load_kinds", lambda d: {"KindQ": object(), "KindR": object()}, raising=False)
+    monkeypatch.setattr("kinds.load_declarations", lambda d: {"KindQ": QUOTE_DECL, "KindR": RECORD_DECL}, raising=False)
+    return asyncio.run(intake._main_async())
+
+
+def test_startup_refuses_a_store_missing_a_label_column(monkeypatch, tmp_path, caplog):
+    import intake
+
+    columns = set(intake.INTAKE_RECORD_COLUMNS) - {"label_key"}
+    with pytest.raises(SystemExit) as exc_info:
+        _drive_startup(monkeypatch, tmp_path, columns)
+    assert exc_info.value.code == 3
+    lines = [r.message for r in caplog.records if "STARTUP_REFUSED" in r.message]
+    assert lines == ["STARTUP_REFUSED missing_column intake_records.label_key"]
+
+
+def test_startup_passes_the_column_check_with_all_eleven_columns(monkeypatch, tmp_path, caplog):
+    import intake
+
+    assert len(intake.INTAKE_RECORD_COLUMNS) == 11
+    result = _drive_startup(monkeypatch, tmp_path, set(intake.INTAKE_RECORD_COLUMNS))
+    assert result == 0
+    assert not [r for r in caplog.records if "STARTUP_REFUSED" in r.message]
