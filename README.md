@@ -49,6 +49,9 @@ Run these tests to verify the integrity of the architecture:
 > sim-a feed is live** (`rpk topic consume raw-sensor-stream` should show
 > fresh records). The mechanism is verified; the *visual* needs traffic.
 
+## Gateway settings list
+`gateway/settings.json` lists the environment settings the gateway source reads: one entry per name, with the files that read it, the `kind` of read and the default as written. It is generated from the source with `python gateway/settings_scan.py --write` and is never edited by hand; `gateway/test_settings_list.py` fails when the file and the source disagree (a read missing from the list, a listed name nothing reads, or an entry whose file, kind or default differs), and `python gateway/settings_scan.py --check` reports the same differences. `kind` is `optional` for `getenv` / `environ.get` / `setdefault` / `pop`, `required` for `environ["NAME"]` (a missing value raises), and `presence` for `"NAME" in os.environ`. `default_source` is `literal` when the default is a string, number, bool or `None` constant, `expression` when it is other code (stored as its source text), and `none` when there is no default. The list says what the source reads, with the default as written; it says nothing about which values are valid or what a deployment sets. A use of the environment the scanner cannot tie to a fixed name (a computed name, `os.environ.items()`, a store) is not dropped: it appears under `unresolved` and is reviewed there.
+
 ## 🗺 Tactical Roadmap
 
 Done:
