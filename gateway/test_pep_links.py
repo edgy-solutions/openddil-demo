@@ -406,11 +406,14 @@ def _break_proxy(kind):
         p["toxics"] = {"link_latency": {}}
     elif kind == "attributes_string":
         p["toxics"] = [{"name": "link_latency", "attributes": "nope"}]
+    elif kind == "name_number":
+        p["toxics"] = [{"name": 5, "attributes": {"latency": 300}}]
     elif kind == "answer_list":
         fake["proxies"][EDGE] = []
 
 
-_BROKEN = ["toxics_number", "toxics_string", "toxics_object", "attributes_string", "answer_list"]
+_BROKEN = ["toxics_number", "toxics_string", "toxics_object", "attributes_string",
+           "name_number", "answer_list"]
 
 
 @pytest.mark.parametrize("kind", _BROKEN)
@@ -434,6 +437,29 @@ def test_malformed_proxy_answer_on_a_get_is_502(tier_url, kind):
     assert code == 502
     assert json.loads(body) == {"error": "wan control upstream unavailable"}
     assert [c[:2] for c in fake["calls"]] == [("GET", "/proxies/" + EDGE)]
+
+
+@pytest.mark.parametrize("kind", _BROKEN)
+def test_malformed_proxy_answer_on_the_listing_blanks_that_link_only(tier_url, caplog, kind):
+    """The listing still answers 200 with health ok. The link whose answer
+    was unreadable shows `imposed` null, the same as a link with nothing
+    imposed; the other links are read as usual. One error line names the
+    type of the bad value, never the value."""
+    fake["proxies"]["uplink-edge-02"]["toxics"].append(tlc._toxic("link_bandwidth", rate=64))
+    _break_proxy(kind)
+    with caplog.at_level("ERROR"):
+        code, body = _get(tier_url + "/links/", "observer.1")
+    assert code == 200
+    out = json.loads(body)
+    assert out["adapter"] == "toxiproxy" and out["health"] == "ok"
+    by_id = {e["link_id"]: e["imposed"] for e in out["links"]}
+    assert list(by_id) == ["uplink", "edge-01", "edge-02"]
+    assert by_id["edge-01"] is None
+    assert by_id["edge-02"]["conditions"] == ["throttle"] and by_id["edge-02"]["rate_kb_s"] == 64
+    lines = [r.getMessage() for r in caplog.records
+             if r.getMessage().startswith("wan control listing error")]
+    assert len(lines) == 1 and "unreadable proxy" in lines[0]
+    assert "nope" not in lines[0] and "link_latency" not in lines[0]
 
 
 # --- the record and the event -------------------------------------------------

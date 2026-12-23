@@ -4600,10 +4600,14 @@ class Pep(BaseHTTPRequestHandler):
         Every route runs the same gate -- reading a link's current state is
         a capability too, not just changing it.
 
-        Order mirrors _handle_cm_discrepancy: route existence, then (POST
-        only) the request-shape checks, THEN the subject, THEN Topaz, THEN
-        the known-subject check, THEN (POST) the role or grant, THEN the
-        record, THEN the adapter. Nothing reaches the adapter until the PDP
+        Order: route existence, then (POST only) the request-shape checks,
+        THEN the subject, THEN Topaz, THEN the known-subject check, THEN
+        (POST) the role or grant, THEN the adapter, THEN the record. A gate
+        refusal is recorded where it happens and the adapter is never
+        called; so is a condition this adapter cannot impose. A change that
+        passes the gate is recorded once, after the adapter has answered,
+        so the record carries what the adapter said (its status, or that it
+        was unavailable). Nothing reaches the adapter until the PDP
         confirms the subject.
         """
         links = family == "links"
