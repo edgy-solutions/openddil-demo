@@ -995,6 +995,9 @@ _el_lock = threading.Lock()
 _el_views: dict[tuple, dict] = {}   # view -> {holders, grace, handle}
 _el_counts = {"refusals": 0, "deleted": 0, "upstream_error": 0,
               "skipped_flag_off": 0, "reacquired": 0}
+# Listings that could not read a link while the adapter was healthy, by link
+# id. Link ids come from configuration, so the label set is bounded.
+_link_unread: dict[str, int] = {}
 
 
 def _el_sweep_locked(now: float) -> None:
@@ -1117,6 +1120,7 @@ def element_metrics_text() -> str:
         _el_sweep_locked(time.monotonic())
         counts = dict(_el_counts)
         screen = dict(_screen_counts)
+        unread = dict(_link_unread)
         views = len(_el_views)
         per: dict[str, int] = {}
         for st in _el_views.values():
@@ -1138,6 +1142,9 @@ def element_metrics_text() -> str:
     ]
     for o in ("deleted", "upstream_error", "skipped_flag_off", "reacquired"):
         out.append(f'openddil_pep_element_view_deletes_total{{{t},outcome="{o}"}} {counts[o]}')
+    out.append("# TYPE openddil_pep_link_listing_unread_total counter")
+    for lid in sorted(unread):
+        out.append(f'openddil_pep_link_listing_unread_total{{{t},link_id="{lid}"}} {unread[lid]}')
     out += [
         "# TYPE openddil_pep_element_views gauge",
         f"openddil_pep_element_views{{{t}}} {views}",
@@ -1811,15 +1818,18 @@ def _link_ids() -> list[str]:
     return (["uplink"] if WAN_UPLINK else []) + list(WAN_CHILDREN)
 
 
-def _link_element(adapter, link_id: str, current) -> dict:
+def _link_element(adapter, link_id: str, current, read: bool = True) -> dict:
     """One link as the /links/ routes answer it. `imposed` is what the
-    adapter reports for the link, never a record of what was asked."""
+    adapter reports for the link, never a record of what was asked. `read`
+    is true when the adapter answered for the link (with or without a
+    condition) and false when its state could not be read; an unread link
+    has `imposed` null but is not the same as one with nothing imposed."""
     imposed = None
     if current is not None and current.names():
         imposed = {"conditions": list(current.names()), **current.as_dict(),
                    "source": adapter.name}
     return {"link_id": link_id, "capabilities": sorted(adapter.capabilities(link_id)),
-            "imposed": imposed}
+            "imposed": imposed, "read": read}
 
 
 def _link_action(parsed) -> str:
@@ -4937,21 +4947,33 @@ class Pep(BaseHTTPRequestHandler):
 
     def _send_links_listing(self, adapter, subject: str) -> None:
         """GET /links/: the adapter, its health, and this tier's links with
-        what the adapter reports as imposed on each. A lost adapter still
-        answers, with `imposed` null throughout."""
+        what the adapter reports as imposed on each. `health` is "ok" when
+        the adapter is healthy and every link was read, "partial" when it is
+        healthy but at least one link could not be read (that element has
+        `read` false), and "lost" when the adapter is lost (every element
+        has `read` false). `imposed` is null for any unread link. The
+        status is 200 in all three cases."""
         health = link_control.check_health(
             adapter, WAN_CONTROL_URL if adapter.name == "toxiproxy" else "")
         lost = isinstance(health, link_control.Lost)
         links = []
+        partial = False
         for link_id in ([] if adapter.name == "none" else _link_ids()):
             current = None
+            read = False
             if not lost:
                 try:
                     current = adapter.current(link_id)
+                    read = True
                 except link_control.AdapterUnavailable as exc:
                     log.error("wan control listing error subject=%s: %s", subject, exc)
-            links.append(_link_element(adapter, link_id, current))
-        body = {"adapter": adapter.name, "health": "lost" if lost else "ok", "links": links}
+                    partial = True
+                    with _el_lock:
+                        _link_unread[link_id] = _link_unread.get(link_id, 0) + 1
+            links.append(_link_element(adapter, link_id, current, read))
+        body = {"adapter": adapter.name,
+                "health": "lost" if lost else ("partial" if partial else "ok"),
+                "links": links}
         self._send(200, json.dumps(body).encode(), [("Content-Type", "application/json")])
 
     def _wan_refuse(self, status: int, cause: str, path: str, action: str, *,

@@ -197,9 +197,12 @@ def _parse_proxy(body: bytes) -> tuple[dict, dict]:
         raise AdapterUnavailable(f"unreadable proxy: {exc}") from exc
     if not isinstance(proxy, dict):
         raise AdapterUnavailable(f"unreadable proxy: answer is {type(proxy).__name__}, not object")
-    raw = proxy.get("toxics")
-    if raw is None:
-        raw = []
+    # The real proxy answers "toxics": [] for a proxy with no toxic (measured
+    # against toxiproxy 2.12.0), so a missing key or a null is not a proxy
+    # with nothing imposed: it is an answer that cannot be read.
+    if "toxics" not in proxy:
+        raise AdapterUnavailable("unreadable proxy: toxics is missing")
+    raw = proxy["toxics"]
     if not isinstance(raw, list):
         raise AdapterUnavailable(f"unreadable proxy: toxics is {type(raw).__name__}, not list")
     out = {}

@@ -109,7 +109,8 @@ def _events(caplog, name: str) -> list[dict]:
 
 
 def _element(link_id, imposed, caps=("delay", "sever", "throttle")):
-    return {"link_id": link_id, "capabilities": list(caps), "imposed": imposed}
+    return {"link_id": link_id, "capabilities": list(caps), "imposed": imposed,
+            "read": True}
 
 
 # --- the route table ----------------------------------------------------------
@@ -237,6 +238,7 @@ def test_listing_when_the_adapter_is_lost_still_answers(tier_url):
     out = json.loads(body)
     assert code == 200 and out["health"] == "lost"
     assert [e["imposed"] for e in out["links"]] == [None, None, None]
+    assert [e["read"] for e in out["links"]] == [False, False, False]
     assert len(out["links"]) == 3
 
 
@@ -408,6 +410,10 @@ def _break_proxy(kind):
         p["toxics"] = [{"name": "link_latency", "attributes": "nope"}]
     elif kind == "name_number":
         p["toxics"] = [{"name": 5, "attributes": {"latency": 300}}]
+    elif kind == "toxics_null":
+        p["toxics"] = None
+    elif kind == "toxics_missing":
+        del p["toxics"]
     elif kind == "answer_list":
         fake["proxies"][EDGE] = []
 
@@ -439,27 +445,75 @@ def test_malformed_proxy_answer_on_a_get_is_502(tier_url, kind):
     assert [c[:2] for c in fake["calls"]] == [("GET", "/proxies/" + EDGE)]
 
 
-@pytest.mark.parametrize("kind", _BROKEN)
+def _unread_series(link_id):
+    import pep  # noqa: PLC0415
+    prefix = "openddil_pep_link_listing_unread_total{"
+    for line in pep.element_metrics_text().splitlines():
+        if line.startswith(prefix) and f'link_id="{link_id}"' in line:
+            return int(line.rsplit(" ", 1)[1])
+    return 0
+
+
+@pytest.mark.parametrize("kind", _BROKEN + ["toxics_missing", "toxics_null"])
 def test_malformed_proxy_answer_on_the_listing_blanks_that_link_only(tier_url, caplog, kind):
-    """The listing still answers 200 with health ok. The link whose answer
-    was unreadable shows `imposed` null, the same as a link with nothing
-    imposed; the other links are read as usual. One error line names the
-    type of the bad value, never the value."""
+    """The listing still answers 200, with health "partial". The link whose
+    answer was unreadable shows `read` false and `imposed` null; that is not
+    the same as a link with nothing imposed (`read` true, `imposed` null).
+    The other links are read as usual. One error line names the type of the
+    bad value, never the value, and the per-link counter moves by one."""
     fake["proxies"]["uplink-edge-02"]["toxics"].append(tlc._toxic("link_bandwidth", rate=64))
     _break_proxy(kind)
+    before = {k: _unread_series(k) for k in ("edge-01", "edge-02")}
     with caplog.at_level("ERROR"):
         code, body = _get(tier_url + "/links/", "observer.1")
     assert code == 200
     out = json.loads(body)
-    assert out["adapter"] == "toxiproxy" and out["health"] == "ok"
-    by_id = {e["link_id"]: e["imposed"] for e in out["links"]}
+    assert out["adapter"] == "toxiproxy" and out["health"] == "partial"
+    by_id = {e["link_id"]: e for e in out["links"]}
     assert list(by_id) == ["uplink", "edge-01", "edge-02"]
-    assert by_id["edge-01"] is None
-    assert by_id["edge-02"]["conditions"] == ["throttle"] and by_id["edge-02"]["rate_kb_s"] == 64
+    assert by_id["edge-01"]["read"] is False and by_id["edge-01"]["imposed"] is None
+    assert by_id["uplink"]["read"] is True and by_id["uplink"]["imposed"] is None
+    assert by_id["edge-02"]["read"] is True
+    assert by_id["edge-02"]["imposed"]["conditions"] == ["throttle"]
+    assert by_id["edge-02"]["imposed"]["rate_kb_s"] == 64
+    assert _unread_series("edge-01") == before["edge-01"] + 1
+    assert _unread_series("edge-02") == before["edge-02"]
     lines = [r.getMessage() for r in caplog.records
              if r.getMessage().startswith("wan control listing error")]
     assert len(lines) == 1 and "unreadable proxy" in lines[0]
     assert "nope" not in lines[0] and "link_latency" not in lines[0]
+
+
+def test_a_readable_link_with_nothing_imposed_is_read_and_ok(tier_url):
+    before = _unread_series("edge-01")
+    code, body = _get(tier_url + "/links/", "observer.1")
+    out = json.loads(body)
+    assert code == 200 and out["health"] == "ok"
+    assert [(e["read"], e["imposed"]) for e in out["links"]] == [(True, None)] * 3
+    assert _unread_series("edge-01") == before
+
+
+def test_a_lost_adapter_lists_every_link_unread_and_counts_nothing(tier_url):
+    import pep  # noqa: PLC0415
+    fake["version_status"] = 503
+    before = {k: _unread_series(k) for k in ("uplink", "edge-01", "edge-02")}
+    out = json.loads(_get(tier_url + "/links/", "observer.1")[1])
+    assert out["health"] == "lost"
+    assert all(e["read"] is False and e["imposed"] is None for e in out["links"])
+    assert {k: _unread_series(k) for k in before} == before
+    assert "# TYPE openddil_pep_link_listing_unread_total counter" in pep.element_metrics_text()
+
+
+@pytest.mark.parametrize("kind", ["toxics_missing", "toxics_null"])
+def test_an_answer_with_no_toxics_list_is_502_on_the_read_and_the_change(tier_url, kind):
+    # The real proxy answers [] for no toxics (measured), so neither a
+    # missing key nor null reads as "none".
+    _break_proxy(kind)
+    code, body = _get(tier_url + "/links/edge-01", "supervisor.1")
+    assert code == 502 and json.loads(body) == {"error": "wan control upstream unavailable"}
+    code, body = _post(tier_url + "/links/edge-01", "supervisor.1", {"delay_ms": 5})
+    assert code == 502 and json.loads(body) == {"error": "wan control upstream unavailable"}
+    assert _mutations() == []
 
 
 # --- the record and the event -------------------------------------------------
