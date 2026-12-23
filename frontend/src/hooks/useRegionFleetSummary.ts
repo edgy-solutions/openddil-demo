@@ -1,112 +1,22 @@
-// useRegionFleetSummary — Phase 6b §B observable checkpoint hook.
-// Reads region_fleet_summary, populated by the projector's
-// region_fleet_summary handler from faust-regional's RegionFleetSummary
-// emits, and SUMS the partials this subject is allowed to see.
+// useRegionFleetSummary -- reads GET /region/fleet-summary (one combined
+// entry per region) and polls it every 15 s.
 //
-// PARTIALS, NOT ONE ROW PER REGION. The aggregator emits one row per
-// releasability class — {ATL}, {BDR}, {ATL,BDR} — because one row cannot
-// express the access rule. Measured on region-east: fourteen contributors in
-// three classes whose intersection is empty, so a single composed row was
-// releasable to nobody, the liaison included, despite the liaison being
-// entitled to every one of them.
+// The gateway combines the releasability-class partials this subject may see
+// (the classes partition the contributors, so counts add exactly) and says,
+// per region, how many partials it combined (partial_count) and how many rows
+// it could not read (rows_left_out). Nothing is summed here.
 //
-// Each partial is an ordinary labelled row, so the PEP's overlap predicate
-// filters them with no aggregate-specific logic. What arrives here is
-// therefore already "the partials this subject may see", and summing them
-// gives a total that contains nothing the subject cannot see:
-//
-//   liaison (ATL,BDR)  3 partials  -> 14
-//   Ada (ATL)          2 partials  ->  8
-//   user-b (BDR)       2 partials  ->  7
-//
-// COUNTS SUM EXACTLY because the classes partition the contributors — every
-// asset is in exactly one class. That is NOT true of the other two rollups
-// (see useRegionTopFactors / useRegionWearTrends, which merge lossily and
-// say so).
-import { num, useTableShape, type ShapeResult } from './electric';
+// A count may be null: a region whose rows were all left out is served with
+// partial_count 0 and null counts. Null is unknown, never zero.
+import { loadRegionFleetSummary, type RegionFleetEntry } from '../lib/regionReads';
+import { useRegionRead, type RegionReadState } from './useRegionRead';
 
-export interface RegionFleetSummary {
-  region_id: string;
-  nominal: number;
-  degraded: number;
-  critical: number;
-  non_operational: number;
-  /**
-   * ADR-0044 §3: terminal operational-status partitions. nominal/degraded/
-   * critical/non_operational above count only assets WITHOUT a terminal
-   * operational-status claim; these three count the assets that have one.
-   * Older rows (pre-rollout) won't carry these columns yet — num() below
-   * defaults absent/undefined to 0, same as every other count here.
-   */
-  destroyed: number;
-  deactivated: number;
-  removed: number;
-  asset_count: number;
-  observed_at: string | null;
-  /** How many releasability-class partials this subject could see. */
-  partial_count: number;
-}
+export type RegionFleetSummary = RegionFleetEntry;
 
-interface RawPartial extends Omit<RegionFleetSummary, 'partial_count'> {
-  releasability_class: string;
-}
+const NO_EXTRA = {};
+const pickNothing = () => NO_EXTRA;
+const load = () => loadRegionFleetSummary();
 
-function mapRow(row: Record<string, any>): RawPartial {
-  return {
-    region_id: row.region_id,
-    releasability_class: row.releasability_class ?? '',
-    nominal: num(row.nominal),
-    degraded: num(row.degraded),
-    critical: num(row.critical),
-    non_operational: num(row.non_operational),
-    destroyed: num(row.destroyed),
-    deactivated: num(row.deactivated),
-    removed: num(row.removed),
-    asset_count: num(row.asset_count),
-    observed_at: row.observed_at ?? null,
-  };
-}
-
-export function useRegionFleetSummary(): ShapeResult<RegionFleetSummary> {
-  const raw = useTableShape<RawPartial>('region_fleet_summary', mapRow);
-
-  const byRegion = new Map<string, RegionFleetSummary>();
-  for (const p of raw.data) {
-    const acc = byRegion.get(p.region_id);
-    if (!acc) {
-      byRegion.set(p.region_id, {
-        region_id: p.region_id,
-        nominal: p.nominal,
-        degraded: p.degraded,
-        critical: p.critical,
-        non_operational: p.non_operational,
-        destroyed: p.destroyed,
-        deactivated: p.deactivated,
-        removed: p.removed,
-        asset_count: p.asset_count,
-        observed_at: p.observed_at,
-        partial_count: 1,
-      });
-      continue;
-    }
-    acc.nominal += p.nominal;
-    acc.degraded += p.degraded;
-    acc.critical += p.critical;
-    acc.non_operational += p.non_operational;
-    acc.destroyed += p.destroyed;
-    acc.deactivated += p.deactivated;
-    acc.removed += p.removed;
-    acc.asset_count += p.asset_count;
-    acc.partial_count += 1;
-    // OLDEST wins, deliberately. A region's summary is only as current as its
-    // stalest partial: if the {BDR} partial stopped updating an hour ago, a
-    // total that advertises the {ATL} partial's timestamp claims a freshness
-    // the number does not have. Same reason two-hop freshness carries both
-    // ages instead of fusing them.
-    if (p.observed_at && (!acc.observed_at || p.observed_at < acc.observed_at)) {
-      acc.observed_at = p.observed_at;
-    }
-  }
-
-  return { ...raw, data: Array.from(byRegion.values()) };
+export function useRegionFleetSummary(): RegionReadState<RegionFleetSummary, object> {
+  return useRegionRead('fleet summary', load, NO_EXTRA, pickNothing);
 }

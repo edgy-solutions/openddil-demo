@@ -84,6 +84,6 @@ describe('ArrivalsSummary', () => {
   // pulls in the whole data layer, so it is not mounted here.
   it('is mounted in HqApp directly after RegionFleetSummary', () => {
     const src = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'HqApp.tsx'), 'utf8');
-    expect(src).toMatch(/<RegionFleetSummary \/>\s*<ArrivalsSummary \/>/);
+    expect(src).toMatch(/<RegionFleetSummary read=\{regionFleet\} \/>\s*<ArrivalsSummary \/>/);
   });
 });

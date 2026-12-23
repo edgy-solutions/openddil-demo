@@ -2,7 +2,8 @@
 // ElectricSQL shape-hook foundation (Phase 4b)
 // =============================================================================
 // Every edge/regional/HQ view reads pipeline state through ElectricSQL
-// Shapes — there is no polling, and no Faust HTTP path. The projector
+// Shapes — there is no polling, apart from the gateway reads that poll
+// (the combined region reads, see useRegionRead), and no Faust HTTP path. The projector
 // (openddil-projector) populates the Postgres read-model tables; Electric
 // exposes them as Shapes; these hooks subscribe.
 //
