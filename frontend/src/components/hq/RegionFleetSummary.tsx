@@ -25,7 +25,10 @@ import { useMemo } from 'react';
 import { useRegionFleetSummary, useAllTelemetryWindows, useFleetAssets, type FleetAsset } from '../../hooks';
 import { POSTURE_ORDER, countPosture, postureLabel, type PostureStatus } from '../../lib/posture';
 import { elementCountsByRegion } from '../../hooks/useTelemetryWindows';
-import { NO_FIGURE, NO_READABLE_ROWS, REGION_READ_ERROR, figure } from '../../lib/regionFormat';
+import {
+  NO_FIGURE, NO_READABLE_ROWS, REGION_READ_ERROR, figure,
+  rowsNamingNoRegion, rowsNamingNoRegionText,
+} from '../../lib/regionFormat';
 import RowsLeftOutNote from '../RowsLeftOutNote';
 
 function relativeAge(iso: string | null): string {
@@ -207,7 +210,11 @@ export default function RegionFleetSummary() {
           </table>
         </div>
       )}
-      <RowsLeftOutNote n={rollup.rowsLeftOut} testId="region-fleet-summary-rows-left-out" />
+      <RowsLeftOutNote
+        n={rowsNamingNoRegion(rollup.rowsLeftOut, rollup.data)}
+        text={rowsNamingNoRegionText}
+        testId="region-fleet-summary-rows-no-region"
+      />
       {unattributed > 0 && (
         <div
           className="mt-1 text-[10px] text-slate-500"

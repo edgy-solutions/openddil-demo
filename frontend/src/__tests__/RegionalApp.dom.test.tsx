@@ -197,7 +197,7 @@ describe('RegionalApp region panels', () => {
     const p = await panel(/Fleet Severity/);
     await within(p).findByText('17');
     expect(within(p).queryByTestId('region-fleet-no-rows')).toBeNull();
-    expect(within(p).queryByTestId('region-fleet-rows-left-out')).toBeNull();
+    expect(within(p).queryByTestId('region-fleet-rows-no-region')).toBeNull();
     expect(within(p).queryByTestId('region-fleet-row-left-out')).toBeNull();
   });
 
@@ -223,23 +223,38 @@ describe('RegionalApp region panels', () => {
       .toContain('no readable rows');
   });
 
-  it('shows the rows-left-out note when above 0, per panel and per region, and not at 0', async () => {
+  it('says each left-out row once: the region\'s own under its figures, and not again for the panel', async () => {
+    // The answer's count (2) is the region's two rows, so nothing is left to
+    // say for the panel. Before, both notes showed "2 row(s) ...", which read
+    // as four.
     h.region['/region/fleet-summary'] = ok([{ ...FLEET_ENTRY, rows_left_out: 2 }], 2);
     render(<RegionalApp />);
     const p = await panel(/Fleet Severity/);
-    const panelNote = await within(p).findByTestId('region-fleet-rows-left-out');
-    expect(panelNote.textContent).toBe('2 row(s) could not be read and are not in these figures');
-    expect(within(p).getByTestId('region-fleet-row-left-out').textContent)
+    expect((await within(p).findByTestId('region-fleet-row-left-out')).textContent)
       .toBe('2 row(s) could not be read and are not in these figures');
+    expect(within(p).queryByTestId('region-fleet-rows-no-region')).toBeNull();
+    expect(p.textContent!.split('could not be read')).toHaveLength(2);
     cleanup();
     h.region['/region/fleet-summary'] = ok([FLEET_ENTRY], 0);
     render(<RegionalApp />);
     const p2 = await panel(/Fleet Severity/);
     await within(p2).findByText('17');
-    expect(within(p2).queryByTestId('region-fleet-rows-left-out')).toBeNull();
+    expect(p2.textContent).not.toContain('could not be read');
   });
 
-  it('wear: a null mean shows a dash; a null unit shows no unit; both stay separate lines', async () => {
+  it('says the rows that name no region apart, with their own wording', async () => {
+    // Five left out in all: two on this region, three whose region could not
+    // be read. Those three are on no entry and may belong anywhere.
+    h.region['/region/fleet-summary'] = ok([{ ...FLEET_ENTRY, rows_left_out: 2 }], 5);
+    render(<RegionalApp />);
+    const p = await panel(/Fleet Severity/);
+    expect((await within(p).findByTestId('region-fleet-rows-no-region')).textContent)
+      .toBe("3 row(s) could not be read and name no region; they are in no region's figures");
+    expect(within(p).getByTestId('region-fleet-row-left-out').textContent)
+      .toBe('2 row(s) could not be read and are not in these figures');
+  });
+
+  it('wear: a null mean shows a dash; a null unit says so; both stay separate lines', async () => {
     h.region['/region/wear-trends'] = ok([{
       region_id: REGION, ...MARKS,
       components: [
@@ -254,6 +269,7 @@ describe('RegionalApp region panels', () => {
     expect(p.textContent).toContain('mean RUL —');
     expect(p.textContent).toContain('mean RUL 4.3');
     expect(p.textContent).toContain('(hours)');
+    expect(p.textContent).toContain('(unit not stated)');
     expect(p.textContent).not.toContain('(null)');
   });
 

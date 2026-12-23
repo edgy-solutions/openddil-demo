@@ -47,7 +47,7 @@ import {
 } from './hooks';
 import { sumFleetBuckets, mergeTopFactors, mergeWearTrends } from './lib/regionMerge';
 import {
-  NO_FIGURE, REGION_READ_ERROR, regionsWithoutRowsText, type PanelRead,
+  NO_FIGURE, REGION_READ_ERROR, UNIT_NOT_STATED, regionsWithoutRowsText, type PanelRead,
 } from './lib/regionFormat';
 import RowsLeftOutNote from './components/RowsLeftOutNote';
 import {
@@ -228,7 +228,7 @@ function WearTrendsTheater({
             >
               <span className="text-slate-300">
                 {c.component_id}
-                {c.unit ? <span className="text-slate-500"> ({c.unit})</span> : null}
+                <span className="text-slate-500"> ({c.unit ?? UNIT_NOT_STATED})</span>
               </span>
               <span className="text-slate-200">
                 mean RUL {c.mean_rul_remaining === null ? NO_FIGURE : c.mean_rul_remaining.toFixed(1)}

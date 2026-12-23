@@ -119,13 +119,18 @@ describe('RegionFleetSummary unknown figures', () => {
     expect(renderToStaticMarkup(<RegionFleetSummary />)).not.toContain('no readable rows');
   });
 
-  it('shows the rows-left-out note per panel and per region only when above 0', () => {
+  it('says each left-out row once: under its region, and the rest apart', () => {
     ROLLUP = { rowsLeftOut: 3, data: [{ ...region('region-east'), rows_left_out: 3 }] };
     const html = renderToStaticMarkup(<RegionFleetSummary />);
-    const text = '3 row(s) could not be read and are not in these figures';
-    expect(html).toContain('data-testid="region-fleet-summary-rows-left-out"');
     expect(html).toContain('data-testid="region-rows-left-out-region-east"');
-    expect(html.split(text)).toHaveLength(3);
+    expect(html).not.toContain('data-testid="region-fleet-summary-rows-no-region"');
+    expect(html.split('could not be read')).toHaveLength(2);
+    // Four in all, three on the region: one names no region.
+    ROLLUP = { rowsLeftOut: 4, data: [{ ...region('region-east'), rows_left_out: 3 }] };
+    const more = renderToStaticMarkup(<RegionFleetSummary />);
+    expect(more).toContain('data-testid="region-fleet-summary-rows-no-region"');
+    expect(more).toContain('1 row(s) could not be read and name no region; they are in no region&#x27;s figures');
+    expect(more).toContain('3 row(s) could not be read and are not in these figures');
     ROLLUP = {};
     const quiet = renderToStaticMarkup(<RegionFleetSummary />);
     expect(quiet).not.toContain('could not be read');

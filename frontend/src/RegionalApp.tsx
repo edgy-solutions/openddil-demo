@@ -57,7 +57,8 @@ import {
 } from './lib/fleetAggregates';
 import { assetCallsign } from './lib/assetLabel';
 import {
-  NO_FIGURE, NO_READABLE_ROWS, REGION_READ_ERROR, figure, type PanelRead,
+  NO_FIGURE, NO_READABLE_ROWS, REGION_READ_ERROR, UNIT_NOT_STATED, figure,
+  rowsNamingNoRegion, rowsNamingNoRegionText, type PanelRead,
 } from './lib/regionFormat';
 import RowsLeftOutNote from './components/RowsLeftOutNote';
 import {
@@ -241,7 +242,11 @@ function RegionFleetBuckets({
           <RowsLeftOutNote n={row.rows_left_out} testId="region-fleet-row-left-out" />
         </div>
       )}
-      <RowsLeftOutNote n={read.rowsLeftOut} testId="region-fleet-rows-left-out" />
+      <RowsLeftOutNote
+        n={rowsNamingNoRegion(read.rowsLeftOut, read.data)}
+        text={rowsNamingNoRegionText}
+        testId="region-fleet-rows-no-region"
+      />
       <div className="space-y-1 text-xs border-t border-slate-800 mt-2 pt-2">
         {POSTURE_ORDER.map((s) => (
           <div key={s} className="flex justify-between">
@@ -291,7 +296,11 @@ function TopFactors({ row, read }: { row: RegionTopFactors | undefined; read: Pa
         </div>
       )}
       {row && <RowsLeftOutNote n={row.rows_left_out} testId="region-factors-row-left-out" />}
-      <RowsLeftOutNote n={read.rowsLeftOut} testId="region-factors-rows-left-out" />
+      <RowsLeftOutNote
+        n={rowsNamingNoRegion(read.rowsLeftOut, read.data)}
+        text={rowsNamingNoRegionText}
+        testId="region-factors-rows-no-region"
+      />
     </div>
   );
 }
@@ -324,7 +333,7 @@ function WearTrends({ row, read }: { row: RegionWearTrends | undefined; read: Pa
             >
               <span className="text-slate-300">
                 {c.component_id}
-                {c.unit ? <span className="text-slate-500"> ({c.unit})</span> : null}
+                <span className="text-slate-500"> ({c.unit ?? UNIT_NOT_STATED})</span>
               </span>
               <span className="text-slate-200">
                 mean RUL {c.mean_rul_remaining === null ? NO_FIGURE : c.mean_rul_remaining.toFixed(1)}
@@ -335,7 +344,11 @@ function WearTrends({ row, read }: { row: RegionWearTrends | undefined; read: Pa
         </div>
       )}
       {row && <RowsLeftOutNote n={row.rows_left_out} testId="region-wear-row-left-out" />}
-      <RowsLeftOutNote n={read.rowsLeftOut} testId="region-wear-rows-left-out" />
+      <RowsLeftOutNote
+        n={rowsNamingNoRegion(read.rowsLeftOut, read.data)}
+        text={rowsNamingNoRegionText}
+        testId="region-wear-rows-no-region"
+      />
     </div>
   );
 }
