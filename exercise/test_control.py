@@ -2261,7 +2261,7 @@ def test_l1_lower_case_link_path_is_still_a_link_step(tmp_path):
 
 _BAD_LINK_NAMES = ["/proxies/p1;x", "/proxies/p1.", "/proxies/.p1", "/proxies/p1..x",
                    "/proxies/p1:x", "/proxies/p1,x", "/proxies/p1~", "/proxies/p1$",
-                   "/proxies/p 1", "/proxies/p1\\x",
+                   "/proxies/p1\\x",
                    "/proxies/p1/toxics/t;x", "/proxies/p1/toxics/t.", "/proxies/p1;x/toxics"]
 
 
@@ -2290,11 +2290,46 @@ def test_l1_name_refusal_does_not_echo_the_value(tmp_path):
     assert "p1;x" not in str(exc.value) and ";" not in str(exc.value)
 
 
-def test_known_gap_link_name_ending_in_a_line_feed_loads(tmp_path):
-    # KNOWN GAP: a link name that ends in a line feed should be refused at load.
-    # urlsplit drops the line feed before the path is read, so the name looks
-    # plain and the step loads with the line feed still in its url.
-    seq = {"d": {"label": "d", "steps": [
-        {"method": "POST", "url": PEP + "/proxies/p1\n", "body": {}}]}}
-    out = control.load_sequences(_seq_file(tmp_path, seq), _lc(subject="svc"))
+_WHITE_MSG = "must not hold white space or control characters"
+
+
+def _one_step_file(tmp_path, url):
+    seq = {"d": {"label": "d", "steps": [{"method": "POST", "url": url, "body": {}}]}}
+    return _seq_file(tmp_path, seq)
+
+
+def test_l1_link_name_ending_in_a_line_feed_is_refused_at_load(tmp_path):
+    with pytest.raises(control.AdapterConfigError, match=_WHITE_MSG):
+        control.load_sequences(_one_step_file(tmp_path, PEP + "/proxies/p1\n"),
+                               _lc(subject="svc"))
+
+
+@pytest.mark.parametrize("url", [
+    PEP + "/proxies/p1\n", PEP + "/proxies/p1\r", PEP + "/prox\there/p1",
+    PEP + "/proxies/p 1", PEP + "/proxies/p1\x00", PEP + "/proxies/p1\x7f",
+    PEP + "/proxies/p1\u00a0",
+    PEP + "/other\n", PEP + "/other path"])
+def test_l1_address_with_white_space_or_control_character_is_refused(tmp_path, url):
+    with pytest.raises(control.AdapterConfigError, match=_WHITE_MSG) as exc:
+        control.load_sequences(_one_step_file(tmp_path, url), _lc(subject="svc"))
+    assert "'d'" in str(exc.value) and "step 0" in str(exc.value)
+    assert "other" not in str(exc.value) and "p1" not in str(exc.value)
+
+
+@pytest.mark.parametrize("path", ["/proxies/p1/x", "/proxies/p1/x/y/z",
+                                  "/proxies/p1/toxics/t/extra", "/proxies/p1/Toxics"])
+def test_l1_link_path_of_an_unknown_shape_is_refused(tmp_path, path):
+    with pytest.raises(control.AdapterConfigError, match="a link step's path is /proxies/"):
+        control.load_sequences(_one_step_file(tmp_path, PEP + path), _lc(subject="svc"))
+
+
+@pytest.mark.parametrize("path", ["/proxies/p1", "/proxies/p1/toxics", "/proxies/p1/toxics/t"])
+def test_l1_link_path_of_a_known_shape_still_loads(tmp_path, path):
+    out = control.load_sequences(_one_step_file(tmp_path, PEP + path), _lc(subject="svc"))
     assert control.is_link_url(out["d"]["steps"][0]["url"])
+
+
+def test_l1_address_past_the_pep_is_told_before_the_name(tmp_path):
+    with pytest.raises(control.AdapterConfigError, match="go through the PEP"):
+        control.load_sequences(
+            _one_step_file(tmp_path, TPX + "/proxies/p1;x"), _lc(subject="svc"))

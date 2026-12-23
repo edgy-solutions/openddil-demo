@@ -42,6 +42,12 @@ Toxiproxy 2.12.0 answered 404 to every such spelling that was tried, so this
 is a precaution that does not rest on the proxy staying that strict.
 Names inside a link path hold only letters, digits, '-' and '_', with single
 dots inside; anything else is refused at load.
+A link path is one of three shapes: /proxies/<proxy>, /proxies/<proxy>/toxics
+or /proxies/<proxy>/toxics/<toxic>; any other second word, or more names, is
+refused at load. A step address may not hold white space or control
+characters. Toxiproxy 2.12.0, asked directly, answered 404 to /proxies/<name>
+where the name held a semicolon or ended in a dot; what the PEP answers to
+those was not measured.
 Such a step must be addressed to EXERCISE_LINK_CONTROL_PEP_URL,
 never to Toxiproxy directly (a sequence file that says otherwise is refused at
 startup), and it is sent with this service's own credentials: an OAuth2
@@ -66,6 +72,7 @@ import ssl
 import sys
 import threading
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -387,6 +394,12 @@ def load_sequences(path: str | os.PathLike | None,
     paths cannot be a sequence step. Names inside a link path hold only
     letters, digits, '-' and '_', with single dots inside; anything else is
     refused at load.
+    A link path is one of three shapes: /proxies/<proxy>, /proxies/<proxy>/toxics
+    or /proxies/<proxy>/toxics/<toxic>; any other shape is refused at load. A
+    step address may not hold white space or control characters. Toxiproxy
+    2.12.0, asked directly, answered 404 to /proxies/<name> where the name held
+    a semicolon or ended in a dot; what the PEP answers to those was not
+    measured.
     """
     if path is None or str(path).strip() == "":
         return {}
@@ -447,6 +460,9 @@ def load_sequences(path: str | os.PathLike | None,
                 raise AdapterConfigError(f"{where}: missing 'method'")
             if not isinstance(url, str) or not url.startswith("http://"):
                 raise AdapterConfigError(f"{where}: 'url' must be a string starting http://")
+            if any(c.isspace() or unicodedata.category(c) == "Cc" for c in url):
+                raise AdapterConfigError(
+                    f"{where}: 'url' must not hold white space or control characters")
             parts = urllib.parse.urlsplit(url)
             if not parts.hostname or "@" in parts.netloc:
                 raise AdapterConfigError(
@@ -460,15 +476,19 @@ def load_sequences(path: str | os.PathLike | None,
                     raise AdapterConfigError(
                         f"{where}: link step paths must be written plainly, with no "
                         "percent-encoding, dot segments or doubled slashes")
-                if not all(_LINK_NAME_RE.fullmatch(seg) for seg in
-                           urllib.parse.urlsplit(url).path[len("/proxies/"):].split("/")):
-                    raise AdapterConfigError(
-                        f"{where}: a link step's proxy and toxic names may hold only "
-                        "letters, digits, '-' and '_', with single dots inside")
                 prefix = link_control.url_prefix() if link_control else ""
                 if not prefix or not url.startswith(prefix):
                     raise AdapterConfigError(
                         f"{where}: link steps go through the PEP (EXERCISE_LINK_CONTROL_PEP_URL)")
+                segs = urllib.parse.urlsplit(url).path[len("/proxies/"):].split("/")
+                if not (len(segs) == 1 or (len(segs) in (2, 3) and segs[1] == "toxics")):
+                    raise AdapterConfigError(
+                        f"{where}: a link step's path is /proxies/<proxy>, "
+                        "/proxies/<proxy>/toxics or /proxies/<proxy>/toxics/<toxic>")
+                if not all(_LINK_NAME_RE.fullmatch(seg) for seg in segs[:1] + segs[2:]):
+                    raise AdapterConfigError(
+                        f"{where}: a link step's proxy and toxic names may hold only "
+                        "letters, digits, '-' and '_', with single dots inside")
                 if link_control.mode() is None:
                     raise AdapterConfigError(
                         f"{where}: link steps need exactly one of EXERCISE_LINK_CONTROL_TOKEN_URL, "
