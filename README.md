@@ -49,6 +49,35 @@ Run these tests to verify the integrity of the architecture:
 > sim-a feed is live** (`rpk topic consume raw-sensor-stream` should show
 > fresh records). The mechanism is verified; the *visual* needs traffic.
 
+## Link control
+
+The gateway (`gateway/pep.py`) is the only way to change a link. It does so
+through an adapter (`gateway/link_control.py`), so the routes speak in
+conditions and not in any one mechanism's terms.
+
+- **Routes.** `GET /links/` lists this tier's links (its own `uplink`, then
+  each direct child) with the adapter's name and health. `GET /links/<id>`
+  reads one. `POST /links/<id>` changes one. The gate is the same as for
+  `/proxies/`: any known subject may read; a change needs a role in
+  `OPENDDIL_WAN_CONTROL_ROLES` or the `link_control` grant, and every change
+  is one decision record.
+- **Conditions.** A POST body is the link's complete desired state, one of:
+  `{"sever": true}`; any of `delay_ms`, `jitter_ms`, `rate_kb_s` (integers,
+  at least one over 0); or `{"lift": true}`. `loss_ratio`, `silence` and
+  `bytes` with `period_s` are understood but not imposed yet: they answer 422
+  with the adapter's capabilities. A sever keeps the link's delay and
+  throttle, so lifting it restores the link with them.
+- **Adapter.** `OPENDDIL_LINK_CONTROL_ADAPTER` is `toxiproxy` or `none`.
+  Unset, it is `toxiproxy` when `OPENDDIL_WAN_CONTROL_URL` is set and `none`
+  otherwise. Any other value stops the gateway at start. With `none`,
+  `GET /links/` lists no links and a POST is 404.
+- **`/proxies/` is an alias** for one release. Same adapter, its own paths,
+  bodies and answers; it is removed once the UI, the exercise sequences and
+  the UI tests address `/links/`.
+- **`imposed` is what the adapter reports**, read from it on every request.
+  It is shown beside the observed link view and never in place of it: a link
+  can be observed to behave differently from what was imposed on it.
+
 ## 🗺 Tactical Roadmap
 
 Done:
