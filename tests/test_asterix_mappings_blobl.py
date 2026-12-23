@@ -376,16 +376,21 @@ def test_cat034_nogo_of_another_type_emits_with_health_unset(blobl, nogo):
     assert out["operational_state"] == {"functional_mode": SCAN}
 
 
-@pytest.mark.parametrize("nogo,health", [(True, F), (False, N)], ids=["bool_true", "bool_false"])
-def test_known_gap_cat034_boolean_nogo_reads_as_a_number(blobl, nogo, health):
-    # KNOWN GAP: a boolean NOGO is not an integer 0 or 1 and should leave health
-    # unset, like the string and float cases above. Bloblang compares true == 1
-    # and false == 0 as equal, so true reads as FAULT and false reads as NOMINAL,
-    # which is exactly the unrecognised-value-reads-as-NOMINAL case the mapping
-    # says it prevents. Today's behaviour is pinned here.
+@pytest.mark.parametrize("nogo", [True, False], ids=["bool_true", "bool_false"])
+def test_cat034_boolean_nogo_is_not_read_as_a_number(blobl, nogo):
+    # A boolean is not an integer 0 or 1. Bloblang compares true == 1 and
+    # false == 0 as equal, so the mapping sends it to the unset arm first.
     run = run_resource(blobl, CAT034_FILE, CAT034_LABEL, [env(34, _nogo(nogo))])
+    assert run.counters == [] and run.drop_logs == []
     (out,) = run.records
-    assert out["operational_state"]["health_state"] == health
+    assert out["operational_state"] == {"functional_mode": SCAN}
+
+
+@pytest.mark.parametrize("nogo", [True, False], ids=["bool_true", "bool_false"])
+def test_cat034_boolean_nogo_gives_the_same_result_as_a_string(blobl, nogo):
+    a = run_resource(blobl, CAT034_FILE, CAT034_LABEL, [env(34, _nogo(nogo))])
+    b = run_resource(blobl, CAT034_FILE, CAT034_LABEL, [env(34, _nogo("1"))])
+    assert a.records == b.records and a.counters == b.counters and a.drop_logs == b.drop_logs
 
 
 # ----------------------------------------------------------------------------- structure

@@ -86,6 +86,8 @@ processor_resources:
               # is impaired-but-working: DEGRADED. Only an explicit NOGO of 0 with no
               # such flag is NOMINAL. Any other NOGO value is not understood, and an
               # unrecognised value must never read as NOMINAL, so the field is unset.
+              # A boolean is one of those: bloblang compares true == 1 and false == 0
+              # as equal, so each number test also requires a non-boolean.
               # A missing overload or TSV key counts as 0.
               #
               # RDPC, RDPR and MSC are not used. Chain selection (RDPC) and a restart
@@ -96,9 +98,9 @@ processor_resources:
               # decoder flattens the per-sensor parts of item 050 into one object, so
               # the other keys cannot be told apart.
               root.operational_state.health_state = match this.items."050" {
-                this.NOGO == 1 => "HEALTH_STATE_FAULT",
-                this.NOGO == 0 && ((this."OVL RDP" | 0) == 1 || (this."OVL XMT" | 0) == 1 || (this.TSV | 0) == 1) => "HEALTH_STATE_DEGRADED",
-                this.NOGO == 0 => "HEALTH_STATE_NOMINAL",
+                this.NOGO.type() != "bool" && this.NOGO == 1 => "HEALTH_STATE_FAULT",
+                this.NOGO.type() != "bool" && this.NOGO == 0 && ((this."OVL RDP" | 0) == 1 || (this."OVL XMT" | 0) == 1 || (this.TSV | 0) == 1) => "HEALTH_STATE_DEGRADED",
+                this.NOGO.type() != "bool" && this.NOGO == 0 => "HEALTH_STATE_NOMINAL",
                 _ => deleted()
               }
 
