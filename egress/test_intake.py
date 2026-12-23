@@ -39,6 +39,8 @@ from intake import (  # noqa: E402
     ADMIT,
     AnsweredMap,
     _AnswersConsumer,
+    _log_declared_versions,
+    _short,
     ApproversSpec,
     AnswersSpec,
     ExistingRecord,
@@ -1421,3 +1423,103 @@ def test_undeclared_warning_truncates_a_long_version_value(caplog):
                    if "contract version undeclared" in r.getMessage())
     assert json.dumps(long_value)[:40] in message
     assert "v" * 41 not in message
+
+
+# --- _short: never serializes more than it shows -----------------------------
+
+def test_short_leaves_short_scalars_as_before():
+    assert _short("v1") == json.dumps("v1")
+    assert _short(7) == "7"
+    assert _short(1.5) == "1.5"
+    assert _short(True) == "true"
+    assert _short(None) == "null"
+
+
+def test_short_cuts_a_long_int_and_a_long_string():
+    assert _short(10 ** 100) == str(10 ** 100)[:40]
+    assert _short("a" * 100) == json.dumps("a" * 40)
+
+
+def test_short_huge_string_is_fast_and_bounded():
+    import time
+    big = "a" * 5_000_000
+    t0 = time.perf_counter()
+    out = _short(big)
+    assert time.perf_counter() - t0 < 0.2
+    assert len(out) <= 60
+
+
+def test_short_deeply_nested_list_is_fast_bounded_and_does_not_raise():
+    import time
+    deep: list = []
+    for _ in range(100_000):
+        deep = [deep]
+    t0 = time.perf_counter()
+    out = _short(deep)
+    assert time.perf_counter() - t0 < 0.2
+    assert len(out) <= 60
+    assert out == "<array, 1 items>"
+
+
+def test_short_names_objects_and_unknown_types_without_walking_them():
+    assert _short({"a": 1, "b": 2}) == "<object, 2 keys>"
+    assert _short(b"xx") == "<bytes>"
+
+
+def _undeclared_message(caplog, value):
+    import time
+    with caplog.at_level("WARNING", logger="egress.intake"):
+        t0 = time.perf_counter()
+        _poll(artifact(contract_version=value), VERSIONED_DECL, _FakeStore(), {})
+        elapsed = time.perf_counter() - t0
+    message = next(r.getMessage() for r in caplog.records
+                   if "contract version undeclared" in r.getMessage())
+    return message, elapsed
+
+
+def test_undeclared_warning_with_a_five_million_char_version_is_short_and_fast(caplog):
+    message, elapsed = _undeclared_message(caplog, "a" * 5_000_000)
+    assert len(message) < 300
+    assert elapsed < 0.5
+
+
+def test_undeclared_warning_with_a_100k_deep_list_version_names_it_by_size(caplog):
+    deep: list = []
+    for _ in range(100_000):
+        deep = [deep]
+    # Driven at _count_contract_version: a record this deep never gets as far
+    # as the warning through run_poll (canonical_sha256 recurses first).
+    from intake import IntakeEntry, VERSION_UNDECLARED, _count_contract_version
+    entry = IntakeEntry.__new__(IntakeEntry)
+    object.__setattr__(entry, "name", "deep")
+    with caplog.at_level("WARNING", logger="egress.intake"):
+        _count_contract_version(entry, (VERSION_UNDECLARED, deep), {})
+    message = next(r.getMessage() for r in caplog.records
+                   if "contract version undeclared" in r.getMessage())
+    assert "version=<array, 1 items>" in message
+    assert len(message) < 300
+
+
+def test_undeclared_warning_escapes_control_and_non_ascii_characters(caplog):
+    message, _ = _undeclared_message(caplog, "a\n\r\x1bb\u00e9")
+    assert all(32 <= ord(c) < 127 for c in message)
+    assert "\\n" in message and "\\r" in message
+    assert "\\u001b" in message and "\\u00e9" in message
+
+
+# --- startup log line per versioned entry ------------------------------------
+
+def test_startup_line_names_the_versions_of_a_versioned_entry(caplog):
+    with caplog.at_level("INFO"):
+        _log_declared_versions(make_entry(), VERSIONED_DECL)
+    messages = [r.getMessage() for r in caplog.records]
+    assert len(messages) == 1
+    assert "entry=quotes" in messages[0]
+    assert "/contract_version" in messages[0]
+    assert '["1", "2"]' in messages[0]
+
+
+def test_startup_line_is_not_emitted_for_an_unversioned_entry(caplog):
+    with caplog.at_level("INFO"):
+        _log_declared_versions(make_entry(), QUOTE_DECL)
+    assert not caplog.records
