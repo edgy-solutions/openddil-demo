@@ -81,7 +81,9 @@ def _fake_shape(table, where, columns, default_key):
     state["reads"].append((table, where, columns))
     if state.get("electric_down"):
         raise state["electric_down"]
-    return [dict(r) for r in state["rows"].get(table, [])]
+    # Like the store: only the columns asked for come back.
+    return [{k: v for k, v in r.items() if k in columns}
+            for r in state["rows"].get(table, [])]
 
 
 @pytest.fixture
@@ -212,8 +214,11 @@ def test_where_is_the_row_filter_with_the_key_filter_off(rig, path):
     assert read_table == table
     assert where == pep.compose(None, pep.row_filter({"nation": ["ATL"]}, table))
     assert where == pep.policy_predicate(["ATL"])
-    assert "label_key" in columns and "region_id" in columns
-    assert set(columns) <= {"region_id", "releasability_class", "label_key",
+    # no label column is named with the key filter off: a store without the
+    # label columns must still serve this read
+    assert "label_key" not in columns and "region_id" in columns
+    assert "releasability_class" in columns   # the second half of the primary key
+    assert set(columns) <= {"region_id", "releasability_class",
                             "observed_at", "nominal", "degraded", "critical",
                             "non_operational", "destroyed", "deactivated", "removed",
                             "asset_count", "factors", "components"}
@@ -232,7 +237,8 @@ def test_where_is_the_row_filter_with_the_key_filter_on(rig, monkeypatch, path):
         (_t, where, columns), = state["reads"]
         assert where == pep.compose(None, pep.row_filter({"nation": [nation]}, table))
         assert own in where and other not in where
-        assert "label_key" in columns
+        assert "label_key" in columns and "releasability_class" in columns
+        assert columns.count("label_key") == 1
 
 
 def test_columns_per_table(rig):
@@ -246,7 +252,8 @@ def test_columns_per_table(rig):
     assert "factors" in seen["region_top_factors"] and "components" not in seen["region_top_factors"]
     assert "components" in seen["region_wear_trends"]
     for columns in seen.values():
-        assert columns[:1] == ["region_id"] and "label_key" in columns
+        assert columns[:2] == ["region_id", "releasability_class"]
+        assert "label_key" not in columns and "label" not in columns
 
 
 # ---- the body ---------------------------------------------------------------------
@@ -271,8 +278,9 @@ def test_body_is_combined_sorted_and_counts_a_left_out_row(rig, path):
     assert b"label_key" not in raw and b"keyvalue-1" not in raw
 
 
-def test_two_keyed_rows_of_a_region_are_added_and_not_lossy(rig):
-    _pep, base = rig
+def test_two_keyed_rows_of_a_region_are_added_and_not_lossy(rig, monkeypatch):
+    pep, base = rig
+    _key_filter_on(pep, monkeypatch)
     row = {"region_id": "r1", "observed_at": "2026-02-01T00:00:00Z",
            "factors": [{"factor_id": "f", "count": 2}]}
     state["rows"]["region_top_factors"] = [dict(row, label_key="k1"),
@@ -283,6 +291,24 @@ def test_two_keyed_rows_of_a_region_are_added_and_not_lossy(rig):
     state["rows"]["region_top_factors"][1]["label_key"] = None
     _status, raw = _get(base, "/region/top-factors")
     assert json.loads(raw)["regions"][0]["merged_lossy"] is True
+
+
+def test_with_the_key_filter_off_no_key_is_read_and_a_merge_is_lossy(rig):
+    """The key column is not asked for, so two rows of one region count as
+    keyless whatever the store holds: added, and marked lossy."""
+    _pep, base = rig
+    row = {"region_id": "r1", "observed_at": "2026-02-01T00:00:00Z",
+           "factors": [{"factor_id": "f", "count": 2}]}
+    state["rows"]["region_top_factors"] = [dict(row, label_key="k1"),
+                                           dict(row, label_key="k2")]
+    status, raw = _get(base, "/region/top-factors")
+    assert status == 200
+    region = json.loads(raw)["regions"][0]
+    assert region["factors"][0]["count"] == 4 and region["partial_count"] == 2
+    assert region["merged_lossy"] is True
+    state["rows"]["region_top_factors"] = [dict(row, label_key="k1")]
+    _status, raw = _get(base, "/region/top-factors")
+    assert json.loads(raw)["regions"][0]["merged_lossy"] is False
 
 
 # ---- the decision record and the log -------------------------------------------------

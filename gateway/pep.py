@@ -2541,15 +2541,30 @@ REGION_CLASS_TABLES = frozenset({
 
 # The three region rollup reads that return one combined entry per region
 # (GET /region/fleet-summary, /region/top-factors, /region/wear-trends).
-# Columns: what the combine function reads, `label_key` (read to decide
-# merged_lossy, never returned) and `releasability_class`, the rollup's key
-# column beside region_id.
-_REGION_COMMON_COLUMNS = ["region_id", "releasability_class", "label_key", "observed_at"]
+# Columns: what the combine function reads, and `releasability_class`, which
+# is the second half of each table's primary key (a shape read that names its
+# columns must name the whole key).
+_REGION_COMMON_COLUMNS = ["region_id", "releasability_class", "observed_at"]
 REGION_COMBINED_COLUMNS = {
     "region_fleet_summary": _REGION_COMMON_COLUMNS + list(region_combine.FLEET_COUNTS),
     "region_top_factors": _REGION_COMMON_COLUMNS + ["factors"],
     "region_wear_trends": _REGION_COMMON_COLUMNS + ["components"],
 }
+
+
+def _region_combined_columns(table: str) -> list[str]:
+    """The columns one combined region read asks the store for.
+
+    `label_key` is asked for only with the key filter on. The column exists
+    only in a store that has the label columns, and the key filter already
+    needs it there; with the filter off, naming it would fail the read on a
+    store that has no such column. Without it every row counts as keyless, so
+    a region combined from more than one row is marked `merged_lossy`. The
+    key is read to decide that mark and is never returned."""
+    columns = list(REGION_COMBINED_COLUMNS[table])
+    if LABEL_KEY_FILTER:
+        columns.append("label_key")
+    return columns
 
 
 def _class_entry_admitted(viewer: dict, key, body, held: dict | None) -> bool:
@@ -4729,9 +4744,9 @@ class Pep(BaseHTTPRequestHandler):
         """One combined entry per region, from the rollup rows this viewer is
         admitted to: the shape route's checks in the shape route's order, the
         same row filter, then region_combine. A row that cannot be read whole
-        is left out and only counted. The class key of a row is read from the
-        store to decide `merged_lossy` and never leaves this method. Query
-        parameters are ignored."""
+        is left out and only counted. With the key filter on, the class key of
+        a row is read from the store to decide `merged_lossy` and never leaves
+        this method. Query parameters are ignored."""
         path = parsed.path
         try:
             subject, _principal, _session = self._resolve_principal()
@@ -4756,7 +4771,7 @@ class Pep(BaseHTTPRequestHandler):
         logged_where = (compose(None, _class_where_logged(policy_clause))
                         if LABEL_KEY_FILTER else where)
         try:
-            rows = _follow_shape(table, where, REGION_COMBINED_COLUMNS[table], "")
+            rows = _follow_shape(table, where, _region_combined_columns(table), "")
         except ElectricUnavailable as exc:
             self._deny(f"electric unavailable: {exc}", subject=subject, resource=path,
                        status=502)
