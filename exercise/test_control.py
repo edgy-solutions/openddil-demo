@@ -2031,6 +2031,10 @@ TPX = "http://openddil-toxiproxy:8475"
     (TPX + "//proxies/x", "written plainly"),
     (PEP + "/proxies/../picture", "are not available to sequences"),
     (PEP + "/reset", "are not available to sequences"),
+    (PEP + "/reset/", "are not available to sequences"),
+    (PEP + "/populate/", "are not available to sequences"),
+    (PEP + "//reset", "are not available to sequences"),
+    (PEP + "//populate", "are not available to sequences"),
 ])
 def test_l1_toxiproxy_write_endpoints_and_unclean_paths_are_refused(tmp_path, url, frag):
     seq = {"d": {"label": "d", "steps": [{"method": "POST", "url": url, "body": {}}]}}
@@ -2217,7 +2221,8 @@ def test_l1_mixed_case_link_paths_are_refused_at_load(tmp_path, path):
 
 
 @pytest.mark.parametrize("path", ["/Reset", "/RESET", "/Populate", "/pOPULATE", "/%52eset",
-                                  "/x/../Reset", "//Populate"])
+                                  "/x/../Reset", "//Populate", "//Reset", "/Reset/",
+                                  "/POPULATE/"])
 def test_l1_other_spellings_of_reset_and_populate_are_refused_at_load(tmp_path, path):
     """/reset and /populate are refused as link steps. Another spelling was
     not recognised and loaded as an ordinary step, sent straight to its
@@ -2227,6 +2232,18 @@ def test_l1_other_spellings_of_reset_and_populate_are_refused_at_load(tmp_path, 
                        match="not available to sequences in any spelling") as exc:
         control.load_sequences(_seq_file(tmp_path, seq), _lc(subject="svc"))
     assert "'d'" in str(exc.value) and "step 0" in str(exc.value)
+
+
+@pytest.mark.parametrize("url", ["http://dis-sim-radar-control:8097/Reset",
+                                 "http://dis-sim-radar-control:8097/POPULATE/",
+                                 TPX + "/Populate"])
+def test_l1_other_spellings_are_refused_whatever_the_step_target(tmp_path, url):
+    """The refusal reads the path alone, so a step to any service whose path
+    is one of the two words in another spelling is refused too."""
+    seq = {"d": {"label": "d", "steps": [{"method": "POST", "url": url, "body": {}}]}}
+    with pytest.raises(control.AdapterConfigError,
+                       match="not available to sequences in any spelling"):
+        control.load_sequences(_seq_file(tmp_path, seq), _lc(subject="svc"))
 
 
 @pytest.mark.parametrize("path", ["/resets", "/Reset/now", "/api/Reset", "/populated"])
