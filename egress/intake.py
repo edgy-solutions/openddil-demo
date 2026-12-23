@@ -80,7 +80,7 @@ from gate import (
     AuthzUnavailable, EgressGate, Label, ask_topaz, extract_label_at,
     load_registry_versions, new_decision_id,
 )
-from startup import require_tables, require_topics, store_dsn_from_env
+from startup import require_columns, require_tables, require_topics, store_dsn_from_env
 from kinds import Declarations
 from label_carry import label_columns
 
@@ -1070,6 +1070,14 @@ class CaseRow:
     decisions: tuple[dict, ...] = ()
 
 
+# The columns `IntakeStore.upsert` writes. `label` and `label_key` come from stack
+# migration 20261121000000; checked at start so a store without them refuses
+# there, naming them, not at the first insert.
+INTAKE_RECORD_COLUMNS = (
+    "kind", "key", "originator_nation", "releasable_to", "owning_tier", "body",
+    "body_sha256", "decision", "decided_at", "label", "label_key")
+
+
 class IntakeStore:
     """Postgres via asyncpg, a fresh connection per call — the same
     convention `pane_api.py` uses, for the same reason: this process is
@@ -1353,6 +1361,7 @@ async def _main_async() -> int:
             ["intake_records"]
             + (["egress_delivered_events"]
                if any(e.poll.case_url_template for e in entries) else []))
+        await require_columns(store_dsn, {"intake_records": INTAKE_RECORD_COLUMNS})
 
     # Registry versions, loaded unconditionally before any entry starts
     # polling — see gate.py's `load_registry_versions`. Probed against the

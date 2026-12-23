@@ -25,7 +25,7 @@ from __future__ import annotations
 import logging
 import os
 import sys
-from typing import Any, Awaitable, Callable, Iterable, Protocol
+from typing import Any, Awaitable, Callable, Iterable, Mapping, Protocol
 
 log = logging.getLogger("egress.startup")
 
@@ -142,4 +142,45 @@ async def require_tables(
     if missing:
         for name in sorted(missing):
             log.error("STARTUP_REFUSED missing_table %s", name)
+        sys.exit(3)
+
+
+async def require_columns(
+    dsn: str | None,
+    columns: Mapping[str, Iterable[str]],
+    *,
+    connect: Callable[[str | None], Awaitable[Any]] | None = None,
+) -> None:
+    """Refuse to start if a table in `columns` lacks a named column, so a store
+    that is behind the code fails here and names what is missing, not at the
+    first insert. A table that does not exist is `require_tables`' to report;
+    it is skipped here. Resolved with `to_regclass`, as `require_tables` does,
+    so the same relation is checked. `connect` is injected for tests: an async
+    fake whose connection has `fetch`/`close`."""
+    wanted = {table: list(cols) for table, cols in columns.items() if list(cols)}
+    if not wanted:
+        return
+    if connect is None:
+        import asyncpg  # noqa: PLC0415
+        connect = asyncpg.connect
+    try:
+        conn = await connect(dsn)
+    except Exception as exc:  # noqa: BLE001 — any connect failure here
+        log.error("STARTUP_REFUSED unreachable postgres: %s", exc)
+        sys.exit(3)
+    try:
+        missing = []
+        for table, cols in wanted.items():
+            rows = await conn.fetch(
+                "SELECT attname FROM pg_attribute WHERE attrelid = to_regclass($1) "
+                "AND attnum > 0 AND NOT attisdropped", table)
+            have = {r["attname"] for r in rows}
+            if not have:
+                continue
+            missing.extend(f"{table}.{c}" for c in cols if c not in have)
+    finally:
+        await conn.close()
+    if missing:
+        for name in sorted(missing):
+            log.error("STARTUP_REFUSED missing_column %s", name)
         sys.exit(3)
