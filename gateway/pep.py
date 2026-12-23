@@ -77,6 +77,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import NamedTuple
 
 import egress_view
+import identity_link
 import manual_qa
 import oidc
 import reports_view
@@ -3379,7 +3380,8 @@ class Pep(BaseHTTPRequestHandler):
 
     def _deny(self, cause: str, *, subject: str, resource: str, status: int = 403,
               upstream: str = "", headers: list | None = None,
-              marker: str = DENY_MARKER) -> None:
+              marker: str = DENY_MARKER,
+              extra: dict | None = None) -> None:
         """Every non-200 and every exception lands here. There is no other
         exit from an authorization failure, and no branch that converts one
         into an allow.
@@ -3397,7 +3399,7 @@ class Pep(BaseHTTPRequestHandler):
                     upstream or "-")
         record_decision(decision_id=ref, outcome="deny", cause=cause,
                         subject=subject or None, resource=resource,
-                        upstream_status=upstream or None)
+                        upstream_status=upstream or None, **(extra or {}))
         # `reference` is the string the refusal screen shows, and it is the
         # SAME string the operator greps. A refusal that says only "not
         # authorized" forces the person refused and the person who can
@@ -5081,6 +5083,15 @@ class Pep(BaseHTTPRequestHandler):
             except oidc.AuthError as exc:
                 self._deny("login failed: " + str(exc), subject="",
                            resource="callback")
+                return True
+            mismatch = identity_link.link_mismatch(login.claims)
+            if mismatch is not None:
+                self._deny("identity_link_mismatch",
+                           subject=str(login.claims.get("sub") or ""),
+                           resource="callback", extra=mismatch,
+                           headers=[("Set-Cookie",
+                                     oidc.clear_login_cookie_header(state)),
+                                    ("Cache-Control", "no-store")])
                 return True
             sid, session = oidc.create_session(
                 login.claims, login.id_token, login.refresh_token,
