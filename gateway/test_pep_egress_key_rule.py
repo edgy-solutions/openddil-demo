@@ -224,6 +224,57 @@ def test_cases_switch_off_keeps_the_nation_rule(pane, monkeypatch):
     assert _cases(base, "atl_no_holder")[1]["cases"][0]["disposition_state"] == "decided"
 
 
+def test_cases_empty_string_asset_key_shows_to_nobody(pane, monkeypatch):
+    base = dims_state["base"]
+    monkeypatch.setattr(pane, "_reports_rows", lambda t: _asset_rows(""))
+    pane_state["cases"] = {"cases": [dict(CASE)]}
+    for subject in ("atl_h1", "atl_no_holder"):
+        assert _cases(base, subject) == (200, {"cases": []})
+
+
+def test_cases_empty_string_action_key_reads_withheld(pane, monkeypatch):
+    base = dims_state["base"]
+    monkeypatch.setattr(pane, "_reports_rows", lambda t: _asset_rows(H1_KEY))
+    pane_state["cases"] = {"cases": [
+        {**CASE, "case_id": "c-empty", "action_labels": {"originator_nation": "ATL",
+                                                          "label_key": ""}},
+        {**CASE, "case_id": "c-h1", "action_labels": {"originator_nation": "ATL",
+                                                       "label_key": H1_KEY}},
+    ]}
+    code, body = _cases(base, "atl_h1")
+    assert code == 200
+    by = {c["case_id"]: c for c in body["cases"]}
+    assert by["c-empty"]["disposition_state"] == "withheld" and by["c-empty"]["disposition"] is None
+    assert by["c-h1"]["disposition_state"] == "decided"
+
+
+def test_cases_mixed_rows_one_admitted_key_makes_the_asset_visible(pane, monkeypatch):
+    base = dims_state["base"]
+    rows = _asset_rows(None) + _asset_rows("") + _asset_rows(H1_KEY)
+    monkeypatch.setattr(pane, "_reports_rows", lambda t: rows)
+    pane_state["cases"] = {"cases": [dict(CASE)]}
+    code, held = _cases(base, "atl_h1")
+    assert code == 200 and [c["case_id"] for c in held["cases"]] == ["c1"]
+    assert _cases(base, "atl_no_holder") == (200, {"cases": []})
+
+
+def test_cases_mixed_rows_without_an_admitted_key_hide_the_asset(pane, monkeypatch):
+    base = dims_state["base"]
+    rows = _asset_rows(None) + _asset_rows("") + _asset_rows("k-not-admitted")
+    monkeypatch.setattr(pane, "_reports_rows", lambda t: rows)
+    pane_state["cases"] = {"cases": [dict(CASE)]}
+    for subject in ("atl_h1", "atl_no_holder"):
+        assert _cases(base, subject) == (200, {"cases": []})
+
+
+def test_cases_a_keyed_row_of_another_asset_does_not_show_this_one(pane, monkeypatch):
+    base = dims_state["base"]
+    rows = _asset_rows(None) + [{**_asset_rows(H1_KEY)[0], "asset_id": "asset-b"}]
+    monkeypatch.setattr(pane, "_reports_rows", lambda t: rows)
+    pane_state["cases"] = {"cases": [dict(CASE)]}
+    assert _cases(base, "atl_h1") == (200, {"cases": []})
+
+
 # ---- egress_view.filter_decisions_by_key -----------------------------------
 def _rec(key, allowed=True, **kw):
     r = {"asset_id": "a", "allowed": allowed, "originator_nation": "ATL"}
