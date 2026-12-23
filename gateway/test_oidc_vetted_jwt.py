@@ -226,3 +226,41 @@ def test_malformed_tokens_raise_auth_error(env, bad):
     with pytest.raises(oidc.AuthError):
         oidc.verify_service_token(bad, audience=SVC_AUD)
     assert env["fetches"] == 0
+
+
+# --- claims that are not strings ------------------------------------------------
+# PyJWT checks `sub` is a string and `aud` is a string or a list of strings. Whatever it
+# raises must reach the caller as an AuthError, never a bare TypeError or a jwt exception.
+@pytest.mark.parametrize("sub", [123, 1.5, True, ["user-1"], {"id": "user-1"}, None])
+def test_a_sub_that_is_not_a_string_is_refused_as_an_auth_error(env, rsa_key, sub):
+    with pytest.raises(oidc.AuthError):
+        oidc.verify_id_token(mint(rsa_key, sub=sub))
+    with pytest.raises(oidc.AuthError):
+        oidc.verify_service_token(svc(rsa_key, sub=sub), audience=SVC_AUD)
+
+
+@pytest.mark.parametrize("aud", [{"id": CLIENT_ID}, [123], [CLIENT_ID, 123], None, []])
+def test_an_aud_that_is_not_a_string_or_list_of_strings_is_refused_as_an_auth_error(
+        env, rsa_key, aud):
+    with pytest.raises(oidc.AuthError):
+        oidc.verify_id_token(mint(rsa_key, aud=aud))
+    with pytest.raises(oidc.AuthError):
+        oidc.verify_service_token(svc(rsa_key, aud=aud), audience=SVC_AUD)
+
+
+@pytest.mark.parametrize("aud", [123, True, 1.5])
+def test_known_gap_a_scalar_non_string_aud_escapes_as_a_type_error(env, rsa_key, aud):
+    """KNOWN GAP: it should be refused as an AuthError like every other bad `aud`. Today the
+    refusal path in `_verify` runs `list(aud or [])` on the number and raises TypeError, which
+    a caller that catches only AuthError would not turn into a 401."""
+    with pytest.raises(TypeError):
+        oidc.verify_id_token(mint(rsa_key, aud=aud))
+
+
+def test_an_aud_list_of_strings_naming_the_audience_is_accepted(env, rsa_key):
+    assert oidc.verify_id_token(mint(rsa_key, aud=["other", CLIENT_ID]))["sub"] == "user-1"
+
+
+def test_an_aud_list_of_strings_without_the_audience_is_refused(env, rsa_key):
+    with pytest.raises(oidc.AuthError, match="audience"):
+        oidc.verify_id_token(mint(rsa_key, aud=["other", "another"]))
