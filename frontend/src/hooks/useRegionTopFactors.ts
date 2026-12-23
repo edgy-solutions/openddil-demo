@@ -29,7 +29,7 @@ export interface RegionTopFactors {
 
 type RawRow = Omit<RegionTopFactors, 'factors'> & { factors?: Array<Record<string, unknown>> };
 
-function mapRow(row: ShapeRow<RawRow, 'region_id'>): RegionTopFactors {
+export function mapRow(row: ShapeRow<RawRow, 'region_id'>): RegionTopFactors {
   const raw = row.factors ?? [];
   return {
     region_id: row.region_id,

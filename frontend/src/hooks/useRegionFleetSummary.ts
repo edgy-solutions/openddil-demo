@@ -51,7 +51,7 @@ interface RawPartial extends Omit<RegionFleetSummary, 'partial_count'> {
   releasability_class: string;
 }
 
-function mapRow(row: ShapeRow<RawPartial, 'region_id'>): RawPartial {
+export function mapRow(row: ShapeRow<RawPartial, 'region_id'>): RawPartial {
   return {
     region_id: row.region_id,
     releasability_class: row.releasability_class ?? '',

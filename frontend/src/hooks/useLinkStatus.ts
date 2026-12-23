@@ -14,7 +14,7 @@ function nullableNum(v: unknown): number | null {
 
 type RawRow = Omit<LinkStatusRow, 'declared_idle'> & { declared_idle: boolean | string };
 
-function mapLinkStatus(row: ShapeRow<RawRow, 'id'>): LinkStatusRow {
+export function mapLinkStatus(row: ShapeRow<RawRow, 'id'>): LinkStatusRow {
   return {
     id: String(row.id),
     link_state: String(row.link_state ?? ''),

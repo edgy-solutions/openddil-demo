@@ -115,7 +115,7 @@ type RawRow = Omit<FleetAsset, 'position' | 'operational_state' | 'releasable_to
     releasable_to?: string[] | string;
   };
 
-function mapFleetAsset(row: ShapeRow<RawRow, 'asset_id'>): FleetAsset {
+export function mapFleetAsset(row: ShapeRow<RawRow, 'asset_id'>): FleetAsset {
   return {
     asset_id: row.asset_id,
     platform_variant: row.platform_variant ?? null,

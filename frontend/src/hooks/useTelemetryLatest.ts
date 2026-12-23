@@ -73,7 +73,7 @@ export interface TelemetryLatest {
 
 type RawRow = Omit<TelemetryLatest, 'operational_state'> & OperationalState;
 
-function mapTelemetry(row: ShapeRow<RawRow, 'asset_id'>): TelemetryLatest {
+export function mapTelemetry(row: ShapeRow<RawRow, 'asset_id'>): TelemetryLatest {
   return {
     asset_id: row.asset_id,
     platform_variant: row.platform_variant ?? null,

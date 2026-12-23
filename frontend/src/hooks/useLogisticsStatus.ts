@@ -69,7 +69,7 @@ type RawRow = Omit<LogisticsStatus, 'is_transition' | 'is_initial'> & {
   is_initial: boolean | string;
 };
 
-function mapLogistics(row: ShapeRow<RawRow, 'asset_id'>): LogisticsStatus {
+export function mapLogistics(row: ShapeRow<RawRow, 'asset_id'>): LogisticsStatus {
   return {
     asset_id: row.asset_id,
     edge_id: row.edge_id ?? null,

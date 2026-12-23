@@ -22,7 +22,7 @@ type RawRow = Omit<EdgeBufferStatus, 'hq_link_severed' | 'probe_healthy'> & {
   probe_healthy: boolean | string;
 };
 
-function mapEdgeBuffer(row: ShapeRow<RawRow>): EdgeBufferStatus {
+export function mapEdgeBuffer(row: ShapeRow<RawRow>): EdgeBufferStatus {
   return {
     bridge_group_lag: num(row.bridge_group_lag),
     // Electric returns booleans as the literal strings "t"/"f".

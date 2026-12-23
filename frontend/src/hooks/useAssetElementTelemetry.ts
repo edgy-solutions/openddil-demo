@@ -49,7 +49,7 @@ function _parseJsonbCol<T>(value: unknown, fallback: T): T {
   return value as T;
 }
 
-function mapRow(
+export function mapRow(
   row: ShapeRow<AssetElementTelemetryRow, 'asset_id' | 'updated_at'>,
 ): AssetElementTelemetryRow {
   return {

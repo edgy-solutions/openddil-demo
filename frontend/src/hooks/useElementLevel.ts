@@ -116,7 +116,7 @@ function sendDelete(params: ElementLevelParams, keepalive: boolean) {
   }
 }
 
-function mapRow(r: ShapeRow<ElementRow, 'element_path'>): ElementRow {
+export function mapRow(r: ShapeRow<ElementRow, 'element_path'>): ElementRow {
   const n = (v: unknown) => (v == null || v === '' ? null : num(v));
   return {
     element_path: String(r.element_path),

@@ -39,7 +39,7 @@ export interface RegionWearTrends {
 
 type RawRow = Omit<RegionWearTrends, 'components'> & { components?: Array<Record<string, unknown>> };
 
-function mapRow(row: ShapeRow<RawRow, 'region_id'>): RegionWearTrends {
+export function mapRow(row: ShapeRow<RawRow, 'region_id'>): RegionWearTrends {
   const raw = row.components ?? [];
   return {
     region_id: row.region_id,
