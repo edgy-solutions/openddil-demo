@@ -93,7 +93,7 @@ if _VENDOR_DIR not in sys.path:
 from openddil_labels import pdp as _label_pdp  # noqa: E402
 from openddil_labels import rollup as _label_rollup  # noqa: E402
 from openddil_labels.door import (  # noqa: E402
-    ROLE_NOT_NAMED_FOR_DIMENSION, DoorAccepted, DoorRefused, check_dims,
+    ROLE_NOT_NAMED_FOR_DIMENSION, DoorAccepted, DoorRefused, _declaring, check_dims,
     check_site_dims, check_site_withdrawal)
 from dis_assign.assign import _parse_match as _sidecar_parse_match  # noqa: E402
 from openddil_labels.admission import DIMENSION_UNDECLARED, VALUE_OUT_OF_VOCABULARY  # noqa: E402
@@ -1768,6 +1768,20 @@ MAX_ARRIVALS_BODY_BYTES = 8 * 1024
 # `dims` in a declare body is an unknown field and POST /arrivals/amend-dims is
 # an unknown route. On, it needs the held policy set (see DOOR_POLICIES).
 ARRIVALS_DIMS = os.getenv("OPENDDIL_ARRIVALS_DIMS", "false").strip().lower() == "true"
+
+
+def _env_hidden(value: str | None) -> bool:
+    """Only the literal `false` (any case, surrounding space ignored) turns
+    hiding off. Unset, empty, `true` or any other text keeps it on."""
+    return (value or "").strip().lower() != "false"
+
+
+# Whether an asset's existence is hidden from an account that may not read
+# part of it. Only the literal `false` turns hiding off; the default is the
+# strict one on purpose: a deployment that sets nothing discloses nothing.
+ASSET_EXISTENCE_HIDDEN = _env_hidden(os.getenv("OPENDDIL_ASSET_EXISTENCE_HIDDEN"))
+# The table whose rows are asset declarations.
+DECLARATION_TABLE = "asset_declaration"
 # How long an accepted declare or amend is remembered. Until the store shows it
 # a later amend is refused; past this a record the projector refused no longer
 # blocks the asset.
@@ -2298,6 +2312,34 @@ LABEL_POLICIES: PolicySet | None = None
 # filter is on. Kept apart from LABEL_POLICIES so the read path is untouched by
 # the door switch: _held_policies() never looks at it.
 DOOR_POLICIES: PolicySet | None = None
+
+
+def _central_dimensions(role) -> tuple[str, ...]:
+    """The dimensions for which `role` is central, as the declaration door
+    means it: in `widen_roles` of every judge of the dimension. The judges are
+    the newest held policy that declares it and the active policy when that
+    declares it too (door.py `_check`: the door judges by the policy it chose
+    and by the active one, and calls the authority central only when the role
+    is in all of their widen_roles). With the door off nobody is central.
+    `nation` is never included."""
+    if DOOR_POLICIES is None or not role:
+        return ()
+    held = DOOR_POLICIES.policies
+    active = held[DOOR_POLICIES.active]
+    names = {d.name for p in held.values() for d in p.declaration.dimensions}
+    out = []
+    for k in sorted(names - {"nation"}):
+        judges = [p for p in (_declaring(held, k), active)
+                  if p is not None and p.declaration.get(k) is not None]
+        if judges and all(role in p.widen_roles.get(k, ()) for p in judges):
+            out.append(k)
+    return tuple(out)
+
+
+def _declaration_central(role) -> bool:
+    # One dimension is enough: the label filter has already limited the reader
+    # to the rows it is admitted to, and this is not judged per row.
+    return bool(_central_dimensions(role))
 
 
 def _held_policies() -> dict | None:
@@ -4138,6 +4180,22 @@ class Pep(BaseHTTPRequestHandler):
 
         variant = tel.get("platform_variant")
 
+        # An asset declaration is read by the account that declared it and by
+        # a central role, and by nobody else: this narrows the label filter,
+        # never widens it (the row was read through read_visible_row).
+        may_read_decl = decl is not None and (
+            (bool(subject) and decl.get("declared_by") == subject)
+            or _declaration_central(decision["role"]))
+        withheld_ref = None
+        if decl is not None and cm is not None and not may_read_decl:
+            withheld_ref = new_decision_id()
+            log.warning("GATEWAY REFUSED (DECLARATION READ) ref=%s user=%s asset_id=%s",
+                        withheld_ref, subject or "<none>", asset_id)
+            record_decision(decision_id=withheld_ref, outcome="deny",
+                            cause="declaration is read by the declaring account and central only",
+                            subject=subject or None, resource="declaration:read",
+                            asset_id=asset_id)
+
         prov = _json_field(tel.get("provenance"), dict) or {}
         obs_record = {
             "operational_status": tel.get("operational_status"),
@@ -4163,9 +4221,13 @@ class Pep(BaseHTTPRequestHandler):
                  "description": d.get("description"), "severity": d.get("severity")}
                 for d in raw if isinstance(d, dict)
             ]
-            declaration = ({"declared_by": decl.get("declared_by"),
-                            "declared_at": _iso_ts(decl.get("declared_at"))}
-                           if decl is not None else None)
+            if may_read_decl:
+                declaration = {"declared_by": decl.get("declared_by"),
+                               "declared_at": _iso_ts(decl.get("declared_at"))}
+            elif withheld_ref is not None and not ASSET_EXISTENCE_HIDDEN:
+                declaration = {"withheld": True, "reference": withheld_ref}
+            else:
+                declaration = None
             record = {
                 "overall_status": cm.get("overall_status"),
                 "lifecycle": cm.get("lifecycle"),
@@ -4179,7 +4241,7 @@ class Pep(BaseHTTPRequestHandler):
                 "band": _source_band("declared", variant, record),
                 "tier": cm.get("edge_id"),
                 "source": ("cm-service; declared by %s" % decl.get("declared_by")
-                           if decl is not None else "cm-service"),
+                           if may_read_decl else "cm-service"),
                 "time": record["as_of"],
             }
 
@@ -6880,6 +6942,12 @@ class Pep(BaseHTTPRequestHandler):
         # THE FILTER THIS TABLE'S CLASS CALLS FOR. One place, so a class
         # cannot acquire a second meaning somewhere else in the handler.
         cls = table_class(table)
+        # An asset declaration is read by the account that declared it and by
+        # a central role. For any other account the clause below is ANDed in,
+        # whatever class the table is configured as.
+        declared_by_clause = None
+        if table == DECLARATION_TABLE and not _declaration_central(decision["role"]):
+            declared_by_clause = f"declared_by = {_sql_str(subject)}"
         if cls == "role":
             # Nothing to partition by. The client's own `where` still
             # applies; the POLICY contributes no clause, which is a
@@ -6887,15 +6955,19 @@ class Pep(BaseHTTPRequestHandler):
             # comment. Recorded in the decision log as such, so a reader
             # of that log can tell "no filter was applied" from "a filter
             # was applied and matched everything".
-            policy_clause = None
+            policy_clause = declared_by_clause
         elif cls == "subject":
             col = SUBJECT_SCOPED_TABLES[table]
             if decision["role"] in OVERSIGHT_ROLES:
-                policy_clause = None
+                policy_clause = declared_by_clause
             else:
                 policy_clause = f"{col} = {_sql_str(subject)}"
+                if declared_by_clause:
+                    policy_clause = compose(policy_clause, declared_by_clause)
         else:
             policy_clause = row_filter(_viewer(decision), table)
+            if declared_by_clause:
+                policy_clause = compose(policy_clause, declared_by_clause)
 
         client_where = (params.get("where") or [None])[0]
         where = compose(client_where, policy_clause) if policy_clause else client_where
@@ -6909,6 +6981,11 @@ class Pep(BaseHTTPRequestHandler):
                                        _class_where_logged(policy_clause))
             else:
                 logged_where = compose(client_where, "label_key IN (<admitted keys>)")
+            if declared_by_clause:
+                # the label part is named, the declared_by part is printed
+                # (the subject is already in the record)
+                logged_where = compose(client_where, compose(
+                    "label_key IN (<admitted keys>)", declared_by_clause))
 
         # Handle binding, checked BEFORE the request is forwarded, and only
         # now that `where` -- and so the view -- is known.
@@ -7221,6 +7298,7 @@ def main() -> None:
     if DOOR_POLICIES is not None:
         log.info("  declaration door: dims on, active=%s held=%s", DOOR_POLICIES.active,
                  ",".join(sorted(DOOR_POLICIES.policies)))
+    log.info("  asset existence: %s", "hidden" if ASSET_EXISTENCE_HIDDEN else "not hidden")
     # THE AUTH MODE IS ANNOUNCED AT BOOT, ONCE, LOUDLY. An operator asking
     # "is this thing actually authenticating?" should not have to infer the
     # answer from a request that happened to fail.

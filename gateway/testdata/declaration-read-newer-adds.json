@@ -1,0 +1,40 @@
+{
+  "policy": {
+    "id": "urn:oid:1.3.6.1.4.1.32473.22",
+    "policy_identifier": "newer-adds",
+    "exports_4774": false,
+    "review_period": null,
+    "supersedes": null,
+    "declared_by": "nation-steward",
+    "declared_at": "2026-12-10T00:00:00Z",
+    "reason": "pending policy that adds a role the active policy does not name",
+    "dimensions": [
+      {
+        "name": "nation",
+        "type": "permissive",
+        "author": true,
+        "vocabulary": [
+          "ATL",
+          "BDR",
+          "CRD"
+        ],
+        "owner": "nation-steward",
+        "widen_roles": []
+      },
+      {
+        "name": "data_rights_holder",
+        "type": "restrictive",
+        "author": false,
+        "vocabulary": [
+          "H1",
+          "H2"
+        ],
+        "owner": "rights-steward",
+        "widen_roles": [
+          "supervisor",
+          "auditor"
+        ]
+      }
+    ]
+  }
+}

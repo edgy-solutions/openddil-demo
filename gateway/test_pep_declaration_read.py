@@ -1,0 +1,493 @@
+"""Who may read an asset declaration, and the switch for whether a withheld
+part is shown as withheld.
+
+A row of `asset_declaration` is read by the account that declared it and by a
+central role (a role the declaration door names in `widen_roles`), and by
+nobody else. That narrows what the label filter admits and never widens it.
+
+Parts: the central function, GET /cm/sources, GET /v1/shape on the table, and
+the parse of the switch. Everything is synthetic: invented nations and ids,
+and a canary for the declarer's name.
+
+Run:  python -m pytest -q gateway/test_pep_declaration_read.py
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import sys
+import threading
+import urllib.error
+import urllib.parse
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+
+from test_pep_sources_read import ASSET, BANDS, _cm, _decl, _logi, _tel
+
+HERE = Path(__file__).resolve().parent
+DATA = HERE / "testdata"
+AFTER = DATA / "policy-set-after.json"          # active: first-dimension, widen_roles [supervisor]
+DIM = "data_rights_holder"
+CANARY = "CANARY-DECLARER-7E41"
+OTHER = "op.atl"
+
+# subject -> (nations, role)
+ENT = {
+    OTHER: (["ATL"], "observer"),
+    CANARY: (["ATL"], "observer"),
+    "sup.atl": (["ATL"], "supervisor"),
+    "aud.atl": (["ATL"], "auditor"),
+    "o'neil": (["ATL"], "observer"),
+}
+state: dict = {}
+
+
+class FakeTopaz(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def do_POST(self):  # noqa: N802
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        subject = json.loads(body["input"])["subject"]
+        nations, role = ENT.get(subject, ([], "observer"))
+        x = {"allow": bool(nations), "allowed_nations": nations,
+             "subject_known": subject in ENT, "policy_version": "p1",
+             "corpus_version": "c1", "role": role}
+        out = json.dumps({"response": {"result": [{"bindings": {"x": x}}]}}).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(out)))
+        self.end_headers()
+        self.wfile.write(out)
+
+
+class FakeElectric(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):  # noqa: N802
+        q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query,
+                                  keep_blank_values=True)
+        state["electric_seen"].append(dict(q))
+        out = json.dumps([{"headers": {"control": "up-to-date"}}]).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("electric-handle", "h-1")
+        self.send_header("electric-offset", "0_0")
+        self.send_header("Content-Length", str(len(out)))
+        self.end_headers()
+        self.wfile.write(out)
+
+
+def _serve(handler):
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+
+@pytest.fixture(scope="module")
+def rig_mod():
+    topaz, electric = _serve(FakeTopaz), _serve(FakeElectric)
+    os.environ["OPENDDIL_ELECTRIC_URL"] = f"http://127.0.0.1:{electric.server_port}"
+    os.environ["OPENDDIL_TOPAZ_URL"] = f"http://127.0.0.1:{topaz.server_port}"
+    os.environ.pop("OPENDDIL_OIDC_ISSUER", None)
+    sys.path.insert(0, str(HERE))
+    sys.modules.pop("pep", None)
+    import pep  # noqa: PLC0415 -- must follow the env above
+
+    pep.AUTH_MODE = "header"
+    front = _serve(pep.Pep)
+    yield pep, f"http://127.0.0.1:{front.server_port}"
+    for s in (front, topaz, electric):
+        s.shutdown()
+
+
+@pytest.fixture
+def pep(rig_mod):
+    return rig_mod[0]
+
+
+@pytest.fixture
+def base(rig_mod, monkeypatch):
+    state["electric_seen"] = []
+    monkeypatch.setattr(rig_mod[0], "SOURCE_BANDS", BANDS)
+    monkeypatch.setattr(rig_mod[0], "DOOR_POLICIES", None)
+    return rig_mod[1]
+
+
+def _held(name):
+    import pep as _p  # noqa: PLC0415
+
+    return _p._load_label_policy_set(str(DATA / name))
+
+
+# ---------------------------------------------------------------------------
+# 1. the switch
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("value", ["false", " False ", "FALSE", "\tfAlSe\n"])
+def test_only_the_literal_false_turns_hiding_off(pep, value):
+    assert pep._env_hidden(value) is False
+
+
+@pytest.mark.parametrize("value", [None, "", " ", "true", "TRUE", "0", "no", "off", "falsey"])
+def test_anything_else_keeps_hiding_on(pep, value):
+    assert pep._env_hidden(value) is True
+
+
+def test_the_default_is_hidden(pep):
+    assert pep.ASSET_EXISTENCE_HIDDEN is True
+    assert pep.DECLARATION_TABLE == "asset_declaration"
+
+
+# ---------------------------------------------------------------------------
+# 2. central
+# ---------------------------------------------------------------------------
+
+def test_central_door_off_nobody(pep, monkeypatch):
+    monkeypatch.setattr(pep, "DOOR_POLICIES", None)
+    for role in ("supervisor", "auditor", "observer", "", None):
+        assert pep._central_dimensions(role) == ()
+        assert pep._declaration_central(role) is False
+
+
+def test_central_one_active_policy(pep, monkeypatch):
+    monkeypatch.setattr(pep, "DOOR_POLICIES", _held("policy-set-after.json"))
+    assert pep._central_dimensions("supervisor") == (DIM,)
+    assert pep._declaration_central("supervisor") is True
+    assert pep._central_dimensions("observer") == ()
+    assert pep._declaration_central("observer") is False
+
+
+def test_central_agrees_with_the_door(pep, monkeypatch):
+    from openddil_labels.door import DoorAccepted  # noqa: PLC0415
+
+    ps = _held("policy-set-after.json")
+    monkeypatch.setattr(pep, "DOOR_POLICIES", ps)
+    for role in ("supervisor", "auditor", "observer", "regional-operator", "edge-operator"):
+        got = pep.check_dims({DIM: ["H1"]}, ps.policies, ps.active,
+                             stored={DIM: ["H1", "H2"]}, role=role, stewards={})
+        door_central = isinstance(got, DoorAccepted) and (DIM, "central") in got.authority
+        assert (DIM in pep._central_dimensions(role)) is door_central, role
+    # the loop above must have seen both answers
+    assert pep._central_dimensions("supervisor") and not pep._central_dimensions("auditor")
+
+
+def test_pending_policy_that_drops_a_role_removes_it(pep, monkeypatch):
+    # both judges are needed: the active policy names supervisor, the newer pending one does not
+    monkeypatch.setattr(pep, "DOOR_POLICIES", _held("declaration-read-set-pending-drops.json"))
+    assert pep._central_dimensions("supervisor") == ()
+    assert pep._central_dimensions("auditor") == ()      # named by the pending one only
+
+
+def test_pending_policy_that_adds_a_role_does_not_make_it_central(pep, monkeypatch):
+    monkeypatch.setattr(pep, "DOOR_POLICIES", _held("declaration-read-set-pending-adds.json"))
+    assert pep._central_dimensions("auditor") == ()
+    assert pep._central_dimensions("supervisor") == (DIM,)
+
+
+def test_an_older_policy_does_not_judge(pep, monkeypatch):
+    ps = _held("declaration-read-set-older.json")
+    monkeypatch.setattr(pep, "DOOR_POLICIES", ps)
+    assert pep._central_dimensions("supervisor") == (DIM,)
+    assert pep._central_dimensions("regional-operator") == ()   # named by the older policy only
+
+
+def test_nation_is_never_central_and_empty_role_is_nobody(pep, monkeypatch):
+    for name in ("policy-set-after.json", "declaration-read-set-older.json",
+                 "declaration-read-set-pending-adds.json"):
+        monkeypatch.setattr(pep, "DOOR_POLICIES", _held(name))
+        for role in ("supervisor", "auditor", "observer"):
+            assert "nation" not in pep._central_dimensions(role)
+        assert pep._central_dimensions("") == ()
+        assert pep._central_dimensions(None) == ()
+
+
+# ---------------------------------------------------------------------------
+# 3. GET /cm/sources
+# ---------------------------------------------------------------------------
+
+def _rows(declared_by=CANARY, decl=True, cm=True):
+    rows = {"telemetry_latest_state": _tel(), "asset_logistics_status": _logi()}
+    if cm:
+        rows["asset_cm_state"] = _cm()
+    if decl:
+        rows["asset_declaration"] = _decl(declared_by=declared_by)
+    return rows
+
+
+@pytest.fixture
+def src(pep, base, monkeypatch, caplog):
+    rows: dict = {}
+    calls: list = []
+
+    def fake_read(table, asset_id, viewer):
+        calls.append(table)
+        return rows.get(table)
+
+    monkeypatch.setattr(pep, "read_visible_row", fake_read)
+    caplog.set_level(logging.INFO)
+    ctl = {"rows": rows, "base": base, "calls": calls}
+    return ctl
+
+
+def _sources(ctl, subject):
+    req = urllib.request.Request(f"{ctl['base']}/cm/sources?asset_id={urllib.parse.quote(ASSET)}")
+    req.add_header("X-OpenDDIL-Subject", subject)
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return r.status, r.read()
+    except urllib.error.HTTPError as e:
+        return e.code, e.read()
+
+
+def _get_body(ctl, subject):
+    code, raw = _sources(ctl, subject)
+    assert code == 200, raw
+    return json.loads(raw), raw
+
+
+def _refusals(caplog):
+    out = []
+    for r in caplog.records:
+        m = r.getMessage()
+        if r.name == "pep.decision" and "DECISION " in m:
+            d = json.loads(m.split("DECISION ", 1)[1])
+            if d.get("resource") == "declaration:read":
+                out.append(d)
+    return out
+
+
+def _everything_logged(caplog) -> str:
+    return "\n".join(r.getMessage() for r in caplog.records)
+
+
+def _minus_served_at(body):
+    return {k: v for k, v in body.items() if k != "served_at"}
+
+
+def test_the_declarer_reads_it_door_off(src, caplog):
+    src["rows"].update(_rows(declared_by=OTHER))
+    body, _ = _get_body(src, OTHER)
+    decl = body["sources"]["declared"]
+    assert decl["record"]["declaration"]["declared_by"] == OTHER
+    assert decl["record"]["declaration"]["declared_at"]
+    assert decl["source"] == f"cm-service; declared by {OTHER}"
+    assert _refusals(caplog) == []
+
+
+def test_another_account_gets_nothing_by_default(src, caplog):
+    src["rows"].update(_rows())
+    body, raw = _get_body(src, OTHER)
+    decl = body["sources"]["declared"]
+    assert decl["record"]["declaration"] is None
+    assert decl["source"] == "cm-service"
+    # identical to the same asset with no declaration row
+    src["rows"].pop("asset_declaration")
+    bare, _ = _get_body(src, OTHER)
+    assert _minus_served_at(body) == _minus_served_at(bare)
+    caplog.clear()
+    src["rows"].update(_rows())
+    _get_body(src, OTHER)
+    refusals = _refusals(caplog)
+    assert len(refusals) == 1
+    r = refusals[0]
+    assert (r["outcome"], r["subject"], r["asset_id"]) == ("deny", OTHER, ASSET)
+    assert CANARY not in raw.decode()
+    assert CANARY not in _everything_logged(caplog)
+    assert any("GATEWAY REFUSED (DECLARATION READ)" in x.getMessage() for x in caplog.records)
+
+
+def test_not_hidden_says_withheld_with_the_reference(src, pep, monkeypatch, caplog):
+    monkeypatch.setattr(pep, "ASSET_EXISTENCE_HIDDEN", False)
+    src["rows"].update(_rows())
+    body, raw = _get_body(src, OTHER)
+    decl = body["sources"]["declared"]
+    refusals = _refusals(caplog)
+    assert len(refusals) == 1
+    assert decl["record"]["declaration"] == {"withheld": True,
+                                            "reference": refusals[0]["decision_id"]}
+    assert decl["source"] == "cm-service"
+    assert CANARY not in raw.decode() and CANARY not in _everything_logged(caplog)
+    assert CANARY not in json.dumps(refusals)
+
+
+def test_a_central_role_reads_it(src, pep, monkeypatch, caplog):
+    monkeypatch.setattr(pep, "DOOR_POLICIES", _held("policy-set-after.json"))
+    src["rows"].update(_rows())
+    body, _ = _get_body(src, "sup.atl")
+    decl = body["sources"]["declared"]
+    assert decl["record"]["declaration"]["declared_by"] == CANARY
+    assert decl["source"] == f"cm-service; declared by {CANARY}"
+    assert _refusals(caplog) == []
+
+
+def test_a_role_that_is_not_central_is_refused(src, pep, monkeypatch, caplog):
+    monkeypatch.setattr(pep, "DOOR_POLICIES", _held("policy-set-after.json"))
+    src["rows"].update(_rows())
+    body, raw = _get_body(src, "aud.atl")
+    assert body["sources"]["declared"]["record"]["declaration"] is None
+    assert len(_refusals(caplog)) == 1 and CANARY not in raw.decode()
+
+
+def test_a_widen_role_with_the_door_off_is_refused(src, pep, caplog):
+    assert pep.DOOR_POLICIES is None
+    src["rows"].update(_rows())
+    body, raw = _get_body(src, "sup.atl")        # the role the policy names, but the door is off
+    assert body["sources"]["declared"]["record"]["declaration"] is None
+    assert body["sources"]["declared"]["source"] == "cm-service"
+    assert len(_refusals(caplog)) == 1 and CANARY not in raw.decode()
+
+
+def test_declaration_without_a_cm_row_is_unchanged(src, caplog):
+    src["rows"].update(_rows(cm=False))
+    body, raw = _get_body(src, OTHER)
+    assert body["sources"]["declared"]["record"] is None
+    assert body["sources"]["declared"]["source"] == "cm-service"
+    assert _refusals(caplog) == []
+    assert CANARY not in raw.decode()
+
+
+@pytest.mark.parametrize("declared_by", [None, ""])
+def test_a_row_without_a_declarer_is_not_readable_by_a_non_central_account(
+        src, caplog, declared_by):
+    src["rows"].update(_rows(declared_by=declared_by))
+    body, _ = _get_body(src, OTHER)
+    assert body["sources"]["declared"]["record"]["declaration"] is None
+    assert len(_refusals(caplog)) == 1
+
+
+# ---------------------------------------------------------------------------
+# 4. GET /v1/shape on asset_declaration
+# ---------------------------------------------------------------------------
+
+def _shape(base, subject, table="asset_declaration", client_where=None):
+    q = {"table": table, "offset": "-1"}
+    if client_where:
+        q["where"] = client_where
+    state["electric_seen"].clear()
+    req = urllib.request.Request(f"{base}/v1/shape?{urllib.parse.urlencode(q)}")
+    req.add_header("X-OpenDDIL-Subject", subject)
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:
+            status = r.status
+    except urllib.error.HTTPError as e:
+        status = e.code
+    seen = state["electric_seen"]
+    return status, (seen[-1]["where"][0] if seen and "where" in seen[-1] else None)
+
+
+def _allow_lines(caplog, table):
+    out = []
+    for r in caplog.records:
+        m = r.getMessage()
+        if r.name == "pep.decision" and "DECISION " in m:
+            d = json.loads(m.split("DECISION ", 1)[1])
+            if d.get("resource") == table and d.get("outcome") == "allow":
+                out.append(d)
+    return out
+
+
+@pytest.fixture
+def shape(pep, base, monkeypatch, caplog):
+    caplog.set_level(logging.INFO)
+    for name, val in (("LABELED_TABLES", set()), ("ROLE_SERVED_TABLES", set()),
+                      ("SUBJECT_SCOPED_TABLES", {}), ("OVERSIGHT_ROLES", {"auditor"}),
+                      ("LABEL_KEY_FILTER", False)):
+        monkeypatch.setattr(pep, name, val)
+    return base
+
+
+def test_non_central_where_is_label_clause_and_declared_by(shape, pep):
+    status, sent = _shape(shape, OTHER)
+    assert status == 200
+    assert sent == f"({pep.policy_predicate(['ATL'])}) AND (declared_by = 'op.atl')"
+
+
+def test_a_client_where_is_still_anded_in(shape, pep):
+    status, sent = _shape(shape, OTHER, client_where="asset_id = 'a1' OR true")
+    assert status == 200
+    assert sent == (f"(asset_id = 'a1' OR true) AND (({pep.policy_predicate(['ATL'])}) "
+                    "AND (declared_by = 'op.atl'))")
+
+
+def test_a_quote_in_the_subject_is_escaped(shape, pep):
+    status, sent = _shape(shape, "o'neil")
+    assert status == 200
+    assert sent.endswith(" AND (declared_by = 'o''neil')")
+
+
+def test_central_role_gets_the_label_clause_alone(shape, pep, monkeypatch):
+    monkeypatch.setattr(pep, "DOOR_POLICIES", _held("policy-set-after.json"))
+    status, sent = _shape(shape, "sup.atl")
+    assert status == 200
+    assert sent == pep.policy_predicate(["ATL"])
+
+
+def test_door_off_nobody_is_central_on_the_shape(shape, pep):
+    status, sent = _shape(shape, "sup.atl")
+    assert sent.endswith(" AND (declared_by = 'sup.atl')")
+
+
+def test_another_labelled_table_is_unchanged(shape, pep):
+    status, sent = _shape(shape, OTHER, table="telemetry_latest_state")
+    assert status == 200
+    assert sent == pep.policy_predicate(["ATL"])
+
+
+def test_key_filter_logs_declared_by_and_no_key(shape, pep, monkeypatch, caplog):
+    monkeypatch.setattr(pep, "LABEL_KEY_FILTER", True)
+    monkeypatch.setattr(pep, "_admitted_keys", lambda viewer: ["lk1:CANARY-KEY"])
+    status, sent = _shape(shape, OTHER)
+    assert status == 200
+    assert sent == "(label_key IN ('lk1:CANARY-KEY')) AND (declared_by = 'op.atl')"
+    lines = _allow_lines(caplog, "asset_declaration")
+    assert len(lines) == 1
+    assert lines[0]["predicate"] == ("(label_key IN (<admitted keys>)) "
+                                     "AND (declared_by = 'op.atl')")
+    assert "CANARY-KEY" not in _everything_logged(caplog)
+
+
+def test_key_filter_central_logs_the_label_part_only(shape, pep, monkeypatch, caplog):
+    monkeypatch.setattr(pep, "LABEL_KEY_FILTER", True)
+    monkeypatch.setattr(pep, "DOOR_POLICIES", _held("policy-set-after.json"))
+    monkeypatch.setattr(pep, "_admitted_keys", lambda viewer: ["lk1:CANARY-KEY"])
+    _shape(shape, "sup.atl")
+    lines = _allow_lines(caplog, "asset_declaration")
+    assert lines[0]["predicate"] == "label_key IN (<admitted keys>)"
+
+
+def test_predicate_mode_logs_the_whole_where(shape, pep, caplog):
+    _shape(shape, OTHER)
+    lines = _allow_lines(caplog, "asset_declaration")
+    assert lines[0]["predicate"].endswith(" AND (declared_by = 'op.atl')")
+
+
+def test_class_role_serves_only_the_declarers_rows(shape, pep, monkeypatch):
+    monkeypatch.setattr(pep, "ROLE_SERVED_TABLES", {"asset_declaration"})
+    monkeypatch.setattr(pep, "LABELED_TABLES", {"telemetry_latest_state"})
+    status, sent = _shape(shape, OTHER)
+    assert status == 200 and sent == "declared_by = 'op.atl'"
+    monkeypatch.setattr(pep, "DOOR_POLICIES", _held("policy-set-after.json"))
+    _, sent = _shape(shape, "sup.atl")
+    assert sent is None                               # central: no clause at all, as before
+
+
+def test_class_subject_ands_the_declarer_with_the_subject_clause(shape, pep, monkeypatch):
+    monkeypatch.setattr(pep, "SUBJECT_SCOPED_TABLES", {"asset_declaration": "actor"})
+    monkeypatch.setattr(pep, "LABELED_TABLES", {"telemetry_latest_state"})
+    _, sent = _shape(shape, OTHER)
+    assert sent == "(actor = 'op.atl') AND (declared_by = 'op.atl')"
+    # an oversight role is not central by that fact
+    _, sent = _shape(shape, "aud.atl")
+    assert sent == "declared_by = 'aud.atl'"
+    # a central role is scoped by the subject class alone
+    monkeypatch.setattr(pep, "DOOR_POLICIES", _held("policy-set-after.json"))
+    _, sent = _shape(shape, "sup.atl")
+    assert sent == "actor = 'sup.atl'"
+    monkeypatch.setattr(pep, "OVERSIGHT_ROLES", {"supervisor"})
+    _, sent = _shape(shape, "sup.atl")
+    assert sent is None
