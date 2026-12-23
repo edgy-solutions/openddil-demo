@@ -188,6 +188,15 @@ def test_invalid_token_is_401_and_upstream_not_called(url, key, other_key, case)
     assert state["calls"] == 0
 
 
+@pytest.mark.parametrize("aud", [123, True, 1.5, {"a": 1}, None])
+def test_a_non_string_aud_is_the_same_401_as_any_bad_token(url, key, aud):
+    code, body, headers = _get(P(url), mint(key, aud=aud))
+    assert code == 401
+    assert body == {"detail": "invalid token"}
+    assert 'error="invalid_token"' in headers.get("WWW-Authenticate", "")
+    assert state["calls"] == 0
+
+
 def test_unmapped_client_is_403(url, key):
     code, body, _ = _get(P(url), mint(key, azp="client-unknown"))
     assert code == 403

@@ -176,6 +176,25 @@ def test_nbf_120s_ahead_is_refused(env, rsa_key):
         oidc.verify_id_token(mint(rsa_key, nbf=NOW + 120))
 
 
+@pytest.mark.parametrize("claim", ["exp", "nbf"])
+def test_a_time_claim_too_large_for_a_float_is_refused(env, rsa_key, claim):
+    """An integer too large for a float makes `float()` raise OverflowError; the time check
+    turns that into the same AuthError as any other malformed time claim. The token must carry
+    a valid signature to get this far."""
+    with pytest.raises(oidc.AuthError, match="malformed time claim"):
+        oidc.verify_id_token(mint(rsa_key, **{claim: 10 ** 400}))
+
+
+@pytest.mark.parametrize("claim", ["exp", "nbf"])
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf"),
+                                   "nan", "inf", "-inf", "Infinity"])
+def test_a_non_finite_time_claim_is_refused(env, rsa_key, claim, value):
+    """A time claim that is not a finite number is never accepted: NaN compares false against
+    every time and inf never expires. Whatever refuses it, it is an AuthError."""
+    with pytest.raises(oidc.AuthError):
+        oidc.verify_id_token(mint(rsa_key, **{claim: value}))
+
+
 def test_missing_sub_is_refused(env, rsa_key):
     with pytest.raises(oidc.AuthError, match="subject"):
         oidc.verify_id_token(mint(rsa_key, drop=("sub",)))
@@ -248,12 +267,9 @@ def test_an_aud_that_is_not_a_string_or_list_of_strings_is_refused_as_an_auth_er
         oidc.verify_service_token(svc(rsa_key, aud=aud), audience=SVC_AUD)
 
 
-@pytest.mark.parametrize("aud", [123, True, 1.5])
-def test_known_gap_a_scalar_non_string_aud_escapes_as_a_type_error(env, rsa_key, aud):
-    """KNOWN GAP: it should be refused as an AuthError like every other bad `aud`. Today the
-    refusal path in `_verify` runs `list(aud or [])` on the number and raises TypeError, which
-    a caller that catches only AuthError would not turn into a 401."""
-    with pytest.raises(TypeError):
+@pytest.mark.parametrize("aud", [123, True, 1.5, {"a": 1}])
+def test_a_non_string_aud_is_refused_as_an_auth_error(env, rsa_key, aud):
+    with pytest.raises(oidc.AuthError, match="audience"):
         oidc.verify_id_token(mint(rsa_key, aud=aud))
 
 

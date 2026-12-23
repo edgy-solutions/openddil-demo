@@ -370,6 +370,15 @@ def test_refresh_with_a_different_subject_drops_the_session(oidc, key, monkeypat
     assert oidc.get_session(sid) is None
 
 
+def test_refresh_with_a_time_claim_too_large_for_a_float_drops_the_session(
+        oidc, key, monkeypatch):
+    sid = _session_due_for_renewal(oidc, key)
+    _mock_token_endpoint(
+        oidc, monkeypatch,
+        lambda *a, **k: _mint_refresh_response(key, exp=10 ** 400))
+    assert oidc.get_session(sid) is None
+
+
 def test_provider_unreachable_keeps_the_session_until_refresh_expires(
         oidc, key, monkeypatch):
     sid = _session_due_for_renewal(oidc, key, refresh_expires_in=3600)

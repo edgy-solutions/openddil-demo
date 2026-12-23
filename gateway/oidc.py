@@ -87,6 +87,7 @@ import hashlib
 import hmac
 import json
 import logging
+import math
 import os
 import re
 import secrets
@@ -393,7 +394,14 @@ def _verify(token: str, *, audience: str, require: list[str]) -> tuple[dict, dic
         raise AuthError("token signature does not verify") from exc
     except jwt.InvalidAudienceError as exc:
         aud = unverified.get("aud")
-        aud = [aud] if isinstance(aud, str) else list(aud or [])
+        # `aud` is unverified and may be any JSON shape; never convert it
+        # with anything that can raise here, or the refusal is lost.
+        if isinstance(aud, list):
+            aud = list(aud)
+        elif aud is None:
+            aud = []
+        else:
+            aud = [aud]
         raise AuthError(f"audience {aud!r} does not include {audience!r}") from exc
     except jwt.InvalidIssuerError as exc:
         raise AuthError(f"issuer mismatch: token says {unverified.get('iss')!r}") from exc
@@ -410,7 +418,11 @@ def _verify(token: str, *, audience: str, require: list[str]) -> tuple[dict, dic
     try:
         expired = float(claims["exp"]) <= now
         early = "nbf" in claims and float(claims["nbf"]) > now + _NBF_SKEW_S
-    except (TypeError, ValueError) as exc:
+        # NaN compares false against every time and inf never expires.
+        if not math.isfinite(float(claims["exp"])) or (
+                "nbf" in claims and not math.isfinite(float(claims["nbf"]))):
+            raise ValueError("non-finite time claim")
+    except (TypeError, ValueError, OverflowError) as exc:
         raise AuthError("malformed time claim") from exc
     if expired:
         raise AuthError("token has expired")
