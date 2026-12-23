@@ -113,8 +113,17 @@ def _fake_shape(table, where, columns, default_key):
         return [{"asset_id": r["asset_id"], "assigned_at": "2026-10-15T11:00:00Z"}
                 for r in state["telemetry"]]
     if table == "asset_declaration":
-        return [r for r in state["declared"]
+        rows = [r for r in state["declared"]
                 if where == "true" or f"'{r['asset_id']}'" in where or "edge_id" in where]
+        m = re.search(r"declared_by = '([^']*)'", where)
+        if m:
+            rows = [r for r in rows if r.get("declared_by") == m.group(1)]
+        if re.search(r"\bfalse\b", where):
+            rows = []
+        m = re.search(r"edge_id = '([^']*)'", where)
+        if m:
+            rows = [r for r in rows if r.get("edge_id", m.group(1)) == m.group(1)]
+        return rows
     if table == "asset_fielding":
         if "serial = " in where:
             return [r for r in FIELDING if f"serial = '{r['serial']}'" in where]
@@ -144,6 +153,8 @@ def pep_url(env, monkeypatch, tmp_path):
     bdir.mkdir()
     (bdir / "s.yaml").write_text('baseline_id: "SENTRY-B1"\nplatform_variant: "SENTRY"\n')
     monkeypatch.setattr(pep, "_follow_shape", _fake_shape)
+    # listing tests run with hiding off; the hiding gate has its own tests below
+    monkeypatch.setattr(pep, "ASSET_EXISTENCE_HIDDEN", False)
     monkeypatch.setattr(pep, "ARRIVALS_INTAKE_URL", intake + "/asset-declarations")
     monkeypatch.setattr(pep, "CM_INTAKE_URL", intake + "/cm-events")
     monkeypatch.setattr(pep, "ARRIVALS_EDGES", frozenset({"edge-a"}))
@@ -240,21 +251,103 @@ def test_get_removes_correlated_serial_and_declared_id(pep_url):
     assert body["undeclared"] == []
 
 
-def test_listing_is_outside_the_existence_switch_today(pep_url, env, monkeypatch):
-    """Pins today's behaviour, not a ruling on it: with hiding on, an account
-    that holds no declaration at the edge is still served the listing, and an
-    asset another account declared is left out of its undeclared list, so the
-    asker can tell that a declaration exists. The declaration read carries no
-    declarer filter."""
-    pep, _base, _intake = env
-    monkeypatch.setattr(pep, "ASSET_EXISTENCE_HIDDEN", True)
+URL = "/arrivals?edge_id=edge-a"
+REASON = "no declaration by this account at this edge"
+OTHER = {"asset_id": "dis:1:1:8", "declared_by": "op-bdr", "edge_id": "edge-a"}
+MINE = {"asset_id": "dis:1:1:9", "declared_by": "op-atl", "edge_id": "edge-a"}
+
+
+def _hidden(env, monkeypatch):
+    monkeypatch.setattr(env[0], "ASSET_EXISTENCE_HIDDEN", True)
+
+
+def _tables():
+    return [t for t, _w, _c in state["shape_reads"]]
+
+
+def test_hiding_refuses_an_account_with_no_declaration_at_the_edge(pep_url, env, monkeypatch,
+                                                                    caplog):
+    _hidden(env, monkeypatch)
     state["telemetry"] = [dict(OBSERVED), dict(OBSERVED, asset_id="dis:1:1:8")]
-    state["declared"] = [{"asset_id": "dis:1:1:8", "declared_by": "op-bdr"}]
-    status, body = _req(pep_url + "/arrivals?edge_id=edge-a", "op-atl")
+    state["declared"] = [OTHER]
+    status, body = _req(pep_url + URL, "op-atl")
+    assert status == 403
+    assert "dis:1:1:" not in json.dumps(body) and "op-bdr" not in json.dumps(body)
+    lines = [r.getMessage() for r in caplog.records if "ARRIVALS REFUSED subject=" in r.getMessage()]
+    assert len(lines) == 1 and REASON in lines[0]  # _deny adds its own ref= line
+    assert "dis:1:1:" not in lines[0] and "op-bdr" not in lines[0]
+    assert set(_tables()) == {"asset_declaration"}
+
+
+def test_hiding_refuses_an_account_declared_only_at_another_edge(pep_url, env, monkeypatch):
+    _hidden(env, monkeypatch)
+    state["declared"] = [dict(MINE, edge_id="edge-b")]
+    status, _body = _req(pep_url + URL, "op-atl")
+    assert status == 403
+    assert set(_tables()) == {"asset_declaration"}
+
+
+def test_hiding_serves_an_account_with_its_own_declaration(pep_url, env, monkeypatch):
+    _hidden(env, monkeypatch)
+    state["declared"] = [MINE]
+    status, body = _req(pep_url + URL, "op-atl")
     assert status == 200
     assert [u["asset_id"] for u in body["undeclared"]] == ["dis:1:1:7"]
-    (where,) = [w for t, w, _c in state["shape_reads"] if t == "asset_declaration"]
-    assert "declared_by" not in where
+    assert [x["serial"] for x in body["expected"]] == ["SN-1", "SN-2", "SN-3"]
+
+
+def test_gap_not_closed_listing_still_tells_an_account_that_others_declared(
+        pep_url, env, monkeypatch):
+    """THE GAP, NOT CLOSED BY THIS CHANGE. op-atl holds its own declaration at
+    edge-a, so it is served. op-bdr declared another asset there that op-atl may
+    see in telemetry; that asset is left out of op-atl's undeclared list, so
+    op-atl can tell that another declaration exists."""
+    _hidden(env, monkeypatch)
+    state["telemetry"] = [dict(OBSERVED), dict(OBSERVED, asset_id="dis:1:1:8")]
+    state["declared"] = [MINE, OTHER]
+    status, body = _req(pep_url + URL, "op-atl")
+    assert status == 200
+    assert [u["asset_id"] for u in body["undeclared"]] == ["dis:1:1:7"]
+    assert "dis:1:1:8" not in [u["asset_id"] for u in body["undeclared"]]
+
+
+def test_hiding_serves_a_central_role_with_no_declaration(pep_url, env, monkeypatch):
+    pep = env[0]
+    _hidden(env, monkeypatch)
+    # the policy set test_pep_declaration_read.py uses: supervisor is central
+    ps = pep._load_label_policy_set(str(Path(__file__).resolve().parent / "testdata"
+                                        / "policy-set-after.json"))
+    monkeypatch.setattr(pep, "DOOR_POLICIES", ps)
+    assert pep._declaration_central("supervisor")
+    state["declared"] = []
+    status, body = _req(pep_url + URL, "sup")
+    assert status == 200
+    assert [u["asset_id"] for u in body["undeclared"]] == ["dis:1:1:7"]
+    assert _tables().count("asset_declaration") == 1  # the listing's own read only
+    assert all("declared_by" not in w for t, w, _c in state["shape_reads"]
+               if t == "asset_declaration")
+
+
+def test_hiding_off_serves_an_account_with_no_declaration(pep_url, env, monkeypatch):
+    monkeypatch.setattr(env[0], "ASSET_EXISTENCE_HIDDEN", False)
+    state["declared"] = [OTHER]
+    status, _body = _req(pep_url + URL, "op-atl")
+    assert status == 200
+    assert all("declared_by" not in w for _t, w, _c in state["shape_reads"])
+
+
+def test_hiding_electric_down_on_the_own_declaration_read_is_502(pep_url, env, monkeypatch):
+    _hidden(env, monkeypatch)
+    pep = env[0]
+
+    def down_on_own(table, where, columns, default_key):
+        if "declared_by" in where:
+            raise pep.ElectricUnavailable("down")
+        return _fake_shape(table, where, columns, default_key)
+
+    monkeypatch.setattr(pep, "_follow_shape", down_on_own)
+    status, _body = _req(pep_url + URL, "op-atl")
+    assert status == 502
 
 
 def test_default_labelled_asset_is_listed_and_declarable(pep_url):

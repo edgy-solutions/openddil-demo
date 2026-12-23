@@ -4678,6 +4678,11 @@ class Pep(BaseHTTPRequestHandler):
         return subject, decision
 
     def _handle_arrivals_get(self, parsed) -> None:
+        """The arrivals listing. With ASSET_EXISTENCE_HIDDEN on it is served only
+        to a central role and to an account with its own asset_declaration at
+        the edge; rows the releasability file declares do not count. That
+        account's listing still leaves out assets others declared, so it tells
+        the account other declarations exist."""
         path = parsed.path
         if not self._arrivals_enabled():
             self._deny("arrivals route not configured at this tier", subject="",
@@ -4697,6 +4702,27 @@ class Pep(BaseHTTPRequestHandler):
         allowed = decision["allowed_nations"]
         viewer = _viewer(decision)
         e = _sql_str(edge_id)
+        # With hiding on, the listing is served only to a central role and to
+        # an account that itself declared an asset at this edge. Only the
+        # asset_declaration read counts: rows the releasability file declares
+        # do not. The listing for an account with its own declaration still
+        # leaves out assets others declared, so it tells that account other
+        # declarations exist (a known gap, not closed here).
+        if ASSET_EXISTENCE_HIDDEN and not _declaration_central(decision["role"]):
+            try:
+                own = _follow_shape(
+                    "asset_declaration",
+                    compose(f"edge_id = {e}", _declared_by_clause(subject, decision["role"])),
+                    ["asset_id"], "")
+            except ElectricUnavailable as exc:
+                self._deny(f"electric unavailable: {exc}", subject=subject, resource=path,
+                           status=502)
+                return
+            if not own:
+                reason = "no declaration by this account at this edge"
+                log.warning("ARRIVALS REFUSED subject=%s reason=%s", subject, reason)
+                record(403, reason, subject)
+                return
         try:
             tel = _follow_shape(
                 "telemetry_latest_state", f"edge_id = {e}",

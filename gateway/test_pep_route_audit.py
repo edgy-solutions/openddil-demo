@@ -197,7 +197,8 @@ ROUTES = {
     ("GET", "/arrivals"): _r(
         LF, "fielding read composes policy_predicate (pep.py:3518-3520); the undeclared list keeps a labelled "
             "telemetry row only when the viewer's nations may see it. Declared exception: unlabelled undeclared "
-            "rows, to declare roles at the owned edge (ADR-0050 s3)",
+            "rows, to declare roles at the owned edge (ADR-0050 s3). With hiding on the listing is served only to "
+            "central and to an account with a declaration at the edge",
         ["test_probe_05_arrivals_fielding", "test_probe_05_arrivals_undeclared_list_follows_the_label_rule"]),
     ("GET", "/arrivals/summary"): _r(
         LF, "counts only; fielding uses policy_predicate (pep.py:3593), telemetry is edge-scoped (pep.py:3589)",
@@ -777,8 +778,9 @@ def _seed_fielding():
 
 
 @viewer_param
-def test_probe_05_arrivals_fielding(rig, viewer):
+def test_probe_05_arrivals_fielding(rig, viewer, monkeypatch):
     """asset_fielding rows labelled BDR/unlabelled/ATL with canaries in the serial; proves the expected list composes policy_predicate."""
+    monkeypatch.setattr(sys.modules["pep"], "ASSET_EXISTENCE_HIDDEN", False)  # label filter, not hiding
     _seed_fielding()
     status, raw = call(viewer, "GET", f"/arrivals?edge_id={EDGE}")
     assert status == 200, raw
@@ -786,8 +788,9 @@ def test_probe_05_arrivals_fielding(rig, viewer):
     assert_no_leak(raw, viewer, "/arrivals expected (pep.py:3518-3520)")
 
 
-def test_probe_05_arrivals_undeclared_list_follows_the_label_rule(rig):
+def test_probe_05_arrivals_undeclared_list_follows_the_label_rule(rig, monkeypatch):
     """DECLARED EXCEPTION, narrowed: undeclared assets seen on telemetry (labelled BDR/unlabelled/ATL, canaries in asset_id). A labelled row is listed only to a viewer whose nations may see it; an unlabelled one is listed to every declarer, so a declare role at the owned edge can declare it (ADR-0050 s3, ADR-0050 amendment of 2026-11-06)."""
+    monkeypatch.setattr(sys.modules["pep"], "ASSET_EXISTENCE_HIDDEN", False)  # label filter, not hiding
     trio("telemetry_latest_state", lambda k, c: {
         "asset_id": "ast-" + c, "edge_id": EDGE, "platform_variant": "VAR-1",
         "last_sample_at": "2026-01-01T00:00:00Z", "kinematics": None})
