@@ -10,7 +10,11 @@ exact order:
      nothing is re-logged or re-published — only a CHANGED body is a
      revision. The skip does NOT apply to a provisional refusal (step 3):
      that one is re-decided every poll regardless of hash, until it
-     resolves.
+     resolves. A stored `schema_invalid` row with an unchanged hash is
+     re-decided like a fresh artifact once its body passes the schema as
+     now loaded; the new decision replaces the row and `schema_redecided`
+     is counted only when it is stored. A body that still fails stays
+     skipped, and no other refusal is re-decided.
   3. the record it answers must be known (`answered_record_unknown`), or
      not yet decidable if this process has not caught up with the answers
      topic yet (deferred, not refused, retried next poll). Once caught
@@ -763,7 +767,18 @@ async def _process_artifact(
     # refusal) goes through `decide_artifact` exactly as before.
     resolving_provisional = same_sha and existing is not None and is_provisional(existing.decision)
 
-    if same_sha and not resolving_provisional:
+    # A `schema_invalid` row with an unchanged body is re-decided once the
+    # body passes the schema as now loaded (ADR-0046 amendment 2026-11-10).
+    # Its stored reason differs from a provisional refusal's, so this and
+    # `resolving_provisional` are never both true. A body that still fails
+    # stays skipped, with nothing logged or stored.
+    redeciding_schema = (
+        same_sha and not resolving_provisional and existing is not None
+        and existing.decision.get("reason") == REASON_SCHEMA_INVALID
+        and validator(artifact) is None
+    )
+
+    if same_sha and not resolving_provisional and not redeciding_schema:
         counters["skipped_unchanged"] = counters.get("skipped_unchanged", 0) + 1
         return
 
@@ -837,8 +852,12 @@ async def _process_artifact(
         body=dict(artifact), body_sha256=outcome.body_sha256 or "",
         decision=decision.as_json(), decided_at=now,
     )
+    if redeciding_schema:
+        counters["schema_redecided"] = counters.get("schema_redecided", 0) + 1
 
 
+# A `schema_invalid` row is final here, so case-poll mode never re-fetches
+# such a case: the schema re-decision applies to list-poll entries only.
 def _case_is_final(decisions: Any) -> bool:
     """A case is settled when some stored intake row answering it is final:
     admitted, or refused non-provisionally (the `is_provisional` notion; a
@@ -974,7 +993,7 @@ async def _run_case_poll(
 def log_counters(name: str, counters: Mapping[str, int]) -> None:
     """One line per entry: polled, decided, admitted, refused by reason,
     provisional by reason, held_provisional, resolved_provisional,
-    skipped_unchanged, deferred, authz_unavailable, delivery_failed —
+    schema_redecided, skipped_unchanged, deferred, authz_unavailable, delivery_failed —
     logged every 60s and at shutdown, the same convention
     `assembler.log_counters` uses."""
     log.info("intake entry=%s %s", name, json.dumps(dict(counters), sort_keys=True))
