@@ -107,6 +107,14 @@ jobs:
           upload-artifact: false
           upload-release-assets: false
 
+      - name: Check SBOM for frontend is valid CycloneDX
+        run: |
+          f=sbom-frontend.cdx.json
+          if [ ! -s "$f" ] || ! jq -e '.bomFormat == "CycloneDX" and (.components | type == "array" and length > 0)' "$f" > /dev/null; then
+            echo "::error::$f is empty, not JSON, not CycloneDX, or has no components"
+            exit 1
+          fi
+
       - name: Upload SBOM for frontend
         uses: actions/upload-artifact@v4
         with:
@@ -189,6 +197,14 @@ jobs:
           output-file: sbom-simulator.cdx.json
           upload-artifact: false
           upload-release-assets: false
+
+      - name: Check SBOM for simulator is valid CycloneDX
+        run: |
+          f=sbom-simulator.cdx.json
+          if [ ! -s "$f" ] || ! jq -e '.bomFormat == "CycloneDX" and (.components | type == "array" and length > 0)' "$f" > /dev/null; then
+            echo "::error::$f is empty, not JSON, not CycloneDX, or has no components"
+            exit 1
+          fi
 
       - name: Upload SBOM for simulator
         uses: actions/upload-artifact@v4
@@ -277,6 +293,14 @@ jobs:
           output-file: sbom-tak-server.cdx.json
           upload-artifact: false
           upload-release-assets: false
+
+      - name: Check SBOM for tak-server is valid CycloneDX
+        run: |
+          f=sbom-tak-server.cdx.json
+          if [ ! -s "$f" ] || ! jq -e '.bomFormat == "CycloneDX" and (.components | type == "array" and length > 0)' "$f" > /dev/null; then
+            echo "::error::$f is empty, not JSON, not CycloneDX, or has no components"
+            exit 1
+          fi
 
       - name: Upload SBOM for tak-server
         uses: actions/upload-artifact@v4
@@ -427,6 +451,14 @@ jobs:
           output-file: sbom-egress.cdx.json
           upload-artifact: false
           upload-release-assets: false
+
+      - name: Check SBOM for egress is valid CycloneDX
+        run: |
+          f=sbom-egress.cdx.json
+          if [ ! -s "$f" ] || ! jq -e '.bomFormat == "CycloneDX" and (.components | type == "array" and length > 0)' "$f" > /dev/null; then
+            echo "::error::$f is empty, not JSON, not CycloneDX, or has no components"
+            exit 1
+          fi
 
       - name: Upload SBOM for egress
         uses: actions/upload-artifact@v4
