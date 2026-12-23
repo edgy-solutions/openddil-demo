@@ -58,7 +58,8 @@
 # dimension the stricter of the two), and label_source, label_declaration_id and
 # label_declared_under each hold both values, the asset declaration's first, comma-joined
 # (the site's alone when only the site supplied dims, or when the asset side's value is
-# unset, so no value starts with a comma; written on a refusal too).
+# unset, and the asset's alone when the site's value is unset, so no value starts or ends
+# with a comma; written on a refusal too).
 # All seven are deleted at the end. A refusal also leaves label_no_key (the reason)
 # and label_no_key_dimension (the dimension name, or empty) for the next
 # processors; no nation value and no dimension value is ever logged.
@@ -516,8 +517,8 @@ processor_resources:
           let cite_site = $site != null
           let cite_both = $site != null && $dims != null
           let c_source = if $cite_both { if meta("label_source").or("") == "" { "site_declaration" } else { meta("label_source") + ",site_declaration" } } else if $cite_site { "site_declaration" } else { meta("label_source").or("") }
-          let c_id = if $cite_both { if meta("label_declaration_id").or("") == "" { meta("label_site_declaration_id").or("") } else { meta("label_declaration_id") + "," + meta("label_site_declaration_id").or("") } } else if $cite_site { meta("label_site_declaration_id").or("") } else { meta("label_declaration_id").or("") }
-          let c_under = if $cite_both { if meta("label_declared_under").or("") == "" { meta("label_site_declared_under").or("") } else { meta("label_declared_under") + "," + meta("label_site_declared_under").or("") } } else if $cite_site { meta("label_site_declared_under").or("") } else { meta("label_declared_under").or("") }
+          let c_id = if $cite_both { if meta("label_declaration_id").or("") == "" { meta("label_site_declaration_id").or("") } else { if meta("label_site_declaration_id").or("") == "" { meta("label_declaration_id") } else { meta("label_declaration_id") + "," + meta("label_site_declaration_id") } } } else if $cite_site { meta("label_site_declaration_id").or("") } else { meta("label_declaration_id").or("") }
+          let c_under = if $cite_both { if meta("label_declared_under").or("") == "" { meta("label_site_declared_under").or("") } else { if meta("label_site_declared_under").or("") == "" { meta("label_declared_under") } else { meta("label_declared_under") + "," + meta("label_site_declared_under") } } } else if $cite_site { meta("label_site_declared_under").or("") } else { meta("label_declared_under").or("") }
           if $res.key != null {
             root.provenance.label = {"policy": $res.body.policy, "v": $res.body.v, "key": $res.key, "body": $res.body.format_json(no_indent: true).encode("base64")}
             root.provenance.label_source = $c_source
