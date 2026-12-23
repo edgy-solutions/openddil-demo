@@ -298,6 +298,7 @@ def _drop034(items):
 
 
 NO_STATUS = "no_status"
+BAD_STATUS = "status_not_integer"
 
 
 def _nogo(value):
@@ -339,6 +340,13 @@ CAT034_DROPS = [
     ("item_050_absent", _no_050(), NO_STATUS),
     ("item_050_null", _drop034({"050": None}), NO_STATUS),
     ("nogo_null", _nogo(None), NO_STATUS),
+    ("nogo_str_1", _nogo("1"), BAD_STATUS),
+    ("nogo_str_0", _nogo("0"), BAD_STATUS),
+    ("nogo_float_1_5", _nogo(1.5), BAD_STATUS),
+    ("nogo_bool_true", _nogo(True), BAD_STATUS),
+    ("nogo_bool_false", _nogo(False), BAD_STATUS),
+    ("nogo_object", _nogo({"v": 1}), BAD_STATUS),
+    ("nogo_list", _nogo([1]), BAD_STATUS),
     ("both_missing_counts_as_source", {"050": {}}, NO_SRC),
 ]
 
@@ -367,23 +375,47 @@ def test_cat034_kept_record_raises_nothing(blobl):
 
 
 @pytest.mark.parametrize("nogo", ["1", "0", 1.5], ids=["str_1", "str_0", "float_1_5"])
-def test_cat034_nogo_of_another_type_emits_with_health_unset(blobl, nogo):
-    # Not an integer 0 or 1, so not understood: the record is kept (a NOGO is
-    # present), health stays unset and never reads as NOMINAL. The mode is still set.
+def test_cat034_nogo_of_another_type_drops_the_whole_record(blobl, nogo):
+    # Not an integer: the whole record is dropped and counted under its own
+    # reason. Nothing from it is mapped, not even the functional mode.
     run = run_resource(blobl, CAT034_FILE, CAT034_LABEL, [env(34, _nogo(nogo))])
-    assert run.counters == [] and run.drop_logs == []
-    (out,) = run.records
-    assert out["operational_state"] == {"functional_mode": SCAN}
+    assert run.records == []
+    assert run.counters == [1]
+    assert run.drop_logs == [f"asterix_cat034_mapping dropped category=34 reason={BAD_STATUS}"]
 
 
 @pytest.mark.parametrize("nogo", [True, False], ids=["bool_true", "bool_false"])
 def test_cat034_boolean_nogo_is_not_read_as_a_number(blobl, nogo):
-    # A boolean is not an integer 0 or 1. Bloblang compares true == 1 and
-    # false == 0 as equal, so the mapping sends it to the unset arm first.
+    # A boolean is not an integer 0 or 1, though bloblang compares true == 1
+    # and false == 0 as equal: it is dropped like any other non-integer.
+    run = run_resource(blobl, CAT034_FILE, CAT034_LABEL, [env(34, _nogo(nogo))])
+    assert run.records == []
+    assert run.counters == [1]
+    assert run.drop_logs == [f"asterix_cat034_mapping dropped category=34 reason={BAD_STATUS}"]
+
+
+@pytest.mark.parametrize("nogo,health", [(0, "HEALTH_STATE_NOMINAL"), (1, "HEALTH_STATE_FAULT"), (2, None)],
+                         ids=["int_0", "int_1", "int_2"])
+def test_cat034_integer_nogo_is_still_mapped(blobl, nogo, health):
+    # The new drop arm lets every integer through; 2 stays not understood,
+    # so its health is unset, as before.
     run = run_resource(blobl, CAT034_FILE, CAT034_LABEL, [env(34, _nogo(nogo))])
     assert run.counters == [] and run.drop_logs == []
     (out,) = run.records
-    assert out["operational_state"] == {"functional_mode": SCAN}
+    expected = {"functional_mode": SCAN}
+    if health:
+        expected["health_state"] = health
+    assert out["operational_state"] == expected
+
+
+def test_cat034_counts_each_reason_apart(blobl):
+    envs = [env(34, _nogo("1"))] * 3 + [env(34, _no_nogo())] * 2 + [env(34, _items(0))]
+    run = run_resource(blobl, CAT034_FILE, CAT034_LABEL, envs)
+    assert len(run.records) == 1
+    assert sorted(run.counters) == [2, 3]
+    assert sorted(run.drop_logs) == sorted(
+        [f"asterix_cat034_mapping dropped category=34 reason={BAD_STATUS}"] * 3
+        + [f"asterix_cat034_mapping dropped category=34 reason={NO_STATUS}"] * 2)
 
 
 @pytest.mark.parametrize("nogo", [True, False], ids=["bool_true", "bool_false"])
@@ -399,7 +431,7 @@ def test_cat034_boolean_nogo_gives_the_same_result_as_a_string(blobl, nogo):
 # DEBUG line naming the same category and reason, and a mapping arm that does
 # not repeat a drop condition.
 
-REASONS = {"48": {NO_SRC, NO_TN}, "34": {NO_SRC, NO_STATUS}}
+REASONS = {"48": {NO_SRC, NO_TN}, "34": {NO_SRC, NO_STATUS, BAD_STATUS}}
 
 
 def _arms(filename, label):
