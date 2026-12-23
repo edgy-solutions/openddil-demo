@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { LinkShapingPanel } from '../LinkShapingPanel';
+import { NOT_YET } from '../../../lib/notYetKnown';
 import type { LinkControlStatus, LinkToxics } from '../../../lib/linkControl';
 
 const ZERO: LinkToxics = { latency_ms: 0, jitter_ms: 0, bandwidth_kb_s: 0 };
@@ -79,5 +80,53 @@ describe('LinkShapingPanel', () => {
     fireEvent.click(sw);
     fireEvent.click(btn('APPLY'));
     expect(onApply).toHaveBeenCalledWith(ZERO);
+  });
+
+  describe('unknown inputs', () => {
+    const presets = ['NOMINAL', 'CONTESTED', 'DEGRADED', 'SEVERED'];
+    const checked = () => presets.filter((n) => tile(n).getAttribute('aria-checked') === 'true');
+    const badge = (k: string) => document.querySelector(`[data-badge="${k}"]`)!.textContent;
+
+    it('toxics null: readouts show the not-yet-known glyph and no preset is selected', () => {
+      const { onApply, onSetEnabled } = setup({ toxics: null });
+      expect(badge('bw')).toBe(NOT_YET);
+      expect(badge('lat')).toBe(NOT_YET);
+      expect(badge('jit')).toBe(NOT_YET);
+      expect(checked()).toEqual([]);
+      expect(screen.queryByTestId('profile-custom')).toBeNull();
+      expect((document.getElementById('lk-bandwidth') as HTMLInputElement).value).toBe('0');
+      fireEvent.click(btn('APPLY'));
+      fireEvent.click(tile('NOMINAL'));
+      expect(onApply).not.toHaveBeenCalled();
+      expect(onSetEnabled).not.toHaveBeenCalled();
+    });
+
+    it('toxics null: the readouts do not read as 0 ms or UNLIMITED', () => {
+      setup({ toxics: null });
+      for (const k of ['bw', 'lat', 'jit']) {
+        expect(badge(k)).not.toMatch(/0 ms|UNLIMITED|none/);
+      }
+    });
+
+    it('enabled null: the link does not read as up, nor as severed', () => {
+      setup({ enabled: null });
+      expect(checked()).toEqual([]);
+      expect(screen.queryByText(/Link severed/)).toBeNull();
+      expect(screen.queryByTestId('profile-custom')).toBeNull();
+    });
+
+    it('enabled null: APPLY after a slider edit sends the toxics and never touches the toggle', () => {
+      const { onApply, onSetEnabled } = setup({ enabled: null });
+      fireEvent.change(document.getElementById('lk-latency')!, { target: { value: '500' } });
+      fireEvent.click(btn('APPLY'));
+      expect(onApply).toHaveBeenCalledTimes(1);
+      expect(onSetEnabled).not.toHaveBeenCalled();
+    });
+
+    it('CLEAR still sends real zeros', () => {
+      const { onApply } = setup({ enabled: null });
+      fireEvent.click(btn('CLEAR'));
+      expect(onApply).toHaveBeenCalledWith(ZERO);
+    });
   });
 });

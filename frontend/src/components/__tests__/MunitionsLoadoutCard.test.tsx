@@ -3,6 +3,7 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { MunitionsLoadoutView } from '../MunitionsLoadoutCard';
+import { NOT_YET } from '../../lib/notYetKnown';
 import { buildMunitionsLedger } from '../../lib/munitionsLedger';
 
 const KEY = '2.1.225.1.0.0.0';
@@ -100,5 +101,18 @@ describe('MunitionsLoadoutView', () => {
     });
     expect(h).toContain('data-testid="loadout-second-source"');
     expect(h).toContain('data-testid="loadout-row"');
+  });
+
+  it('shows the not-yet-known glyph, not 0, for a store with no ammo reading', () => {
+    const h = html({
+      ledger: ledger(FIVE),
+      secondSource: [{
+        launcher_asset_id: 'L1', capability_id: 'c1', munition_type: 'SOME_TYPE',
+        current_ammo: null, initial_ammo: null, expended: null,
+      }],
+    });
+    expect(h).toContain(`${NOT_YET} / ${NOT_YET}`);
+    expect(h).not.toContain('/ 0');
+    expect(h).not.toContain('>0 / 0');
   });
 });

@@ -35,6 +35,8 @@ import {
   useMunitionsStockpile,
   type MunitionTypeRollup,
 } from '../../hooks';
+import { rollupByType, totalsOf, type StockpileTotals } from '../../hooks/useMunitionsStockpile';
+import { formatCount } from '../../lib/notYetKnown';
 import { moveInputs } from '../../deployment';
 import { displayMunitionType } from '../../lib/munitionType';
 import { usePostureClock } from '../../lib/posture';
@@ -54,7 +56,7 @@ const HEAD = 'text-[10px] text-slate-500 tracking-widest uppercase text-right';
 
 export interface CapabilitySecondSource {
   byType: MunitionTypeRollup[];
-  totals: { available: number; expended: number; initial: number };
+  totals: StockpileTotals;
   reset: () => void;
 }
 
@@ -191,10 +193,12 @@ function SecondSource({ capability }: { capability: CapabilitySecondSource }) {
         {capability.byType.map((row) => {
           // Color the available count by consumption fraction: full
           // = emerald, drained past 75% = amber, fully drained = rose.
-          const drainFrac = row.initial > 0
+          const drainFrac = row.initial != null && row.initial > 0 && row.available != null
             ? (row.initial - row.available) / row.initial
             : 0;
-          const availClass = row.available === 0
+          const availClass = row.available == null
+            ? 'text-slate-500'
+            : row.available === 0
             ? 'text-rose-400 font-bold'
             : drainFrac > 0.75
               ? 'text-amber-400'
@@ -207,9 +211,9 @@ function SecondSource({ capability }: { capability: CapabilitySecondSource }) {
                   ({row.launcher_count} lncher{row.launcher_count === 1 ? '' : 's'})
                 </span>
               </div>
-              <div className={`text-right tabular-nums ${availClass}`}>{row.available}</div>
-              <div className="text-right tabular-nums text-slate-300">{row.expended}</div>
-              <div className="text-right tabular-nums text-slate-500">{row.initial}</div>
+              <div className={`text-right tabular-nums ${availClass}`}>{formatCount(row.available)}</div>
+              <div className="text-right tabular-nums text-slate-300">{formatCount(row.expended)}</div>
+              <div className="text-right tabular-nums text-slate-500">{formatCount(row.initial)}</div>
             </div>
           );
         })}
@@ -217,13 +221,13 @@ function SecondSource({ capability }: { capability: CapabilitySecondSource }) {
           TOTAL
         </div>
         <div className="border-t border-slate-800 pt-1 mt-1 text-right tabular-nums text-emerald-400 font-bold">
-          {capability.totals.available}
+          {formatCount(capability.totals.available)}
         </div>
         <div className="border-t border-slate-800 pt-1 mt-1 text-right tabular-nums text-slate-300">
-          {capability.totals.expended}
+          {formatCount(capability.totals.expended)}
         </div>
         <div className="border-t border-slate-800 pt-1 mt-1 text-right tabular-nums text-slate-500">
-          {capability.totals.initial}
+          {formatCount(capability.totals.initial)}
         </div>
       </div>
     </div>
@@ -369,29 +373,8 @@ export default function MunitionsInventory({
     const filtered = stockpile.entries.filter(
       (e) => launcherIdFilter.has(e.launcher_asset_id),
     );
-    const map = new Map<string, MunitionTypeRollup>();
-    for (const e of filtered) {
-      let row = map.get(e.munition_type);
-      if (!row) {
-        row = {
-          munition_type: e.munition_type,
-          available: 0, expended: 0, initial: 0, launcher_count: 0,
-        };
-        map.set(e.munition_type, row);
-      }
-      row.available += e.current_ammo;
-      row.expended  += e.expended;
-      row.initial   += e.initial_ammo;
-      row.launcher_count += 1;
-    }
-    const byType = Array.from(map.values()).sort(
-      (a, b) => b.initial - a.initial || a.munition_type.localeCompare(b.munition_type),
-    );
-    let available = 0, expended = 0, initial = 0;
-    for (const r of byType) {
-      available += r.available; expended += r.expended; initial += r.initial;
-    }
-    return { byType, totals: { available, expended, initial } };
+    const byType = rollupByType(filtered);
+    return { byType, totals: totalsOf(byType) };
   }, [stockpile.entries, stockpile.byType, stockpile.totals, launcherIdFilter]);
 
   const capability = view.byType.length === 0

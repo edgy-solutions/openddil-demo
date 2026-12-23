@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { classifySeverity, matchesSeverityFilter } from '../eventSeverity';
+import {
+  CONFIG_BANDS, LOGISTICS_BANDS, SEVERITY_FILTERS, classifySeverity, matchesSeverityFilter,
+  type SeverityFilter,
+} from '../eventSeverity';
 
 describe('classifySeverity', () => {
   const rows: Array<[string | null, string, string]> = [
@@ -38,5 +41,50 @@ describe('matchesSeverityFilter', () => {
     expect(matchesSeverityFilter('CONFIG_DEVIATES', cfg)).toBe(true);
     expect(matchesSeverityFilter('CONFIG_DEVIATES', log)).toBe(false);
     expect(matchesSeverityFilter('CONFIG_DEVIATES', none)).toBe(false);
+  });
+});
+
+describe('bare severity tokens', () => {
+  it('keeps the two vocabularies disjoint', () => {
+    const overlap = Object.keys(LOGISTICS_BANDS).filter((k) => k in CONFIG_BANDS);
+    expect(overlap).toEqual([]);
+  });
+
+  it.each([
+    ['CRITICAL', 'critical'],
+    ['NON_OPERATIONAL', 'critical'],
+    ['DEGRADED', 'degraded'],
+    ['OK', 'ok'],
+    ['NOMINAL', 'ok'],
+  ])('bare %s is a logistics band', (tok, band) => {
+    expect(classifySeverity(tok)).toEqual({ axis: 'logistics', band, raw: tok });
+  });
+
+  it.each([
+    ['NOT_MISSION_CAPABLE', 'deviates'],
+    ['MAJOR_DISCREPANCY', 'deviates'],
+    ['MINOR_DISCREPANCY', 'deviates'],
+    ['IN_COMPLIANCE', 'ok'],
+  ])('bare %s is a config band', (tok, band) => {
+    expect(classifySeverity(tok)).toEqual({ axis: 'config', band, raw: tok });
+  });
+
+  it('handles lower case and whitespace, keeping raw unchanged', () => {
+    expect(classifySeverity('  critical ')).toEqual({ axis: 'logistics', band: 'critical', raw: '  critical ' });
+    expect(classifySeverity('in_compliance')).toMatchObject({ axis: 'config', band: 'ok' });
+  });
+
+  it.each(['MAJOR', 'MINOR', 'WARNING', '', 'SOME_OTHER_CRITICAL', 'FOO_BAR'])(
+    '%j stays unknown / not_reported',
+    (tok) => {
+      expect(classifySeverity(tok)).toEqual({ axis: 'unknown', band: 'not_reported', raw: tok });
+    },
+  );
+
+  it('a not_reported row matches no filter option except ALL', () => {
+    const c = classifySeverity('MAJOR');
+    const matching = SEVERITY_FILTERS.map((f) => f.value as SeverityFilter)
+      .filter((f) => matchesSeverityFilter(f, c));
+    expect(matching).toEqual(['ALL']);
   });
 });

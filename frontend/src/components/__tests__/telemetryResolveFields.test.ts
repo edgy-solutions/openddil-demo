@@ -56,10 +56,19 @@ describe('resolveFields', () => {
       expect(r.fields.map((f) => f.value)).toEqual([2, 5, 41.5, 63.25]);
     });
 
-    it('reads missing numeric keys as 0', () => {
+    it('reads missing numeric keys as null, never 0', () => {
       const r = resolveFields(config, null, { element_count: 3 });
       expect(r.source).toBe('rollup');
+      expect(r.fields.map((f) => f.value)).toEqual([null, null, null, null]);
+      expect(r.fields.map((f) => f.hasValue)).toEqual([false, false, false, false]);
+    });
+
+    it('keeps a real 0 as 0', () => {
+      const r = resolveFields(config, null, {
+        element_count: 3, critical_count: 0, degraded_count: 0, avg_temp_c: 0, avg_load_pct: 0,
+      });
       expect(r.fields.map((f) => f.value)).toEqual([0, 0, 0, 0]);
+      expect(r.fields.every((f) => f.hasValue)).toBe(true);
     });
 
     it('treats element_count 0 or missing as no rollup', () => {

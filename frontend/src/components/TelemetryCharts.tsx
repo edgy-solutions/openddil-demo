@@ -32,6 +32,7 @@ import { Chart, registerables } from 'chart.js';
 import type { TelemetryLatest, Quantity } from '../hooks';
 import { platformChartConfig, type ChartField } from '../config/platformChartConfig';
 import { SyncingNotice } from './SyncingNotice';
+import { NOT_YET } from '../lib/notYetKnown';
 import type { ElementRollup } from '../hooks/useTelemetryWindows';
 import {
   OFF_LEVELS,
@@ -87,9 +88,9 @@ interface ResolvedField {
   label: string;
   unit: string;
   anomalyThreshold?: number;
-  value: number;
-  /** False when sustainment lookup didn't find the field (rendered as
-   *  "n/a"). Always true for sim-derived (we compute a number). */
+  /** Null when the reading is missing: charted as a gap, shown as NOT_YET. */
+  value: number | null;
+  /** False when the reading is missing (value is null). */
   hasValue: boolean;
 }
 
@@ -116,8 +117,8 @@ interface SimDerivedField {
   label: string;
   unit: string;
   anomalyThreshold?: number;
-  /** Same stat read from the edge's element rollup (missing key = 0). */
-  readRollup: (rollup: ElementRollup) => number;
+  /** Same stat read from the edge's element rollup (missing key = null, a gap). */
+  readRollup: (rollup: ElementRollup) => number | null;
 }
 
 const SIM_DERIVED_FIELDS: SimDerivedField[] = [
@@ -126,26 +127,26 @@ const SIM_DERIVED_FIELDS: SimDerivedField[] = [
     label: 'CRITICAL ELEMENTS',
     unit: '',
     anomalyThreshold: 1, // any red element fires anomaly
-    readRollup: (r) => r.critical_count ?? 0,
+    readRollup: (r) => r.critical_count ?? null,
   },
   {
     id: 'sim.degraded_elements',
     label: 'DEGRADED ELEMENTS',
     unit: '',
     anomalyThreshold: 50,
-    readRollup: (r) => r.degraded_count ?? 0,
+    readRollup: (r) => r.degraded_count ?? null,
   },
   {
     id: 'sim.avg_element_temp',
     label: 'AVG ELEMENT TEMP',
     unit: '°C',
-    readRollup: (r) => r.avg_temp_c ?? 0,
+    readRollup: (r) => r.avg_temp_c ?? null,
   },
   {
     id: 'sim.avg_element_load',
     label: 'AVG ELEMENT LOAD',
     unit: '%',
-    readRollup: (r) => r.avg_load_pct ?? 0,
+    readRollup: (r) => r.avg_load_pct ?? null,
   },
 ];
 
@@ -179,7 +180,7 @@ export function resolveFields(
           label: f.label,
           unit: q?.unit ?? '',
           anomalyThreshold: f.anomalyThreshold,
-          value: q?.value ?? 0,
+          value: q?.value ?? null,
           hasValue: q != null,
         };
       }),
@@ -195,7 +196,7 @@ export function resolveFields(
         unit: f.unit,
         anomalyThreshold: f.anomalyThreshold,
         value: f.readRollup(elementRollup),
-        hasValue: true,
+        hasValue: f.readRollup(elementRollup) != null,
       })),
       source: 'rollup',
     };
@@ -283,7 +284,7 @@ export default function TelemetryCharts({
   // histories, or just a different asset selection).
   const chartRefs = useRef<(HTMLCanvasElement | null)[]>([]);
   const chartInstances = useRef<(Chart | undefined)[]>([]);
-  const dataHistories = useRef<number[][]>([]);
+  const dataHistories = useRef<(number | null)[][]>([]);
   // Rebuild key: source + variant + field count + assetId. When ANY of
   // these change, the chart set is rebuilt and histories reset. Asset-id
   // is in the key so an operator switching between two MRAD assets
@@ -297,7 +298,7 @@ export default function TelemetryCharts({
   useEffect(() => {
     if (source === 'empty' || source === 'off') return;
     if (prevRebuildKey.current !== rebuildKey) {
-      dataHistories.current = fields.map(() => Array(HISTORY).fill(0));
+      dataHistories.current = fields.map(() => Array(HISTORY).fill(null));
       prevRebuildKey.current = rebuildKey;
     }
     fields.forEach((_f, idx) => {
@@ -320,6 +321,7 @@ export default function TelemetryCharts({
             fill: true,
             pointRadius: 0,
             tension: 0.4,
+            spanGaps: false,
           }],
         },
         options: commonOptions,
@@ -342,7 +344,7 @@ export default function TelemetryCharts({
       hist.push(field.value);
       hist.shift();
       const isAnomaly =
-        field.anomalyThreshold != null && field.value >= field.anomalyThreshold;
+        field.anomalyThreshold != null && field.value != null && field.value >= field.anomalyThreshold;
       const color = isAnomaly || degraded ? '#f43f5e' : '#22d3ee';
       const inst = chartInstances.current[idx];
       if (inst) {
@@ -478,10 +480,10 @@ export default function TelemetryCharts({
         <>
           {fields.map((field, idx) => {
             const isAnomaly =
-              field.anomalyThreshold != null && field.value >= field.anomalyThreshold;
-            const displayValue = field.hasValue
+              field.anomalyThreshold != null && field.value != null && field.value >= field.anomalyThreshold;
+            const displayValue = field.value != null
               ? `${field.value.toFixed(field.unit === '' ? 0 : 1)}${field.unit ? ' ' + field.unit : ''}`
-              : 'n/a';
+              : NOT_YET;
             return (
               <div key={field.id} className="mb-4">
                 <div className="flex justify-between text-xs mb-1">

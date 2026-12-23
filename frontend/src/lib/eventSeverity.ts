@@ -16,7 +16,7 @@ export interface SeverityClass {
 const LOGISTICS_PREFIX = 'LOGISTICS_SEVERITY_';
 const CONFIG_PREFIX = 'CONFIG_STATUS_';
 
-const LOGISTICS_BANDS: Record<string, SeverityBand> = {
+export const LOGISTICS_BANDS: Record<string, SeverityBand> = {
   CRITICAL: 'critical',
   NON_OPERATIONAL: 'critical',
   DEGRADED: 'degraded',
@@ -24,7 +24,7 @@ const LOGISTICS_BANDS: Record<string, SeverityBand> = {
   NOMINAL: 'ok',
 };
 
-const CONFIG_BANDS: Record<string, SeverityBand> = {
+export const CONFIG_BANDS: Record<string, SeverityBand> = {
   NOT_MISSION_CAPABLE: 'deviates',
   MAJOR_DISCREPANCY: 'deviates',
   MINOR_DISCREPANCY: 'deviates',
@@ -43,6 +43,9 @@ export function classifySeverity(raw: string | null): SeverityClass {
     const band = CONFIG_BANDS[token.slice(CONFIG_PREFIX.length)];
     return { axis: band ? 'config' : 'unknown', band: band ?? 'not_reported', raw };
   }
+  // A bare token (no prefix) counts only when it is exactly a known key.
+  if (Object.hasOwn(LOGISTICS_BANDS, token)) return { axis: 'logistics', band: LOGISTICS_BANDS[token], raw };
+  if (Object.hasOwn(CONFIG_BANDS, token)) return { axis: 'config', band: CONFIG_BANDS[token], raw };
   return { axis: 'unknown', band: 'not_reported', raw };
 }
 

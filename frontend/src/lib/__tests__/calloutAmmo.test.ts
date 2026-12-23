@@ -19,8 +19,8 @@ const LAUNCHES: LedgerLaunchInput[] = [
 const ledger = (launches = LAUNCHES) => buildMunitionsLedger({
   fleet: FLEET, launches, resupplies: [], tracks: [], declaredLoad: LOAD, asOfMs: T0 + 300_000,
 });
-const feed = (id: string, cur: number, max: number): StockpileEntry => ({
-  launcher_asset_id: id, capability_id: 'c', munition_type: KEY, current_ammo: cur, initial_ammo: max, expended: max - cur,
+const feed = (id: string, cur: number | null, max: number): StockpileEntry => ({
+  launcher_asset_id: id, capability_id: 'c', munition_type: KEY, current_ammo: cur, initial_ammo: max, expended: cur == null ? null : max - cur,
 });
 
 describe('calloutAmmo', () => {
@@ -44,5 +44,14 @@ describe('calloutAmmo', () => {
   it('shows no tail when neither source carries the launcher', () => {
     expect(calloutAmmo('L2', ledger(), [])).toBeNull();
     expect(calloutAmmo('X9', ledger(), [])).toBeNull();
+  });
+
+  it('shows no tail when the feed has no reading, never 0/n', () => {
+    expect(calloutAmmo('L2', ledger(), [feed('L2', null, 0)])).toBeNull();
+  });
+
+  it('sums only the stores that have a reading', () => {
+    expect(calloutAmmo('L2', ledger(), [feed('L2', 4, 6), feed('L2', null, 0)]))
+      .toEqual({ text: '4/6', depleted: false, source: 'feed' });
   });
 });

@@ -48,17 +48,20 @@ export interface StockpileEntry {
   launcher_asset_id: string;
   capability_id:     string;
   munition_type:     string;
-  current_ammo:      number;
-  initial_ammo:      number;
-  expended:          number;
+  /** Null when the feed carries no usable ammo reading for this store. */
+  current_ammo:      number | null;
+  /** Max current_ammo seen so far; null when no reading has been seen. */
+  initial_ammo:      number | null;
+  /** Null whenever current_ammo is null. */
+  expended:          number | null;
 }
 
 /** One rollup row per munition_type across the whole fleet. */
 export interface MunitionTypeRollup {
   munition_type: string;
-  available:     number;   // sum of current_ammo across launchers
-  expended:      number;   // sum of expended across launchers
-  initial:       number;   // sum of initial_ammo (= available + expended)
+  available:     number | null;   // sum of known current_ammo; null when none is known
+  expended:      number | null;   // sum of known expended; null when none is known
+  initial:       number | null;   // sum of known initial_ammo; null when none is known
   launcher_count: number;  // number of distinct launchers carrying this type
 }
 
@@ -68,15 +71,63 @@ export interface MunitionsStockpileResult {
   /** Per-munition-type totals. */
   byType: MunitionTypeRollup[];
   /** Fleet-wide sums. */
-  totals: {
-    available: number;
-    expended: number;
-    initial: number;
-  };
+  totals: StockpileTotals;
   /** Zero the running max-seen accumulator (post-flush recovery). */
   reset: () => void;
   isLoading: boolean;
   isError:   boolean;
+}
+
+export interface StockpileTotals {
+  available: number | null;
+  expended: number | null;
+  initial: number | null;
+}
+
+/** Sum of the known values; null when there are none (never a zero). */
+function sumKnown(values: Array<number | null>): number | null {
+  let sum: number | null = null;
+  for (const v of values) if (v != null) sum = (sum ?? 0) + v;
+  return sum;
+}
+
+/** Ammo as read from the feed: null unless it is a finite number, or a
+ *  string that trims to non-empty and parses to a finite number. Booleans,
+ *  arrays, objects and blank or non-numeric strings are unknown. */
+export function readAmmo(raw: unknown): number | null {
+  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : null;
+  if (typeof raw === 'string' && raw.trim() !== '') {
+    const n = Number(raw);
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
+}
+
+/** Per-munition-type rollup of entries, nulls left out of the sums. */
+export function rollupByType(entries: StockpileEntry[]): MunitionTypeRollup[] {
+  const groups = new Map<string, StockpileEntry[]>();
+  for (const e of entries) {
+    const g = groups.get(e.munition_type);
+    if (g) g.push(e); else groups.set(e.munition_type, [e]);
+  }
+  const rows = Array.from(groups, ([munition_type, g]): MunitionTypeRollup => ({
+    munition_type,
+    available:      sumKnown(g.map((e) => e.current_ammo)),
+    expended:       sumKnown(g.map((e) => e.expended)),
+    initial:        sumKnown(g.map((e) => e.initial_ammo)),
+    launcher_count: g.length,
+  }));
+  // Largest-stockpile types first (typical operator scan order).
+  return rows.sort((a, b) => (b.initial ?? 0) - (a.initial ?? 0) || a.munition_type.localeCompare(b.munition_type));
+}
+
+/** Fleet-wide totals over rollup rows; null when no row has a known value. */
+export function totalsOf(byType: MunitionTypeRollup[]): StockpileTotals {
+  return {
+    available: sumKnown(byType.map((r) => r.available)),
+    expended:  sumKnown(byType.map((r) => r.expended)),
+    initial:   sumKnown(byType.map((r) => r.initial)),
+  };
 }
 
 /** Cache-key format: `<launcher_asset_id>|<capability_id>`. Pipe is
@@ -114,13 +165,15 @@ export function useMunitionsStockpile(): MunitionsStockpileResult {
       const launcherId = row.asset_id;
       for (const store of row.capabilities ?? []) {
         const capId = String(store?.capability_id ?? '');
-        // Coerce numeric ammo -- Electric returns numbers as strings
-        // sometimes; guard with Number() + fallback to 0.
-        const currentAmmo = Number(store?.ammo ?? 0) || 0;
+        // Electric returns numbers as strings sometimes; a missing or
+        // non-numeric reading is unknown (null), not an empty store.
+        const currentAmmo = readAmmo(store?.ammo);
         const key = cacheKey(launcherId, capId);
-        const prevMax = maxSeen.get(key) ?? 0;
-        const nextMax = Math.max(prevMax, currentAmmo);
-        if (nextMax !== prevMax) {
+        const prevMax = maxSeen.get(key);
+        const nextMax = currentAmmo == null
+          ? (prevMax ?? null)
+          : Math.max(prevMax ?? currentAmmo, currentAmmo);
+        if (nextMax != null && nextMax !== prevMax) {
           maxSeen.set(key, nextMax);
         }
         out.push({
@@ -129,7 +182,7 @@ export function useMunitionsStockpile(): MunitionsStockpileResult {
           munition_type:     extractMunitionType(capId, launcherId),
           current_ammo:      currentAmmo,
           initial_ammo:      nextMax,
-          expended:          Math.max(0, nextMax - currentAmmo),
+          expended:          currentAmmo == null || nextMax == null ? null : Math.max(0, nextMax - currentAmmo),
         });
       }
     }
@@ -139,42 +192,9 @@ export function useMunitionsStockpile(): MunitionsStockpileResult {
     // it directly. eslint-disable-next-line react-hooks/exhaustive-deps
   }, [caps.data, version]);
 
-  const byType = useMemo<MunitionTypeRollup[]>(() => {
-    const map = new Map<string, MunitionTypeRollup>();
-    for (const e of entries) {
-      const key = e.munition_type;
-      let row = map.get(key);
-      if (!row) {
-        row = {
-          munition_type:  key,
-          available:      0,
-          expended:       0,
-          initial:        0,
-          launcher_count: 0,
-        };
-        map.set(key, row);
-      }
-      row.available      += e.current_ammo;
-      row.expended       += e.expended;
-      row.initial        += e.initial_ammo;
-      row.launcher_count += 1;
-    }
-    // Sort by initial capacity desc so the largest-stockpile types
-    // read first (typical operator scan order).
-    return Array.from(map.values()).sort(
-      (a, b) => b.initial - a.initial || a.munition_type.localeCompare(b.munition_type),
-    );
-  }, [entries]);
+  const byType = useMemo(() => rollupByType(entries), [entries]);
 
-  const totals = useMemo(() => {
-    let available = 0, expended = 0, initial = 0;
-    for (const r of byType) {
-      available += r.available;
-      expended  += r.expended;
-      initial   += r.initial;
-    }
-    return { available, expended, initial };
-  }, [byType]);
+  const totals = useMemo(() => totalsOf(byType), [byType]);
 
   return {
     entries,
