@@ -283,3 +283,86 @@ def test_read_visible_row_works_for_the_region_tables_and_the_registry(env, monk
         assert by_table[table].startswith("(asset_id = 'a1') AND (")
     assert by_table["asset_registry"] == f"(asset_id = 'a1') AND (label_key IN ('{akey}'))" \
         or f"label_key IN ('{akey}')" in by_table["asset_registry"]
+
+
+# ---- mixed key and null-key rows; held policies; registry rows with no key --------------
+# The filters are SQL text and are checked as text: nothing here runs them against rows.
+def _null_branch(env, nations):
+    return "(label_key IS NULL AND (" + env.policy_predicate(nations) + "))"
+
+
+def test_a_viewer_not_admitted_to_a_class_still_reaches_null_key_rows_by_nation(env, monkeypatch):
+    p = _hold(env, monkeypatch, NATION_ONLY)
+    k_atl, atl = _class(p, ["ATL"])
+    k_bdr, bdr = _class(p, ["BDR"])
+    env.reg["rows"] = [atl, bdr]
+    for table in ("region_fleet_summary", "region_top_factors", "region_wear_trends"):
+        clause = env.row_filter(BDR, table)
+        # a keyed BDR row matches the key list, a keyed ATL row of the same region does not,
+        # and a null-key row is left to the nation rule
+        assert clause == f"(label_key IN ('{k_bdr}')) OR {_null_branch(env, ['BDR'])}"
+        assert k_atl not in clause
+
+
+def test_a_viewer_with_no_admitted_class_gets_only_the_null_key_nation_branch(env, monkeypatch):
+    p = _hold(env, monkeypatch, NATION_ONLY)
+    _k, row = _class(p, ["ATL"])
+    env.reg["rows"] = [row]
+    clause = env.row_filter({"nation": ["CRD"]}, "region_fleet_summary")
+    assert clause == _null_branch(env, ["CRD"])
+    assert "label_key IN" not in clause
+
+
+def test_held_policies_keep_the_null_key_nation_fallback(env, monkeypatch):
+    p = _hold(env, monkeypatch, TWO_DIM)
+    assert env._held_policies() is not None
+    _k, h1_only = _class(p, ["ATL"], ["H1"])
+    env.reg["rows"] = [h1_only]
+    # the held policy's class admission refuses this viewer every class ...
+    assert env._admitted_class_keys(ATL_NO_HOLDER) == []
+    # ... and the fallback still admits null-key rows by nation, which class admission would not
+    assert env.row_filter(ATL_NO_HOLDER, "region_wear_trends") == _null_branch(env, ["ATL"])
+
+
+def test_held_policies_with_an_admitted_class_carry_both_branches(env, monkeypatch):
+    p = _hold(env, monkeypatch, TWO_DIM)
+    k_h1, h1 = _class(p, ["ATL"], ["H1"])
+    k_none, none = _class(p, ["ATL"], [])
+    env.reg["rows"] = [h1, none]
+    assert env.row_filter(ATL_NO_HOLDER, "region_top_factors") == (
+        f"(label_key IN ('{k_none}')) OR {_null_branch(env, ['ATL'])}")
+    both = env.row_filter(ATL_H1, "region_top_factors")
+    assert f"'{k_h1}'" in both and f"'{k_none}'" in both and both.endswith(_null_branch(env, ["ATL"]))
+
+
+def test_asset_registry_has_no_null_key_branch_so_a_null_key_row_never_matches(env, monkeypatch):
+    p = _hold(env, monkeypatch, NATION_ONLY)
+    key, row = _asset_row(env, p, "ATL", [])
+    env.reg["rows"] = [row]
+    clause = env.row_filter(ATL, "asset_registry")
+    assert clause == f"label_key IN ('{key}')"
+    assert "IS NULL" not in clause and env.policy_predicate(["ATL"]) not in clause
+
+
+def test_asset_registry_with_no_admitted_key_matches_nothing(env, monkeypatch):
+    _hold(env, monkeypatch, NATION_ONLY)
+    env.reg["rows"] = []
+    assert env.row_filter(ATL, "asset_registry") == "false"
+    assert env.row_filter({"nation": ["BDR"]}, "asset_registry") == "false"
+
+
+def test_asset_registry_read_by_id_composes_the_key_filter_without_a_null_branch(env, monkeypatch):
+    p = _hold(env, monkeypatch, NATION_ONLY)
+    key, row = _asset_row(env, p, "ATL", [])
+    env.reg["rows"] = [row]
+    seen = []
+
+    def fake_follow(table, where, columns, default_key):
+        if table == "label_registry":
+            return [dict(r) for r in env.reg["rows"]]
+        seen.append(where)
+        return []
+
+    monkeypatch.setattr(env, "_follow_shape", fake_follow)
+    assert env.read_visible_row("asset_registry", "a1", ATL) is None
+    assert seen and "IS NULL" not in seen[-1] and f"label_key IN ('{key}')" in seen[-1]
