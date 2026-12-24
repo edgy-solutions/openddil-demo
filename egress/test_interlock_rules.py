@@ -205,6 +205,18 @@ def test_task_refs_that_differ_only_in_case_or_spaces_are_two_classes(tmp_path):
     assert [r.task_ref for r in load_rules(tmp_path)["variant-a"]] == ["t", "T", "t "]
 
 
+@pytest.mark.parametrize("asked", ["T", "t ", " t", "t\t"])
+def test_the_check_matches_a_task_class_as_written(tmp_path, asked):
+    # The check compares the text as written too. A class that differs from
+    # the rule's only in case or in spaces is another class, with no rule.
+    write(tmp_path, "variant-a.yaml", one_rule("- task_ref: t\n  refuse_while: [emitting]\n"))
+    rules = load_rules(tmp_path)
+    same = interlock.check(rules, _state(emitting=True), "asset-1", ["t"], now=NOW)
+    assert same.reason == interlock.REASON_INTERLOCK_CONFLICT
+    other = interlock.check(rules, _state(emitting=True), "asset-1", [asked], now=NOW)
+    assert other.reason == interlock.REASON_INTERLOCK_NO_RULE
+
+
 def test_a_repeat_in_one_file_loads_nothing_from_the_others(tmp_path):
     write(tmp_path, "variant-a.yaml", CHART)
     write(tmp_path, "variant-b.yaml", one_rule(
