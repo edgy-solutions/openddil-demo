@@ -184,6 +184,11 @@ def pep_url(rig, monkeypatch, tmp_path):
     monkeypatch.setattr(pep, "FAULT_CATALOG", {"variants": {}})
     monkeypatch.setattr(pep, "element_release",
                         lambda principal, view: state["released"].append(list(view)))
+    # The golden was taken before the existence switch existed. With hiding
+    # on, GET /arrivals first reads the caller's own declarations, a read
+    # this file does not test; hiding off keeps the route as the golden
+    # recorded it. The switch's own rule is tested in test_pep_arrivals.py.
+    monkeypatch.setattr(pep, "ASSET_EXISTENCE_HIDDEN", False)
     pep._reports_cache.clear()
     pep.REPORTS_CACHE_S = 0.0
     return base
