@@ -199,7 +199,9 @@ ROUTES = {
             "telemetry row only when the viewer's nations may see it. Declared exception: unlabelled undeclared "
             "rows, to declare roles at the owned edge (ADR-0050 s3). With hiding on the listing is served only to "
             "central and to an account with a declaration at the edge",
-        ["test_probe_05_arrivals_fielding", "test_probe_05_arrivals_undeclared_list_follows_the_label_rule"]),
+        ["test_probe_05_arrivals_fielding", "test_probe_05_arrivals_undeclared_list_follows_the_label_rule",
+         "test_probe_05_arrivals_fielding_with_hiding_on",
+         "test_probe_05_arrivals_undeclared_list_follows_the_label_rule_with_hiding_on"]),
     ("GET", "/arrivals/summary"): _r(
         LF, "counts only; fielding uses policy_predicate (pep.py:3593), telemetry is edge-scoped (pep.py:3589). "
             "With hiding on the summary shows central every edge and an account only the edges it declared at",
