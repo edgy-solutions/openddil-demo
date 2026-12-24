@@ -139,6 +139,24 @@ def test_same_task_ref_on_two_variants_loads(tmp_path):
         "variant-b": (Rule("t", ("launcher_raised",)),)}
 
 
+def test_the_check_still_reads_every_rule_it_is_handed_for_a_class():
+    # The loader no longer hands the check two rules for one class. A mapping
+    # built another way still can, and the check must not take only the first.
+    rules = {"variant-a": (
+        Rule("t", ("launcher_raised",)),
+        Rule("u", ("round_in_flight",)),
+        Rule("t", ("emitting",)))}
+    quiet = interlock.check(rules, _state(), "asset-1", ["t"], now=NOW)
+    assert quiet.reason is None
+    assert [c["state"] for c in quiet.record["checked_states"]] == ["emitting", "launcher_raised"]
+    first = interlock.check(rules, _state(launcher_raised=True), "asset-1", ["t"], now=NOW)
+    assert first.reason == interlock.REASON_INTERLOCK_CONFLICT
+    assert "launcher_raised=true" in first.detail and "emitting=true" not in first.detail
+    last = interlock.check(rules, _state(emitting=True), "asset-1", ["t"], now=NOW)
+    assert last.reason == interlock.REASON_INTERLOCK_CONFLICT
+    assert "emitting=true" in last.detail
+
+
 def test_task_refs_that_differ_only_in_case_or_spaces_are_two_classes(tmp_path):
     # The loader compares the text as written, the way the check matches it.
     write(tmp_path, "variant-a.yaml", one_rule(
