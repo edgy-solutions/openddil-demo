@@ -35,7 +35,9 @@ exact order:
 
 After step 6 and before the admit, an entry that carries an `interlock`
 block (and only such an entry) also has the asset's stored state compared
-with per-variant rules (`interlock.py`, ADR-0052 section 2): a declared
+with per-variant rules (`interlock.py`, ADR-0052 section 2; the rule files
+are read at startup from the folder named by
+`OPENDDIL_EGRESS_INTERLOCKS_DIR`): a declared
 conflict is refused `interlock_conflict`, a state that cannot be read is
 refused `interlock_state_unknown`, and a declared task class with no rule on
 the asset's variant is refused `interlock_no_rule`. There is no generic
@@ -98,7 +100,8 @@ from startup import require_columns, require_tables, require_topics, store_dsn_f
 from interlock import (
     NOT_READ_DETAIL, REASON_INTERLOCK_CONFLICT, REASON_INTERLOCK_NO_RULE,  # noqa: F401
     REASON_INTERLOCK_STATE_UNKNOWN,  # noqa: F401
-    AssetState, Rule, check as interlock_check, not_read_record,
+    AssetState, Rule, RulesError, check as interlock_check, not_read_record,
+    rules_from_env,
 )
 from kinds import Declarations
 
@@ -1136,6 +1139,7 @@ def log_counters(name: str, counters: Mapping[str, int]) -> None:
 CONFIG_PATH = os.getenv("OPENDDIL_EGRESS_INTAKE_CONFIG")
 KINDS_DIR = Path(os.getenv(
     "OPENDDIL_EGRESS_KINDS_DIR", str(Path(__file__).parent / "kind-schemas")))
+INTERLOCKS_DIR = os.getenv("OPENDDIL_EGRESS_INTERLOCKS_DIR")
 BROKERS = os.getenv("OPENDDIL_EGRESS_BROKERS", "redpanda-hq:19092")
 COUNTER_LOG_INTERVAL_S = 60.0
 
@@ -1515,6 +1519,28 @@ async def require_interlock_columns(
     await require_columns(store_dsn, INTERLOCK_STATE_COLUMNS, connect=connect)
 
 
+def startup_interlock_rules(
+    directory: str | None, entries: Sequence[IntakeEntry],
+) -> dict[str, tuple[Rule, ...]] | None:
+    """The rules for this process, or None when they cannot be loaded (already logged)."""
+    try:
+        rules = rules_from_env(directory)
+    except RulesError as exc:
+        log.error("FATAL: interlock rules failed to load: %s", exc)
+        return None
+    if directory:
+        log.info(
+            "interlock rules loaded: %d variant(s), %d rule(s)",
+            len(rules), sum(len(v) for v in rules.values()))
+    if not rules:
+        for entry in entries:
+            if entry.interlock is not None:
+                log.warning(
+                    "entry %r has an interlock block and no interlock rules are loaded: "
+                    "every release on it is refused interlock_state_unknown", entry.name)
+    return rules
+
+
 async def _main_async() -> int:
     from confluent_kafka import Consumer  # noqa: PLC0415
 
@@ -1567,6 +1593,10 @@ async def _main_async() -> int:
                 "to true to say it is open on purpose",
                 entry.name, entry.kind, len(opened), ", ".join(opened))
             return 2
+
+    interlock_rules = startup_interlock_rules(INTERLOCKS_DIR, entries)
+    if interlock_rules is None:
+        return 2
 
     signal_module.signal(signal_module.SIGTERM, _stop)
     signal_module.signal(signal_module.SIGINT, _stop)
@@ -1622,10 +1652,7 @@ async def _main_async() -> int:
             entry, decl, answers_decl, validator,
             store=store, answers_consumer=answers_consumer, answered=answered,
             startup_versions=startup_versions,
-            # The rule files and their loader are a later change: until then
-            # every release on an entry with an `interlock` block is refused
-            # `interlock_state_unknown` (no rules).
-            interlock_rules={},
+            interlock_rules=interlock_rules,
         )))
 
     if tasks:
