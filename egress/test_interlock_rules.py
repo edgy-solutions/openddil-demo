@@ -86,9 +86,90 @@ def test_two_files_sorted_empty_rules_and_empty_folder(tmp_path):
     assert isinstance(got["variant-a"], tuple)
 
 
-def test_same_task_ref_twice_is_allowed(tmp_path):
-    write(tmp_path, "variant-a.yaml", one_rule(GOOD_RULE + GOOD_RULE))
-    assert len(load_rules(tmp_path)["variant-a"]) == 2
+def _state(**over):
+    base = dict(
+        platform_variant="variant-a", reporting_status="reporting",
+        emitting=False, emitting_at=T1, launcher_raised=False, launcher_raised_at=T1,
+        launches_in_flight=0, launches_in_flight_at=None,
+        munitions_in_flight=0, munitions_in_flight_at=None,
+        launches_unresolved=0, launches_unresolved_at=None)
+    base.update(over)
+    return AssetState(**base)
+
+
+def test_same_task_ref_twice_keeps_both_rules_and_checks_their_union(tmp_path):
+    write(tmp_path, "variant-a.yaml", one_rule(
+        "- task_ref: t\n  refuse_while: [launcher_raised]\n"
+        "- task_ref: u\n  refuse_while: [round_in_flight]\n"
+        "- task_ref: t\n  refuse_while: [emitting]\n"))
+    rules = load_rules(tmp_path)
+    # Both rules for the one task class are kept, in file order, each whole.
+    assert rules == {"variant-a": (
+        Rule("t", ("launcher_raised",)),
+        Rule("u", ("round_in_flight",)),
+        Rule("t", ("emitting",)))}
+    # Either rule's state refuses the task class; the other class's does not.
+    quiet = interlock.check(rules, _state(), "asset-1", ["t"], now=NOW)
+    assert quiet.reason is None
+    assert [c["state"] for c in quiet.record["checked_states"]] == ["emitting", "launcher_raised"]
+    first = interlock.check(rules, _state(launcher_raised=True), "asset-1", ["t"], now=NOW)
+    assert first.reason == interlock.REASON_INTERLOCK_CONFLICT
+    assert "launcher_raised=true" in first.detail and "emitting=true" not in first.detail
+    last = interlock.check(rules, _state(emitting=True), "asset-1", ["t"], now=NOW)
+    assert last.reason == interlock.REASON_INTERLOCK_CONFLICT
+    assert "emitting=true" in last.detail
+    other = interlock.check(
+        rules, _state(launches_in_flight=1, launches_in_flight_at=T1), "asset-1", ["t"], now=NOW)
+    assert other.reason is None
+
+
+QUOTED = """\
+variant: "007"
+rules:
+- task_ref: "123"
+  refuse_while: [emitting]
+- task_ref: "yes"
+  refuse_while: ["round_in_flight"]
+- task_ref: '007'
+  refuse_while: [launcher_raised]
+- task_ref: "null"
+  refuse_while: [emitting]
+"""
+
+
+def test_quoted_scalars_read_as_text(tmp_path):
+    write(tmp_path, "007.yaml", QUOTED)
+    rules = load_rules(tmp_path)
+    assert rules == {"007": (
+        Rule("123", ("emitting",)), Rule("yes", ("round_in_flight",)),
+        Rule("007", ("launcher_raised",)), Rule("null", ("emitting",)))}
+    assert all(type(r.task_ref) is str for r in rules["007"])
+    assert all(type(k) is str for k in rules)
+    # A release that declares the text "123" meets the rule written as "123".
+    state = _state(platform_variant="007", emitting=True)
+    assert interlock.check(rules, state, "asset-1", ["123"], now=NOW).reason == (
+        interlock.REASON_INTERLOCK_CONFLICT)
+
+
+@pytest.mark.parametrize("line,message", [
+    ("variant: 007\nrules: []\n", "007.yaml: 'variant' is a int, not a string"),
+    ("variant: \"007\"\nrules:\n- task_ref: 123\n  refuse_while: [emitting]\n",
+     "007.yaml: rule 0: 'task_ref' is not a non-empty string"),
+    ("variant: \"007\"\nrules:\n- task_ref: yes\n  refuse_while: [emitting]\n",
+     "007.yaml: rule 0: 'task_ref' is not a non-empty string"),
+    ("variant: \"007\"\nrules:\n- task_ref: 007\n  refuse_while: [emitting]\n",
+     "007.yaml: rule 0: 'task_ref' is not a non-empty string"),
+    ("variant: \"007\"\nrules:\n- task_ref: null\n  refuse_while: [emitting]\n",
+     "007.yaml: rule 0: 'task_ref' is not a non-empty string"),
+    ("variant: \"007\"\nrules:\n- task_ref: t\n  refuse_while: [yes]\n",
+     "007.yaml: rule 0: refuse_while[0] is not one of "
+     "emitting, launcher_raised, round_in_flight, round_unresolved"),
+])
+def test_the_same_scalars_unquoted_are_refused_not_read_as_text(tmp_path, line, message):
+    write(tmp_path, "007.yaml", line)
+    with pytest.raises(RulesError) as info:
+        load_rules(tmp_path)
+    assert str(info.value) == message
 
 
 def test_configmap_layout_through_links(tmp_path):
@@ -290,6 +371,73 @@ def test_startup_bad_folder(tmp_path, caplog):
     errors = _records(caplog, logging.ERROR)
     assert len(errors) == 1
     assert errors[0].getMessage().startswith("FATAL: interlock rules failed to load: ")
+
+
+def _unreadable(path: Path) -> None:
+    path.chmod(0)
+    try:
+        path.read_bytes()
+    except PermissionError:
+        return
+    pytest.skip("this user reads a file with no permission bits")
+
+
+def test_unreadable_file_is_refused_by_name_and_nothing_loads(tmp_path):
+    write(tmp_path, "variant-a.yaml", CHART)
+    locked = write(tmp_path, "variant-b.yaml", f"variant: variant-b\nrules: []\n# {MARK}\n")
+    _unreadable(locked)
+    try:
+        with pytest.raises(RulesError) as info:
+            load_rules(tmp_path)
+    finally:
+        locked.chmod(0o600)
+    assert str(info.value) == "variant-b.yaml: cannot be read (PermissionError)"
+    assert MARK not in str(info.value)
+
+
+def test_link_to_nothing_is_refused_by_name(tmp_path):
+    write(tmp_path, "variant-a.yaml", CHART)
+    try:
+        os.symlink(tmp_path / f"{MARK}-gone", tmp_path / "variant-b.yaml")
+    except OSError:
+        pytest.skip("symbolic links are not available")
+    with pytest.raises(RulesError) as info:
+        load_rules(tmp_path)
+    assert str(info.value) == "variant-b.yaml: cannot be read (FileNotFoundError)"
+
+
+def test_startup_unreadable_file_stops_the_start(tmp_path, caplog):
+    caplog.set_level(logging.DEBUG, logger="egress.intake")
+    write(tmp_path, "variant-a.yaml", CHART)
+    locked = write(tmp_path, "variant-b.yaml", f"variant: variant-b\nrules: []\n# {MARK}\n")
+    _unreadable(locked)
+    try:
+        got = intake.startup_interlock_rules(str(tmp_path), [make_entry()])
+    finally:
+        locked.chmod(0o600)
+    # None is what the runner turns into exit 2 (see the wiring test below).
+    assert got is None
+    assert [r.getMessage() for r in _records(caplog, logging.ERROR)] == [
+        "FATAL: interlock rules failed to load: "
+        "variant-b.yaml: cannot be read (PermissionError)"]
+    assert MARK not in caplog.text
+    assert not _records(caplog, logging.INFO)
+
+
+def test_startup_empty_folder_loads_no_rules_and_warns(tmp_path, caplog):
+    # An empty folder is not a load failure: the start goes on with no rules,
+    # and every release on an entry with an interlock is refused as unknown.
+    caplog.set_level(logging.DEBUG, logger="egress.intake")
+    got = intake.startup_interlock_rules(str(tmp_path), [make_entry(), make_entry(interlock=None)])
+    assert got == {}
+    assert [r.getMessage() for r in _records(caplog, logging.INFO)] == [
+        "interlock rules loaded: 0 variant(s), 0 rule(s)"]
+    warnings = _records(caplog, logging.WARNING)
+    assert len(warnings) == 1
+    assert "refused interlock_state_unknown" in warnings[0].getMessage()
+    result = interlock.check(got, _state(emitting=True), "asset-1", ["task-x"], now=NOW)
+    assert result.reason == interlock.REASON_INTERLOCK_STATE_UNKNOWN
+    assert result.record["unknown_because"] == "no_rules"
 
 
 def test_main_wiring_shape():
