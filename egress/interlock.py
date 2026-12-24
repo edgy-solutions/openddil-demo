@@ -138,14 +138,18 @@ def _telemetry_state(name: str, value: bool | None, at: datetime | None) -> dict
         "state": name, "value": value, "source": f"{_TELEMETRY}.{name}",
         "observed_at": _fmt(at), "result": "clear", "why": None,
     }
-    if value is True:
-        entry["result"] = "conflict"
-    elif value is None:
+    # A stored safety state never expires, so it is shown only with its
+    # stored time. A value with no time beside it is not shown, true or
+    # false: it reads as not reported, and the record keeps no value.
+    if value is None:
         entry["result"] = "unknown"
         entry["why"] = "never observed"
     elif at is None:
+        entry["value"] = None
         entry["result"] = "unknown"
-        entry["why"] = "observed, time unknown"
+        entry["why"] = "stored with no time, value not shown"
+    elif value is True:
+        entry["result"] = "conflict"
     return entry
 
 

@@ -231,20 +231,31 @@ def test_round_unresolved_conflict_and_clear():
     assert run(only("round_unresolved"), state()).reason is None
 
 
-def test_emitting_true_without_time_is_conflict():
-    res = run(only("emitting"), state(emitting=True, emitting_at=None))
-    assert res.reason == "interlock_conflict"
-    assert res.detail == (
-        "interlock_conflict: emitting=true (telemetry_latest_state.emitting, "
-        "observed time unknown)")
-
-
-def test_emitting_false_without_time_is_unknown():
-    res = run(only("emitting"), state(emitting=False, emitting_at=None))
+@pytest.mark.parametrize("name", ["emitting", "launcher_raised"])
+@pytest.mark.parametrize("value", [True, False])
+def test_a_state_stored_without_time_is_not_shown(name, value):
+    """A stored safety state never expires, so it is shown only with its
+    stored time. With no time beside it the value is not shown, true or
+    false, in the detail or the record, and the release is still refused."""
+    res = run(only(name), state(**{name: value, name + "_at": None}))
     assert res.reason == "interlock_state_unknown"
     assert res.detail == (
-        "interlock_state_unknown: emitting (observed, time unknown; "
-        "telemetry_latest_state.emitting)")
+        f"interlock_state_unknown: {name} (stored with no time, value not shown; "
+        f"telemetry_latest_state.{name})")
+    entry = res.record["checked_states"][0]
+    assert (entry["value"], entry["observed_at"], entry["result"]) == (None, None, "unknown")
+
+
+def test_a_true_state_without_time_beside_a_conflict_is_not_shown():
+    """Beside a real conflict, a true state with no time is listed among the
+    unknown states and not as a second conflict."""
+    res = run(rules_for(("task-1", ("emitting", "launcher_raised"))),
+              state(emitting=True, emitting_at=T1, launcher_raised=True, launcher_raised_at=None))
+    assert res.reason == "interlock_conflict"
+    assert "launcher_raised=true" not in res.detail
+    assert "launcher_raised (stored with no time, value not shown)" in res.detail
+    values = {c["state"]: c["value"] for c in res.record["checked_states"]}
+    assert values == {"emitting": True, "launcher_raised": None}
 
 
 def test_emitting_none_is_unknown():
