@@ -431,8 +431,13 @@ def test_cat034_counts_each_reason_apart(blobl):
 
 @pytest.mark.parametrize("nogo", [True, False], ids=["bool_true", "bool_false"])
 def test_cat034_boolean_nogo_gives_the_same_result_as_a_string(blobl, nogo):
-    a = run_resource(blobl, CAT034_FILE, CAT034_LABEL, [env(34, _nogo(nogo))])
-    b = run_resource(blobl, CAT034_FILE, CAT034_LABEL, [env(34, _nogo("1"))])
+    # Each run holds a kept record on either side of the one under test, so the
+    # two results compare records, not two empty lists. A boolean read as 1 or
+    # 0 would add a third record to one side only.
+    kept = env(34, _items(0, msgtyp=1))
+    a = run_resource(blobl, CAT034_FILE, CAT034_LABEL, [kept, env(34, _nogo(nogo)), kept])
+    b = run_resource(blobl, CAT034_FILE, CAT034_LABEL, [kept, env(34, _nogo("1")), kept])
+    assert len(a.records) == 2 and a.counters == [1], (a.records, a.counters)
     assert a.records == b.records and a.counters == b.counters and a.drop_logs == b.drop_logs
 
 
