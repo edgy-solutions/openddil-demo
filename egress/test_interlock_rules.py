@@ -1,12 +1,15 @@
 """Unit tests: the per-variant interlock rule loader and its startup wiring (ADR-0052).
 
-Pure: `tmp_path` only. No container, no port, no network, no database.
+`tmp_path` only. No container, no port, no network, no database. One test
+starts a second interpreter to ask what the module read from the environment.
 """
 from __future__ import annotations
 
 import inspect
 import logging
 import os
+import re
+import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -294,3 +297,24 @@ def test_main_wiring_shape():
     assert "startup_interlock_rules(INTERLOCKS_DIR, entries)" in src
     assert "interlock_rules=interlock_rules" in src
     assert "interlock_rules={}" not in src
+    # A load failure ends the start with exit 2; it never runs with no rules.
+    assert re.search(r"if interlock_rules is None:\s+return 2\n", src)
+
+
+def test_the_folder_comes_from_its_own_environment_variable(tmp_path):
+    """The module reads the folder's path at import, so a fresh interpreter
+    is asked what it read."""
+    code = "import intake; print(repr(intake.INTERLOCKS_DIR))"
+    here = str(Path(intake.__file__).parent)
+    base = {k: v for k, v in os.environ.items() if k != "OPENDDIL_EGRESS_INTERLOCKS_DIR"}
+    unset = subprocess.run(
+        [sys.executable, "-B", "-c", code], cwd=here, env=base,
+        capture_output=True, text=True, timeout=60)
+    assert unset.returncode == 0, unset.stderr[-300:]
+    assert unset.stdout.strip() == "None"
+    given = subprocess.run(
+        [sys.executable, "-B", "-c", code], cwd=here,
+        env={**base, "OPENDDIL_EGRESS_INTERLOCKS_DIR": str(tmp_path)},
+        capture_output=True, text=True, timeout=60)
+    assert given.returncode == 0, given.stderr[-300:]
+    assert given.stdout.strip() == repr(str(tmp_path))
