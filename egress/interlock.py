@@ -400,6 +400,10 @@ def _parse_rule(name: str, i: int, raw: object) -> Rule:
     task_ref = raw["task_ref"]
     if not isinstance(task_ref, str) or not task_ref:
         raise RulesError(f"{where}'task_ref' is not a non-empty string")
+    if not task_ref.strip():
+        # The chart refuses the same at render; a folder mounted another way
+        # gets the same answer here.
+        raise RulesError(f"{where}'task_ref' is whitespace only")
     states = raw["refuse_while"]
     if not isinstance(states, list) or not states:
         raise RulesError(f"{where}'refuse_while' is not a non-empty list")
