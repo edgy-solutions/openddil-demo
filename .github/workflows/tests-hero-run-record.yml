@@ -1,0 +1,32 @@
+name: Tests (hero run record)
+
+# The hero suite runner writes one run record per run; this checks the record's shape and the runner's wiring
+# with made-up results. The suite itself is not run here.
+on:
+  push:
+    branches: [ "master" ]
+    paths:
+      - "tests/hero_scenario_v3/run_all.py"
+      - "tests/hero_scenario_v3/run_record.py"
+      - "tests/test_hero_run_record.py"
+      - ".github/workflows/tests-hero-run-record.yml"
+  pull_request:
+    branches: [ "master" ]
+    paths:
+      - "tests/hero_scenario_v3/run_all.py"
+      - "tests/hero_scenario_v3/run_record.py"
+      - "tests/test_hero_run_record.py"
+      - ".github/workflows/tests-hero-run-record.yml"
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install
+        run: pip install pytest
+      - name: run record
+        run: python -m pytest -q tests/test_hero_run_record.py
