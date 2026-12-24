@@ -203,7 +203,8 @@ ROUTES = {
     ("GET", "/arrivals/summary"): _r(
         LF, "counts only; fielding uses policy_predicate (pep.py:3593), telemetry is edge-scoped (pep.py:3589). "
             "With hiding on the summary shows central every edge and an account only the edges it declared at",
-        ["test_probe_05_arrivals_summary_counts"]),
+        ["test_probe_05_arrivals_summary_counts",
+         "test_probe_05_arrivals_summary_counts_with_hiding_on"]),
     ("GET", "/region/fleet-summary"): _r(
         LF, "region_fleet_summary rows read with row_filter(viewer, table) composed into the where "
             "(_handle_region_combined); counts and a region id only, the class key is never returned",
@@ -840,6 +841,47 @@ def test_probe_05_arrivals_summary_counts(rig, monkeypatch):
     unl_all = _summary_counts("all")
     assert unl["undeclared"] == after["undeclared"] + 1, (after, unl)
     assert unl_all["undeclared"] == after_all["undeclared"] + 1, (after_all, unl_all)
+
+
+def test_probe_05_arrivals_summary_counts_with_hiding_on(rig, monkeypatch):
+    """Hiding on. The rig has no central role (no door policies), so neither viewer is central and each is served only through a declaration of its own: asset_declaration rows carry declared_by = the viewer's subject. Both "atl" and "all" are given one at EDGE, so the all-nations viewer is served too. With one, the label-scoped counts hold as in the hiding-off probe (a BDR-only fielding row does not move "atl", a BDR-labelled undeclared asset moves only "all") and nothing leaks. With none, the summary is a 403 that carries no canary and no asset id."""
+    monkeypatch.setattr(sys.modules["pep"], "ASSET_EXISTENCE_HIDDEN", True)
+    S.rows["asset_declaration"] = [
+        {"asset_id": "ast-own-" + v, "edge_id": EDGE,
+         "declared_by": VIEWERS[v]["subject"]} for v in ("atl", "all")]
+    S.rows["asset_fielding"] = [
+        dict(LABELS["ATL"], serial="SN-" + CANARY_ATL, fielded_to=EDGE,
+             due_by="2000-01-01T00:00:00Z")]
+    S.rows["telemetry_latest_state"] = [
+        dict(LABELS["ATL"], asset_id="ast-atl", edge_id=EDGE)]
+    before = _summary_counts("atl")
+    before_all = _summary_counts("all")
+    assert before["expected"] >= 1 and before["overdue"] >= 1, before  # positive control
+    assert before["undeclared"] == 1 and before_all["undeclared"] == 1, (before, before_all)
+    S.rows["asset_fielding"].append(
+        dict(LABELS["BDR"], serial="SN-" + CANARY_BDR, fielded_to=EDGE,
+             due_by="2000-01-01T00:00:00Z"))
+    S.rows["telemetry_latest_state"].append(
+        dict(LABELS["BDR"], asset_id="ast-" + CANARY_BDR, edge_id=EDGE))
+    after = _summary_counts("atl")
+    after_all = _summary_counts("all")
+    assert after["expected"] == before["expected"], (before, after)
+    assert after["overdue"] == before["overdue"], (before, after)
+    assert after["undeclared"] == before["undeclared"], (before, after)
+    assert after_all["undeclared"] == before_all["undeclared"] + 1, (before_all, after_all)
+    S.rows["telemetry_latest_state"].append(
+        dict(LABELS["UNL"], asset_id="ast-" + CANARY_UNLABELLED, edge_id=EDGE))
+    unl = _summary_counts("atl")
+    unl_all = _summary_counts("all")
+    assert unl["undeclared"] == after["undeclared"] + 1, (after, unl)
+    assert unl_all["undeclared"] == after_all["undeclared"] + 1, (after_all, unl_all)
+    # an account with no declaration of its own is refused, and the refusal says nothing
+    S.rows["asset_declaration"] = [S.rows["asset_declaration"][1]]  # only "all" declared
+    status, raw = call("atl", "GET", "/arrivals/summary")
+    assert status == 403, raw
+    for canary in CANARIES.values():
+        assert canary.encode() not in raw, raw[:400]
+    assert b"ast-" not in raw and b"edges" not in raw, raw[:400]
 
 
 # --- 5b. /region/fleet-summary, /region/top-factors, /region/wear-trends -----

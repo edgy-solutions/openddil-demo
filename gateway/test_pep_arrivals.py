@@ -808,6 +808,26 @@ def test_hiding_shows_the_summary_only_for_the_edges_an_account_declared_at(
     assert status == 403
 
 
+def test_gap_not_closed_summary_count_still_moves_as_others_declare(
+        pep_url, env, monkeypatch):
+    """THE GAP, NOT CLOSED BY THIS CHANGE. op-atl holds its own declaration at
+    edge-a, so its summary is served. The undeclared count at that edge is taken
+    against every account's declarations, so it falls by one when op-bdr declares
+    an asset there, and op-atl can tell that another declaration was made."""
+    _hidden(env, monkeypatch)
+    state["telemetry"] = [dict(OBSERVED), dict(OBSERVED, asset_id="dis:1:1:8")]
+    state["declared"] = [MINE]
+    status, body = _req(pep_url + SUMMARY, "op-atl")
+    assert status == 200
+    (first,) = body["edges"]
+    assert first["edge_id"] == "edge-a" and first["undeclared"] == 2
+    state["declared"] = [MINE, OTHER]
+    status, body = _req(pep_url + SUMMARY, "op-atl")
+    assert status == 200
+    (second,) = body["edges"]
+    assert second["edge_id"] == "edge-a" and second["undeclared"] == 1
+
+
 def test_hiding_shows_a_central_role_every_edge(pep_url, env, monkeypatch):
     _hidden(env, monkeypatch)
     _central(env, monkeypatch)
