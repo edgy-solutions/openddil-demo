@@ -1,0 +1,101 @@
+# =============================================================================
+# ASTERIX CAT048 (monoradar target reports) -> EntityTelemetryEvent
+#
+# THE DROP IS A NUMBER, NOT SILENCE. Every record dropped here increments
+# `asterix_ingress_dropped{category="48",reason="<reason>"}`, the same counter
+# name the CAT034 mapping uses (category "34"). The reasons are a fixed list:
+#   no_source_id     I048/010 SAC or SIC is missing or null
+#   no_track_number  I048/161 Tn is missing or null (checked after the source id,
+#                    so a record missing both counts as no_source_id)
+# No label takes a value from the record. The counter exists once this resource
+# is loaded and has dropped something; no config loads it today, and what
+# scrapes the Connect metrics endpoint is not stated here. A series that is
+# absent means nothing was dropped, or nothing is being read.
+# =============================================================================
+processor_resources:
+  - label: asterix_cat048_mapping
+    switch:
+      # ---- DROP RULE ---------------------------------------------------------
+      # A record with no source id (I048/010) cannot be namespaced, and a plot
+      # with no track number (I048/161) has no identity that outlives one scan.
+      # Neither can be given an honest asset id, so there is no output record.
+      # Each condition is stated once, here; the mapping arm below does not
+      # repeat it, because it is only reached when no drop arm matched.
+      - check: 'this.items."010".SAC == null || this.items."010".SIC == null'
+        processors:
+          - metric:
+              type: counter
+              name: asterix_ingress_dropped
+              labels:
+                category: "48"
+                reason: no_source_id
+          # DEBUG: the counter is the signal, this line is for an investigation.
+          # Category and reason only, nothing taken from the record.
+          - log:
+              level: DEBUG
+              message: 'asterix_cat048_mapping dropped category=48 reason=no_source_id'
+          # `root = deleted()`, not an error: a record that cannot be identified
+          # is a policy outcome, not a reason to fill the dead-letter topic.
+          - mapping: 'root = deleted()'
+
+      - check: 'this.items."161".Tn == null'
+        processors:
+          - metric:
+              type: counter
+              name: asterix_ingress_dropped
+              labels:
+                category: "48"
+                reason: no_track_number
+          - log:
+              level: DEBUG
+              message: 'asterix_cat048_mapping dropped category=48 reason=no_track_number'
+          - mapping: 'root = deleted()'
+
+      # Mapping arm: no check, so it takes whatever the drop arms let through.
+      # Source id and track number are therefore known to be present here.
+      - processors:
+          - mapping: |
+              # =========================================================================
+              # ASTERIX CAT048 (monoradar target reports) -> EntityTelemetryEvent
+              # PURE RESHAPING — no arithmetic, no grammar. Identity and provenance only.
+              #
+              # INPUT CONTRACT (from asterix_ingestor.py -> ingress-asterix-raw):
+              #   asterix_category: 48
+              #   record_index:     int
+              #   items:            decoded data items, keyed by ASTERIX item number
+              #                     VERBATIM as the decoder produced them
+              #   ingest:           {edge_id, region_id, source_protocol, decoder,
+              #                      received_at_ns}
+              #
+              # NO KINEMATICS ARE SET, on purpose, and this is an open decision rather
+              # than an oversight:
+              #   - I048/040 is slant range and azimuth (RHO/THETA) measured FROM THE
+              #     RADAR. A WGS-84 position needs the radar's own coordinates, which
+              #     the record does not carry, plus geodesy. That is a reference-data
+              #     join and arithmetic, which a mapping may not do. Where that
+              #     conversion lives is not decided yet.
+              #   - I048/090 is a flight level: a pressure altitude against the
+              #     1013.25 hPa datum, not a geometric height. Putting it in an
+              #     altitude field would state a pressure figure as a height.
+              #   - I048/140 is seconds since midnight and carries no date, so no
+              #     absolute sample_time can be built from it without inventing the day.
+              # The raw items stay visible on Bronze for whoever resolves this.
+              # Absent is better than approximated.
+              # =========================================================================
+
+              # ---- IDENTITY -------------------------------------------------------
+              # Same scheme as CAT062: the track number is scoped to the producing
+              # system, so SAC/SIC is the namespace.
+              root.asset.asset_id = "asterix:%v/%v:%v".format(this.items."010".SAC, this.items."010".SIC, this.items."161".Tn)
+
+              # No declared source attribute names a variant; do not infer one.
+              # Identity aliasing of Mode 3/A, aircraft address and callsign is not done here.
+              root.asset.platform_variant = "UNKNOWN"
+
+              # ---- PROVENANCE -----------------------------------------------------
+              root.provenance.producer_id     = "asterix-ingestor"
+              root.provenance.source_protocol = this.ingest.source_protocol | "EUROCONTROL-ASTERIX"
+              root.provenance.edge_id         = this.ingest.edge_id | ""
+              root.provenance.region_id       = this.ingest.region_id | ""
+              # The only time stated truthfully is when OpenDDIL saw the record.
+              root.provenance.ingest_time     = now()
