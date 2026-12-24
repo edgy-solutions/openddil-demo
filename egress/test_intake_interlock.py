@@ -338,6 +338,28 @@ def test_admit_is_produced_once_and_stored_with_the_record(validate, decl):
     assert store.upserts[0]["decision"]["interlock"]["unknown_because"] is None
 
 
+@pytest.mark.parametrize("refs", [["task-class-zz"], ["task-class-a", "task-class-zz"]])
+def test_a_task_class_with_no_rule_is_refused_stored_and_not_produced(validate, decl, refs):
+    """A clear state does not admit a release that declares a class with no
+    rule, alone or beside a class that has one."""
+    store = FakeStore(clear_state())
+    produced, counters = process(validate, decl, release(task_refs=refs), store)
+    assert produced == []
+    assert counters == {"polled": 1, "decided": 1, "refused:interlock_no_rule": 1}
+    decision = store.upserts[0]["decision"]
+    assert decision["allowed"] is False and decision["reason"] == "interlock_no_rule"
+    assert decision["interlock"]["unmatched_task_refs"] == ["task-class-zz"]
+    assert "task-class-zz" not in decision["detail"]
+
+
+def test_a_stale_record_is_refused_unknown_with_the_stored_time_and_age(validate, decl):
+    store = FakeStore(clear_state(reporting_status="stale", emitting=True, emitting_at=T1))
+    produced, counters = process(validate, decl, release(), store)
+    assert produced == [] and counters["refused:interlock_state_unknown"] == 1
+    detail = store.upserts[0]["decision"]["detail"]
+    assert "emitting=true (observed 2026-12-24T03:00:00Z, 3600 s before the read)" in detail
+
+
 def test_entry_without_the_block_never_reads_the_state(validate, decl):
     store = FakeStore(clear_state(emitting=True))
     entry = make_entry(interlock=None)

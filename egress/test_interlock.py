@@ -116,18 +116,60 @@ def test_c_never_observed():
              "(no telemetry_latest_state row)", "never_observed")
 
 
+STALE_HEAD = ("interlock_state_unknown: the stored record is stale "
+              "(telemetry_latest_state.reporting_status={shown}); stored values, not used: ")
+
+
 @pytest.mark.parametrize("status,shown", [("stale", "stale"), (None, "null")])
 def test_d_stale(status, shown):
     res = run(ALL, state(reporting_status=status))
     assert_unknown(
-        res, "interlock_state_unknown: the stored record is stale "
-             f"(telemetry_latest_state.reporting_status={shown})", "stale")
+        res, STALE_HEAD.format(shown=shown)
+        + f"emitting=false (observed {T1S}, 3600 s before the read); "
+          f"launcher_raised=false (observed {T1S}, 3600 s before the read)", "stale")
 
 
 def test_d_beats_a_stored_true():
     res = run(ALL, state(reporting_status="stale", emitting=True))
     assert res.reason == "interlock_state_unknown"
     assert res.record["unknown_because"] == "stale"
+
+
+def test_d_stale_true_is_unknown_and_the_detail_gives_its_time_and_age():
+    """A stored true on a stale record is not a conflict and not a clear: the
+    reason stays unknown, and the detail says what was stored, when, and how
+    long before the read."""
+    res = run(ALL, state(reporting_status="stale", emitting=True, emitting_at=T2,
+                         launcher_raised=True, launcher_raised_at=T1))
+    assert_unknown(
+        res, STALE_HEAD.format(shown="stale")
+        + f"emitting=true (observed {T2S}, 1800 s before the read); "
+          f"launcher_raised=true (observed {T1S}, 3600 s before the read)", "stale")
+
+
+def test_d_stale_value_with_no_time_is_not_shown():
+    """A stored state with no time beside it is never shown, true or false."""
+    for value in (True, False):
+        res = run(ALL, state(reporting_status="stale", emitting=value, emitting_at=None))
+        assert res.reason == "interlock_state_unknown"
+        assert "emitting stored with no time, value not shown" in res.detail
+        assert "emitting=true" not in res.detail and "emitting=false" not in res.detail
+
+
+def test_d_stale_never_observed_and_a_time_after_the_read():
+    later = datetime(2026, 12, 24, 4, 0, 30, tzinfo=timezone.utc)
+    res = run(ALL, state(reporting_status="stale", emitting=None, emitting_at=None,
+                         launcher_raised=True, launcher_raised_at=later))
+    assert_unknown(
+        res, STALE_HEAD.format(shown="stale")
+        + "emitting never observed; "
+          "launcher_raised=true (observed 2026-12-24T04:00:30Z, 30 s after the read)", "stale")
+
+
+def test_d_stale_age_reads_a_time_with_no_zone_as_utc():
+    res = run(ALL, state(reporting_status="stale", emitting=True,
+                         emitting_at=datetime(2026, 12, 24, 3, 59, 0)))
+    assert "emitting=true (observed 2026-12-24T03:59:00Z, 60 s before the read)" in res.detail
 
 
 @pytest.mark.parametrize("variant", [None, ""])
@@ -281,21 +323,56 @@ def test_two_task_refs_union_of_states():
     assert res.record["unmatched_task_refs"] == []
 
 
-def test_unmatched_task_ref_is_listed_and_check_still_runs():
-    rules = rules_for(("task-1", ("emitting",)))
-    res = run(rules, state(emitting=True), refs=("task-1", "task-9"))
-    assert res.reason == "interlock_conflict"
-    assert res.record["unmatched_task_refs"] == ["task-9"]
+NO_RULE = ("interlock_no_rule: variant variant-a has no rule for {n} of the {m} declared "
+           "task classes (named in unmatched_task_refs); a release is refused unless every "
+           "declared task class has a rule")
 
 
-def test_task_class_with_no_rule_is_not_checked_today():
-    res = run(rules_for(("task-1", ("emitting",))), state(emitting=True), refs=("task-9",))
-    assert res.reason is None
-    assert res.detail == (
-        "no rule for the declared task classes on variant variant-a; nothing was checked; "
-        "not a statement that the work is safe")
+@pytest.mark.parametrize("emitting", [False, True])
+def test_task_class_with_no_rule_is_refused_with_its_own_reason(emitting):
+    """A class nobody wrote a rule for is refused whatever the state says:
+    not admitted with nothing checked, and not called a conflict or unknown."""
+    res = run(rules_for(("task-1", ("emitting",))), state(emitting=emitting), refs=("task-9",))
+    assert res.reason == "interlock_no_rule"
+    assert res.detail == NO_RULE.format(n=1, m=1)
     assert res.record["checked_states"] == []
     assert res.record["unmatched_task_refs"] == ["task-9"]
+    assert res.record["unknown_because"] is None
+
+
+def test_mixed_release_is_refused_even_when_the_matched_classes_are_clear():
+    rules = rules_for(("task-1", ("emitting",)))
+    res = run(rules, state(), refs=("task-1", "task-9"))
+    assert res.reason == "interlock_no_rule"
+    assert res.detail == NO_RULE.format(n=1, m=2)
+    assert res.record["unmatched_task_refs"] == ["task-9"]
+    assert [(c["state"], c["result"]) for c in res.record["checked_states"]] == [
+        ("emitting", "clear")]
+
+
+def test_mixed_release_with_a_conflict_keeps_the_no_rule_reason_and_names_the_conflict():
+    rules = rules_for(("task-1", ("emitting", "launcher_raised")))
+    res = run(rules, state(emitting=True, launcher_raised=None, launcher_raised_at=None),
+              refs=("task-9", "task-1", "task-8"))
+    assert res.reason == "interlock_no_rule"
+    assert res.detail == (
+        NO_RULE.format(n=2, m=3)
+        + f"; on the classes with a rule: emitting=true (telemetry_latest_state.emitting, "
+          f"observed {T1S}); unknown: launcher_raised (never observed)")
+    assert res.record["unmatched_task_refs"] == ["task-9", "task-8"]
+
+
+def test_no_rule_detail_never_carries_the_class_name():
+    res = run(rules_for(("task-1", ("emitting",))), state(), refs=("RECOGNISABLE-CLASS",))
+    assert res.reason == "interlock_no_rule"
+    assert "RECOGNISABLE-CLASS" not in res.detail
+    assert res.record["unmatched_task_refs"] == ["RECOGNISABLE-CLASS"]
+
+
+def test_every_declared_class_with_a_rule_is_still_admitted_when_clear():
+    rules = rules_for(("task-1", ("emitting",)), ("task-2", ("launcher_raised",)))
+    res = run(rules, state(), refs=("task-1", "task-2"))
+    assert res.reason is None and res.record["unmatched_task_refs"] == []
 
 
 def test_all_clear():

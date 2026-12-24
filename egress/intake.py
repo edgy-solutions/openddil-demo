@@ -36,10 +36,11 @@ exact order:
 After step 6 and before the admit, an entry that carries an `interlock`
 block (and only such an entry) also has the asset's stored state compared
 with per-variant rules (`interlock.py`, ADR-0052 section 2): a declared
-conflict is refused `interlock_conflict`, and a state that cannot be read
-is refused `interlock_state_unknown`. There is no generic deny: an entry
-without the block is decided exactly as before. An admit is not a
-statement that the work is safe.
+conflict is refused `interlock_conflict`, a state that cannot be read is
+refused `interlock_state_unknown`, and a declared task class with no rule on
+the asset's variant is refused `interlock_no_rule`. There is no generic
+deny: an entry without the block is decided exactly as before. An admit is
+not a statement that the work is safe.
 
 NO CODE NAMES A SPECIFIC DESTINATION, KIND, FIELD OR ENDPOINT. Every one of
 those comes from `OPENDDIL_EGRESS_INTAKE_CONFIG` and from a kind's own
@@ -90,7 +91,8 @@ from gate import (
 )
 from startup import require_columns, require_tables, require_topics, store_dsn_from_env
 from interlock import (
-    NOT_READ_DETAIL, REASON_INTERLOCK_CONFLICT, REASON_INTERLOCK_STATE_UNKNOWN,  # noqa: F401
+    NOT_READ_DETAIL, REASON_INTERLOCK_CONFLICT, REASON_INTERLOCK_NO_RULE,  # noqa: F401
+    REASON_INTERLOCK_STATE_UNKNOWN,  # noqa: F401
     AssetState, Rule, check as interlock_check, not_read_record,
 )
 from kinds import Declarations
@@ -110,8 +112,9 @@ REASON_APPROVERS_MISSING = "approvers_missing"
 REASON_APPROVER_UNRESOLVED = "approver_unresolved"
 REASON_APPROVER_UNENTITLED = "approver_unentitled"
 REASON_ON_BEHALF_OF_UNTRUSTED = "on_behalf_of_untrusted"
-# REASON_INTERLOCK_CONFLICT and REASON_INTERLOCK_STATE_UNKNOWN (imported
-# above from interlock.py) sit beside these, so every reason is found here.
+# REASON_INTERLOCK_CONFLICT, REASON_INTERLOCK_STATE_UNKNOWN and
+# REASON_INTERLOCK_NO_RULE (imported above from interlock.py) sit beside
+# these, so every reason is found here.
 ADMIT = "admit"
 
 # What `decide_artifact` returns besides an actual decision — neither is
