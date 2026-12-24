@@ -1,0 +1,936 @@
+{
+  "schema": 1,
+  "settings": [
+    {
+      "name": "LOG_LEVEL",
+      "reads": [
+        {
+          "file": "manual_qa_stub.py",
+          "kind": "optional",
+          "default": "INFO",
+          "default_source": "literal"
+        },
+        {
+          "file": "pep.py",
+          "kind": "optional",
+          "default": "INFO",
+          "default_source": "literal"
+        }
+      ]
+    },
+    {
+      "name": "MANUAL_QA_FIXTURE_DIR",
+      "reads": [
+        {
+          "file": "manual_qa_stub.py",
+          "kind": "optional",
+          "default": "str(Path(__file__).resolve().parent.parent / 'tests' / 'fixtures' / 's1000d-array-module')",
+          "default_source": "expression"
+        }
+      ]
+    },
+    {
+      "name": "MANUAL_QA_STUB_MODE",
+      "reads": [
+        {
+          "file": "manual_qa_stub.py",
+          "kind": "optional",
+          "default": "",
+          "default_source": "literal"
+        }
+      ]
+    },
+    {
+      "name": "MANUAL_QA_STUB_PORT",
+      "reads": [
+        {
+          "file": "manual_qa_stub.py",
+          "kind": "optional",
+          "default": "8099",
+          "default_source": "literal"
+        }
+      ]
+    },
+    {
+      "name": "OPENDDIL_ARRIVALS_DECLARE_ROLES",
+      "reads": [
+        {
+          "file": "pep.py",
+          "kind": "optional",
+          "default": "edge-operator,regional-operator,supervisor",
+          "default_source": "literal"
+        }
+      ]
+    },
+    {
+      "name": "OPENDDIL_ARRIVALS_EDGES",
+      "reads": [
+        {
+          "file": "pep.py",
+          "kind": "optional",
+          "default": "",
+          "default_source": "literal"
+        }
+      ]
+    },
+    {
+      "name": "OPENDDIL_ARRIVALS_OWNING_TIER",
+      "reads": [
+        {
+          "file": "pep.py",
+          "kind": "optional",
+          "default": "root",
+          "default_source": "literal"
+        }
+      ]
+    },
+    {
+      "name": "OPENDDIL_ARRIVALS_UNITS",
+      "reads": [
+        {
+          "file": "pep.py",
+          "kind": "optional",
+          "default": "",
+          "default_source": "literal"
+        }
+      ]
+    },
+    {
+      "name": "OPENDDIL_BASELINES_DIRS",
+      "reads": [
+        {
+          "file": "pep.py",
+          "kind": "optional",
+          "default": "/baselines",
+          "default_source": "literal"
+        }
+      ]
+    },
+    {
+      "name": "OPENDDIL_CM_INTAKE_URL",
+      "reads": [
+        {
+          "file": "pep.py",
+          "kind": "optional",
+          "default": "",
+          "default_source": "literal"
+        }
+      ]
+    },
+    {
+      "name": "OPENDDIL_CM_RESOLVE_ROLES",
+      "reads": [
+        {
+          "file": "pep.py",
+          "kind": "optional",
+          "default": "edge-operator,regional-operator,supervisor",
+          "default_source": "literal"
+        }
+      ]
+    },
+    {
+      "name": "OPENDDIL_COOKIE_SAMESITE",
+      "reads": [
+        {
+          "file": "oidc.py",
+          "kind": "optional",
+          "default": "Lax",
+          "default_source": "literal"
+        }
+      ]
+    },
+    {
+      "name": "OPENDDIL_COOKIE_SECURE",
+      "reads": [
+        {
+          "file": "oidc.py",
+          "kind": "optional",
+          "default": "false",
+          "default_source": "literal"
+        }
+      ]
+    },
+    {
+      "name": "OPENDDIL_DECLARATION_INTAKE_URL",
+      "reads": [
+        {
+          "file": "pep.py",
+          "kind": "optional",
+          "default": "",
+          "default_source": "literal"
+        }
+      ]
+    },
+    {
+      "name": "OPENDDIL_EGRESS_PANE_URL",
+      "reads": [
+        {
+          "file": "pep.py",
+          "kind": "optional",
+          "default": "",
+          "default_source": "literal"
+        }
+      ]
+    },
+    {
+      "name": "OPENDDIL_ELECTRIC_COMPACTION",
+      "reads": [
+        {
+          "file": "pep.py",
+          "kind": "optional",
+          "default": "true",
+          "default_source": "literal"
+        }
+      ]
+    },
+    {
+      "name": "OPENDDIL_ELECTRIC_SECRET",
+      "reads": [
+        {
+          "file": "pep.py",
+          "kind": "optional",
+          "default": "",
+          "default_source": "literal"
+        }
+      ]
+    },
+    {
+      "name": "OPENDDIL_ELECTRIC_URL",
+      "reads": [
+        {
+          "file": "pep.py",
+          "kind": "required",
+          "default": null,
+          "default_source": "none"
+        }
+      ]
+    },
+    {
+      "name": "OPENDDIL_EXERCISE_CONTROL_URL",
+      "reads": [
+        {
+          "file": "pep.py",
+          "kind": "optional",
+          "default": "",
+          "default_source": "literal"
+        }
+      ]
+    },
+    {
+      "name": "OPENDDIL_EXERCISE_RESET_ROLES",
+      "reads": [
+        {
+          "file": "pep.py",
+          "kind": "optional",
+          "default": "supervisor",
+          "default_source": "literal"
+        }
+      ]
+    },
+    {
+      "name": "OPENDDIL_FAULT_CATALOG_PATH",
+      "reads": [
+        {
+          "file": "pep.py",
+          "kind": "optional",
+          "default": "",
+          "default_source": "literal"
+        }
+      ]
+    },
+    {
+      "name": "OPENDDIL_FAULT_CODES_PATH",
+      "reads": [
+        {
+          "file": "pep.py",
+          "kind": "optional",
+          "default": "",
+          "default_source": "literal"
+        }
+      ]
+    },
+    {
+      "name": "OPENDDIL_JWKS_MIN_REFRESH",
+      "reads": [
+        {
+          "file": "oidc.py",
+          "kind": "optional",
+          "default": "300",
+          "default_source": "literal"
+        }
+      ]
+    },
+    {
+      "name": "OPENDDIL_LABELED_TABLES",
+      "reads": [
+        {
+          "file": "pep.py",
+          "kind": "optional",
+          "default": "",
+          "default_source": "literal"
+        }
+      ]
+    },
+    {
+      "name": "OPENDDIL_LABEL_KEY_FILTER",
+      "reads": [
+        {
+          "file": "pep.py",
+          "kind": "optional",
+          "default": "false",
+          "default_source": "literal"
+        }
+      ]
+    },
+    {
+      "name": "OPENDDIL_LABEL_POLICY_FILE",
+      "reads": [
+        {
+          "file": "pep.py",
+          "kind": "optional",
+          "default": "",
+          "default_source": "literal"
+        }
+      ]
+    },
+    {
+      "name": "OPENDDIL_LABEL_POLICY_SET",
+      "reads": [
+        {
+          "file": "pep.py",
+          "kind": "optional",
+          "default": "",
+          "default_source": "literal"
+        }
+      ]
+    },
+    {
+      "name": "OPENDDIL_LABEL_REGISTRY_MAX_STALE_S",
+      "reads": [
+        {
+          "file": "pep.py",
+          "kind": "optional",
+          "default": "5",
+          "default_source": "literal"
+        }
+      ]
+    },
+    {
+      "name": "OPENDDIL_LABEL_REGISTRY_REFRESH_S",
+      "reads": [
+        {
+          "file": "pep.py",
+          "kind": "optional",
+          "default": "2.5",
+          "default_source": "literal"
+        }
+      ]
+    },
+    {
+      "name": "OPENDDIL_LOGIN_STATE_TTL_SECONDS",
+      "reads": [
+        {
+          "file": "oidc.py",
+          "kind": "optional",
+          "default": "600",
+          "default_source": "literal"
+        }
+      ]
+    },
+    {
+      "name": "OPENDDIL_MANUAL_QA_TIMEOUT",
+      "reads": [
+        {
+          "file": "pep.py",
+          "kind": "optional",
+          "default": "10.0",
+          "default_source": "literal"
+        }
+      ]
+    },
+    {
+      "name": "OPENDDIL_MANUAL_QA_TOKEN_FILE",
+      "reads": [
+        {
+          "file": "pep.py",
+          "kind": "optional",
+          "default": "",
+          "default_source": "literal"
+        }
+      ]
+    },
+    {
+      "name": "OPENDDIL_MANUAL_QA_URL",
+      "reads": [
+        {
+          "file": "pep.py",
+          "kind": "optional",
+          "default": "",
+          "default_source": "literal"
+        }
+      ]
+    },
+    {
+      "name": "OPENDDIL_MAX_CM_BODY_BYTES",
+      "reads": [
+        {
+          "file": "pep.py",
+          "kind": "optional",
+          "default": "str(8 * 1024)",
+          "default_source": "expression"
+        }
+      ]
+    },
+    {
+      "name": "OPENDDIL_MAX_INFLIGHT_LIVE",
+      "reads": [
+        {
+          "file": "pep.py",
+          "kind": "optional",
+          "default": "64",
+          "default_source": "literal"
+        }
+      ]
+    },
+    {
+      "name": "OPENDDIL_MAX_INFLIGHT_SHAPES",
+      "reads": [
+        {
+          "file": "pep.py",
+          "kind": "optional",
+          "default": "8",
+          "default_source": "literal"
+        }
+      ]
+    },
+    {
+      "name": "OPENDDIL_MAX_MANUAL_ASK_BODY_BYTES",
+      "reads": [
+        {
+          "file": "pep.py",
+          "kind": "optional",
+          "default": "str(16 * 1024)",
+          "default_source": "expression"
+        }
+      ]
+    },
+    {
+      "name": "OPENDDIL_OIDC_CLIENT_ID",
+      "reads": [
+        {
+          "file": "oidc.py",
+          "kind": "optional",
+          "default": "openddil-pep",
+          "default_source": "literal"
+        }
+      ]
+    },
+    {
+      "name": "OPENDDIL_OIDC_CLIENT_SECRET",
+      "reads": [
+        {
+          "file": "oidc.py",
+          "kind": "optional",
+          "default": "",
+          "default_source": "literal"
+        }
+      ]
+    },
+    {
+      "name": "OPENDDIL_OIDC_INTERNAL_ISSUER",
+      "reads": [
+        {
+          "file": "oidc.py",
+          "kind": "optional",
+          "default": "",
+          "default_source": "literal"
+        }
+      ]
+    },
+    {
+      "name": "OPENDDIL_OIDC_ISSUER",
+      "reads": [
+        {
+          "file": "oidc.py",
+          "kind": "optional",
+          "default": "",
+          "default_source": "literal"
+        }
+      ]
+    },
+    {
+      "name": "OPENDDIL_OIDC_POST_LOGIN_PATH",
+      "reads": [
+        {
+          "file": "oidc.py",
+          "kind": "optional",
+          "default": "/",
+          "default_source": "literal"
+        }
+      ]
+    },
+    {
+      "name": "OPENDDIL_OIDC_POST_LOGOUT_REDIRECT_URI",
+      "reads": [
+        {
+          "file": "oidc.py",
+          "kind": "optional",
+          "default": "",
+          "default_source": "literal"
+        }
+      ]
+    },
+    {
+      "name": "OPENDDIL_OIDC_REDIRECT_URI",
+      "reads": [
+        {
+          "file": "oidc.py",
+          "kind": "optional",
+          "default": "",
+          "default_source": "literal"
+        }
+      ]
+    },
+    {
+      "name": "OPENDDIL_OIDC_TIMEOUT",
+      "reads": [
+        {
+          "file": "oidc.py",
+          "kind": "optional",
+          "default": "5.0",
+          "default_source": "literal"
+        }
+      ]
+    },
+    {
+      "name": "OPENDDIL_OVERSIGHT_ROLES",
+      "reads": [
+        {
+          "file": "pep.py",
+          "kind": "optional",
+          "default": "auditor",
+          "default_source": "literal"
+        }
+      ]
+    },
+    {
+      "name": "OPENDDIL_PEP_ELEMENT_DELETE_UPSTREAM",
+      "reads": [
+        {
+          "file": "pep.py",
+          "kind": "optional",
+          "default": "false",
+          "default_source": "literal"
+        }
+      ]
+    },
+    {
+      "name": "OPENDDIL_PEP_ELEMENT_GRACE_S",
+      "reads": [
+        {
+          "file": "pep.py",
+          "kind": "optional",
+          "default": "30",
+          "default_source": "literal"
+        }
+      ]
+    },
+    {
+      "name": "OPENDDIL_PEP_HANDLE_STATE_EVERY_S",
+      "reads": [
+        {
+          "file": "pep.py",
+          "kind": "optional",
+          "default": "30",
+          "default_source": "literal"
+        }
+      ]
+    },
+    {
+      "name": "OPENDDIL_PEP_HANDLE_STATE_FILE",
+      "reads": [
+        {
+          "file": "pep.py",
+          "kind": "optional",
+          "default": "",
+          "default_source": "literal"
+        }
+      ]
+    },
+    {
+      "name": "OPENDDIL_PEP_HOLDER_IDLE_S",
+      "reads": [
+        {
+          "file": "pep.py",
+          "kind": "optional",
+          "default": "120",
+          "default_source": "literal"
+        }
+      ]
+    },
+    {
+      "name": "OPENDDIL_PEP_METRICS_PORT",
+      "reads": [
+        {
+          "file": "pep.py",
+          "kind": "optional",
+          "default": "9464",
+          "default_source": "literal"
+        }
+      ]
+    },
+    {
+      "name": "OPENDDIL_PEP_PORT",
+      "reads": [
+        {
+          "file": "pep.py",
+          "kind": "optional",
+          "default": "8080",
+          "default_source": "literal"
+        }
+      ]
+    },
+    {
+      "name": "OPENDDIL_PEP_SCREEN_WINDOW_S",
+      "reads": [
+        {
+          "file": "pep.py",
+          "kind": "optional",
+          "default": "1.0",
+          "default_source": "literal"
+        }
+      ]
+    },
+    {
+      "name": "OPENDDIL_PEP_SHAPE_CEILING_S",
+      "reads": [
+        {
+          "file": "pep.py",
+          "kind": "optional",
+          "default": "0",
+          "default_source": "literal"
+        }
+      ]
+    },
+    {
+      "name": "OPENDDIL_PEP_SHAPE_IDLE_S",
+      "reads": [
+        {
+          "file": "pep.py",
+          "kind": "optional",
+          "default": "0",
+          "default_source": "literal"
+        }
+      ]
+    },
+    {
+      "name": "OPENDDIL_PEP_SHAPE_ROTATE_S",
+      "reads": [
+        {
+          "file": "pep.py",
+          "kind": "optional",
+          "default": "0",
+          "default_source": "literal"
+        }
+      ]
+    },
+    {
+      "name": "OPENDDIL_PEP_TIER",
+      "reads": [
+        {
+          "file": "pep.py",
+          "kind": "optional",
+          "default": "unknown",
+          "default_source": "literal"
+        }
+      ]
+    },
+    {
+      "name": "OPENDDIL_PEP_VIEWER_SHAPE_MAX",
+      "reads": [
+        {
+          "file": "pep.py",
+          "kind": "optional",
+          "default": "8",
+          "default_source": "literal"
+        }
+      ]
+    },
+    {
+      "name": "OPENDDIL_PICTURE_AUDIENCE",
+      "reads": [
+        {
+          "file": "pep.py",
+          "kind": "optional",
+          "default": "openddil-picture",
+          "default_source": "literal"
+        }
+      ]
+    },
+    {
+      "name": "OPENDDIL_PICTURE_CLIENTS",
+      "reads": [
+        {
+          "file": "pep.py",
+          "kind": "optional",
+          "default": "",
+          "default_source": "literal"
+        }
+      ]
+    },
+    {
+      "name": "OPENDDIL_PICTURE_URL",
+      "reads": [
+        {
+          "file": "pep.py",
+          "kind": "optional",
+          "default": "",
+          "default_source": "literal"
+        }
+      ]
+    },
+    {
+      "name": "OPENDDIL_REALM_VERSION",
+      "reads": [
+        {
+          "file": "pep.py",
+          "kind": "optional",
+          "default": "unversioned",
+          "default_source": "literal"
+        }
+      ]
+    },
+    {
+      "name": "OPENDDIL_RELEASABILITY_FILE",
+      "reads": [
+        {
+          "file": "pep.py",
+          "kind": "optional",
+          "default": "/ontology/releasability.yaml",
+          "default_source": "literal"
+        }
+      ]
+    },
+    {
+      "name": "OPENDDIL_REPORTS_CACHE_S",
+      "reads": [
+        {
+          "file": "pep.py",
+          "kind": "optional",
+          "default": "5",
+          "default_source": "literal"
+        }
+      ]
+    },
+    {
+      "name": "OPENDDIL_REPORT_SOURCE",
+      "reads": [
+        {
+          "file": "pep.py",
+          "kind": "optional",
+          "default": "operator_report",
+          "default_source": "literal"
+        }
+      ]
+    },
+    {
+      "name": "OPENDDIL_ROLE_SERVED_TABLES",
+      "reads": [
+        {
+          "file": "pep.py",
+          "kind": "optional",
+          "default": "",
+          "default_source": "literal"
+        }
+      ]
+    },
+    {
+      "name": "OPENDDIL_SESSION_COOKIE",
+      "reads": [
+        {
+          "file": "oidc.py",
+          "kind": "optional",
+          "default": "openddil_session",
+          "default_source": "literal"
+        }
+      ]
+    },
+    {
+      "name": "OPENDDIL_SESSION_IDLE_SECONDS",
+      "reads": [
+        {
+          "file": "oidc.py",
+          "kind": "optional",
+          "default": "900",
+          "default_source": "literal"
+        }
+      ]
+    },
+    {
+      "name": "OPENDDIL_SESSION_MAX_SECONDS",
+      "reads": [
+        {
+          "file": "oidc.py",
+          "kind": "optional",
+          "default": "0",
+          "default_source": "literal"
+        }
+      ]
+    },
+    {
+      "name": "OPENDDIL_SESSION_MODE",
+      "reads": [
+        {
+          "file": "oidc.py",
+          "kind": "optional",
+          "default": "fixed",
+          "default_source": "literal"
+        }
+      ]
+    },
+    {
+      "name": "OPENDDIL_SESSION_REFRESH_LEAD_SECONDS",
+      "reads": [
+        {
+          "file": "oidc.py",
+          "kind": "optional",
+          "default": "60",
+          "default_source": "literal"
+        }
+      ]
+    },
+    {
+      "name": "OPENDDIL_SESSION_TTL_SECONDS",
+      "reads": [
+        {
+          "file": "oidc.py",
+          "kind": "optional",
+          "default": "900",
+          "default_source": "literal"
+        }
+      ]
+    },
+    {
+      "name": "OPENDDIL_SHAPE_WARN_BYTES",
+      "reads": [
+        {
+          "file": "pep.py",
+          "kind": "optional",
+          "default": "str(2 * 1024 * 1024)",
+          "default_source": "expression"
+        }
+      ]
+    },
+    {
+      "name": "OPENDDIL_SOURCE_BANDS_PATH",
+      "reads": [
+        {
+          "file": "pep.py",
+          "kind": "optional",
+          "default": "",
+          "default_source": "literal"
+        }
+      ]
+    },
+    {
+      "name": "OPENDDIL_STREAM_CHUNK",
+      "reads": [
+        {
+          "file": "pep.py",
+          "kind": "optional",
+          "default": "65536",
+          "default_source": "literal"
+        }
+      ]
+    },
+    {
+      "name": "OPENDDIL_SUBJECT_HEADER",
+      "reads": [
+        {
+          "file": "pep.py",
+          "kind": "optional",
+          "default": "X-OpenDDIL-Subject",
+          "default_source": "literal"
+        }
+      ]
+    },
+    {
+      "name": "OPENDDIL_SUBJECT_SCOPED_TABLES",
+      "reads": [
+        {
+          "file": "pep.py",
+          "kind": "optional",
+          "default": "",
+          "default_source": "literal"
+        }
+      ]
+    },
+    {
+      "name": "OPENDDIL_TOPAZ_TIMEOUT",
+      "reads": [
+        {
+          "file": "pep.py",
+          "kind": "optional",
+          "default": "2.0",
+          "default_source": "literal"
+        }
+      ]
+    },
+    {
+      "name": "OPENDDIL_TOPAZ_URL",
+      "reads": [
+        {
+          "file": "pep.py",
+          "kind": "required",
+          "default": null,
+          "default_source": "none"
+        }
+      ]
+    },
+    {
+      "name": "OPENDDIL_WAN_CHILDREN",
+      "reads": [
+        {
+          "file": "pep.py",
+          "kind": "optional",
+          "default": "",
+          "default_source": "literal"
+        }
+      ]
+    },
+    {
+      "name": "OPENDDIL_WAN_CONTROL_URL",
+      "reads": [
+        {
+          "file": "pep.py",
+          "kind": "optional",
+          "default": "",
+          "default_source": "literal"
+        }
+      ]
+    },
+    {
+      "name": "OPENDDIL_WAN_UPLINK",
+      "reads": [
+        {
+          "file": "pep.py",
+          "kind": "optional",
+          "default": "",
+          "default_source": "literal"
+        }
+      ]
+    },
+    {
+      "name": "OPENDDIL_WAN_UPLINK_PARENT",
+      "reads": [
+        {
+          "file": "pep.py",
+          "kind": "optional",
+          "default": "",
+          "default_source": "literal"
+        }
+      ]
+    }
+  ],
+  "unresolved": []
+}
