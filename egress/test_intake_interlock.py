@@ -8,8 +8,10 @@ is safe. No container, no port, no network, no database.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import inspect
 import json
+import logging
 import re
 import shutil
 import sys
@@ -22,7 +24,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parent))
 
 import intake  # noqa: E402
-from gate import EgressGate, Label  # noqa: E402
+from gate import AuthzUnavailable, EgressGate, Label  # noqa: E402
 from intake import (  # noqa: E402
     ADMIT,
     DECIDED,
@@ -32,6 +34,7 @@ from intake import (  # noqa: E402
     REASON_LABEL_MISMATCH,
     REASON_SCHEMA_INVALID,
     SKIPPED_UNCHANGED,
+    STATE_WANTED,
     AnsweredMap,
     AnswersSpec,
     ApproversSpec,
@@ -410,50 +413,284 @@ def test_refused_release_with_unchanged_body_is_not_decided_again_today(validate
     assert len(store.upserts) == 1
 
 
-def test_a_failing_state_read_propagates_and_stores_nothing(validate, decl):
-    store = FakeStore(raises=RuntimeError("store down"))
-    produced: list[tuple] = []
-    with pytest.raises(RuntimeError):
-        asyncio.run(_process_artifact(
-            make_entry(), decl, validate, release(),
-            store=store, answered=answered_map_with(),
-            gate_for=lambda subject: resolved_gate(),
-            produce=lambda t, v, k: produced.append((t, v, k)),
-            counters={}, now=NOW, interlock_rules=RULES))
-    assert produced == [] and store.upserts == []
+# --- a failed state read: not a decision, tried again, never admitted ---------
+
+DOWN = RuntimeError("could not connect to postgres://user:RECOGNISABLE-SECRET@store/db")
+WAITING = {"polled": 1, "not_yet_checked": 1, "not_yet_checked_last_poll": 1}
 
 
-def test_a_failing_state_read_ends_the_poll_before_the_next_artifact(validate, decl):
-    # Today's behaviour, pinned: the read's error is not caught by the poll,
-    # so the artifacts after it are not reached and nothing is admitted.
-    store = FakeStore(raises=RuntimeError("store down"))
-    produced: list[tuple] = []
-    counters: dict[str, int] = {}
+def poll(validate, decl, store, items, counters, produced, *, gate_for=None, fetch=None):
+    asyncio.run(run_poll(
+        make_entry(), decl, validate,
+        fetch=fetch or (lambda url, token=None: {"items": items}), store=store,
+        answered=answered_map_with(), gate_for=gate_for or (lambda subject: resolved_gate()),
+        produce=lambda t, v, k: produced.append((t, v, k)), counters=counters, now=NOW,
+        interlock_rules=RULES))
+
+
+def test_a_failing_state_read_is_not_a_decision_and_the_item_waits(validate, decl, caplog):
+    """The read's error does not leave `_process_artifact`: nothing is
+    decided, delivered or stored, and the item is counted as waiting."""
+    store = FakeStore(raises=DOWN)
+    with caplog.at_level(logging.INFO, logger=intake.log.name):
+        produced, counters = process(validate, decl, release(), store)
+    assert produced == [] and store.upserts == [] and store.reads == ["asset-1"]
+    assert counters == WAITING
+    assert "INTAKE_DECISION" not in caplog.text
+    lines = [r.getMessage() for r in caplog.records if "not yet checked" in r.getMessage()]
+    assert len(lines) == 1
+    assert "entry=releases" in lines[0] and "(RuntimeError)" in lines[0]
+    assert "not admitted" in lines[0] and "tried again next poll" in lines[0]
+
+
+def test_the_log_line_gives_the_errors_type_and_never_its_text(validate, decl, caplog):
+    with caplog.at_level(logging.DEBUG):
+        process(validate, decl, release(), FakeStore(raises=DOWN))
+    assert "RECOGNISABLE-SECRET" not in caplog.text and "postgres://" not in caplog.text
+
+
+def test_a_failing_state_read_does_not_stop_the_poll(validate, decl):
+    """One asset's failed read leaves the artifacts after it to be decided."""
+    class OneDown(FakeStore):
+        async def read_asset_state(self, asset_id):
+            self.reads.append(asset_id)
+            if asset_id == "asset-1":
+                raise DOWN
+            return self.state
+
+    store, produced, counters = OneDown(clear_state()), [], {}
     items = [release(), release(release_id="rel-2", asset_id="asset-2")]
-    with pytest.raises(RuntimeError):
+    poll(validate, decl, store, items, counters, produced)
+    assert store.reads == ["asset-1", "asset-2"]
+    assert [json.loads(v)["release_id"] for _, v, _ in produced] == ["rel-2"]
+    assert [u["key"] for u in store.upserts] == ["rel-2"]
+    assert counters == {"polled": 2, "decided": 1, "admitted": 1,
+                        "not_yet_checked": 1, "not_yet_checked_last_poll": 1}
+
+
+@pytest.mark.parametrize("later,reason", [
+    (clear_state(), "admit"), (clear_state(emitting=True), "interlock_conflict"),
+    (None, "interlock_state_unknown")])
+def test_the_waiting_item_is_never_admitted_meanwhile_and_is_decided_when_the_read_works(
+        validate, decl, later, reason):
+    """Two polls with the store down, then one with it up. Nothing is stored
+    while it waits, so the unchanged body is decided on the first good read:
+    a failed read never becomes a final refusal of the release."""
+    store, produced, counters = FakeStore(raises=DOWN), [], {}
+    for n in (1, 2):
+        poll(validate, decl, store, [release()], counters, produced)
+        assert produced == [] and store.upserts == [] and store.existing == {}
+        assert counters == {"polled": n, "not_yet_checked": n, "not_yet_checked_last_poll": 1}
+    store.raises, store.state = None, later
+    poll(validate, decl, store, [release()], counters, produced)
+    assert store.reads == ["asset-1"] * 3
+    assert len(store.upserts) == 1 and store.upserts[0]["decision"]["reason"] == reason
+    assert len(produced) == (1 if reason == "admit" else 0)
+    assert counters["not_yet_checked"] == 2 and counters["not_yet_checked_last_poll"] == 0
+    assert counters["decided"] == 1
+
+
+def test_the_last_poll_figure_keeps_its_value_when_a_poll_fetches_nothing(validate, decl):
+    store, produced, counters = FakeStore(raises=DOWN), [], {}
+    poll(validate, decl, store, [release()], counters, produced)
+
+    def no_fetch(url, token=None):
+        raise OSError("source down")
+    poll(validate, decl, store, [], counters, produced, fetch=no_fetch)
+    assert counters["not_yet_checked_last_poll"] == 1
+    poll(validate, decl, store, [], counters, produced)
+    assert counters["not_yet_checked_last_poll"] == 0 and counters["not_yet_checked"] == 1
+
+
+def test_an_entry_without_the_block_shows_no_waiting_figure(validate, decl):
+    counters: dict[str, int] = {}
+    asyncio.run(run_poll(
+        make_entry(interlock=None), decl, validate,
+        fetch=lambda url, token=None: {"items": [release()]}, store=FakeStore(raises=DOWN),
+        answered=answered_map_with(), gate_for=lambda subject: resolved_gate(),
+        produce=lambda t, v, k: None, counters=counters, now=NOW, interlock_rules=RULES))
+    assert counters == {"polled": 1, "decided": 1, "admitted": 1}
+
+
+def test_a_cancelled_read_is_not_taken_for_a_failed_one(validate, decl):
+    """Shutdown cancels the read; that must leave, not be counted as waiting."""
+    store, counters = FakeStore(raises=asyncio.CancelledError()), {}
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(_process_artifact(
+            make_entry(), decl, validate, release(), store=store,
+            answered=answered_map_with(), gate_for=lambda subject: resolved_gate(),
+            produce=lambda t, v, k: None, counters=counters, now=NOW, interlock_rules=RULES))
+    assert counters == {"polled": 1} and store.upserts == []
+
+
+def test_the_case_poll_counts_a_waiting_item_and_resets_the_figure(validate, decl):
+    class CaseStore(FakeStore):
+        async def open_cases(self, route, kind, *, since):
+            return [intake.CaseRow(case_id="case-1", first_recorded_at=NOW)]
+
+    entry = dataclasses.replace(make_entry(), poll=PollSpec(
+        url=None, interval_s=5.0, items_pointer="",
+        case_url_template="http://stand-in/cases/{case_id}/release", cases_from_route="route-x"))
+    store, produced, counters = CaseStore(raises=DOWN), [], {}
+
+    def tick():
         asyncio.run(run_poll(
-            make_entry(), decl, validate,
-            fetch=lambda url, token=None: {"items": items}, store=store,
+            entry, decl, validate, fetch=lambda *a, **k: pytest.fail("list fetch"),
+            fetch_case=lambda url, token=None: (200, release()), store=store,
             answered=answered_map_with(), gate_for=lambda subject: resolved_gate(),
             produce=lambda t, v, k: produced.append((t, v, k)), counters=counters, now=NOW,
             interlock_rules=RULES))
-    assert store.reads == ["asset-1"]
-    assert produced == [] and store.upserts == [] and counters == {"polled": 1}
+
+    intake._CASE_CURSORS.pop("releases", None)
+    intake._CASE_FORBIDDEN.pop("releases", None)
+    try:
+        tick()
+        assert produced == [] and store.upserts == []
+        assert counters["not_yet_checked"] == 1 and counters["not_yet_checked_last_poll"] == 1
+        store.raises, store.state = None, clear_state()
+        tick()
+        assert len(produced) == 1 and len(store.upserts) == 1
+        assert counters["not_yet_checked"] == 1 and counters["not_yet_checked_last_poll"] == 0
+    finally:
+        intake._CASE_CURSORS.pop("releases", None)
+        intake._CASE_FORBIDDEN.pop("releases", None)
 
 
-def test_nothing_between_the_read_and_the_process_exit_catches_its_error():
-    # Today's behaviour, pinned: the per-entry loop has no handler, and the
-    # runner waits on the loops without collecting their errors, so a failed
-    # read ends the process and the artifact is tried again after a restart.
+# --- the state is read only after the gate's own steps ------------------------
+
+EARLIER_REFUSALS = [
+    ("schema_invalid", dict(release_id=7), {}, None),
+    ("answered_record_unknown", dict(answers_event="rec-none"), {}, None),
+    ("label_mismatch", {}, dict(releasable_to=("CRN",)), None),
+    ("approver_unentitled", {}, {}, "unentitled"),
+]
+
+
+@pytest.mark.parametrize("reason,over,answered_kw,gate", EARLIER_REFUSALS)
+@pytest.mark.parametrize("store_up", [True, False])
+def test_an_artifact_an_earlier_step_refuses_never_reads_the_state(
+        validate, decl, reason, over, answered_kw, gate, store_up):
+    """Refused by its own reason whether the store is up or down: a failed
+    read cannot hold back an artifact that would never have reached it."""
+    store = FakeStore(clear_state()) if store_up else FakeStore(raises=DOWN)
+    produced: list[tuple] = []
+    counters: dict[str, int] = {}
+    asyncio.run(_process_artifact(
+        make_entry(), decl, validate, release(**over), store=store,
+        answered=answered_map_with(**answered_kw),
+        gate_for=(lambda s: unentitled_gate()) if gate else (lambda s: resolved_gate()),
+        produce=lambda t, v, k: produced.append((t, v, k)),
+        counters=counters, now=NOW, interlock_rules=RULES))
+    assert store.reads == []
+    assert produced == [] and len(store.upserts) == 1
+    assert store.upserts[0]["decision"]["reason"] == reason
+    assert "not_yet_checked" not in counters
+
+
+def test_no_answer_from_the_gate_never_reads_the_state(validate, decl):
+    def gate_down(subject):
+        raise AuthzUnavailable("authz down")
+
+    store, counters = FakeStore(clear_state()), {}
+    asyncio.run(_process_artifact(
+        make_entry(), decl, validate, release(), store=store, answered=answered_map_with(),
+        gate_for=gate_down, produce=lambda t, v, k: None,
+        counters=counters, now=NOW, interlock_rules=RULES))
+    assert store.reads == [] and store.upserts == []
+    assert counters == {"polled": 1, "authz_unavailable": 1}
+
+
+def test_an_unchanged_stored_release_never_reads_the_state(validate, decl):
+    store = FakeStore(clear_state())
+    process(validate, decl, release(), store)
+    store.raises = DOWN
+    _, counters = process(validate, decl, release(), store)
+    assert store.reads == ["asset-1"] and counters == {"polled": 1, "skipped_unchanged": 1}
+
+
+# --- decide_artifact asks for the state and finishes without the gates ---------
+
+def test_decide_asks_for_the_state_only_after_every_step_has_passed(validate, decl):
+    asked: list[str] = []
+
+    def gate_for(subject):
+        asked.append(subject)
+        return resolved_gate()
+
+    out = decide_artifact(
+        make_entry(), decl, validate, release(), existing_sha256=None,
+        answered=answered_map_with(), gate_for=gate_for, now=NOW,
+        interlock_rules=RULES, state_on_request=True)
+    assert out.status == STATE_WANTED and out.decision is None
+    assert out.asset_id == "asset-1" and out.key == "rel-1"
+    before = list(asked)
+    assert before == ["system:approver-a"]
+
+    done = out.resume(clear_state(emitting=True))
+    assert done.status == intake.DECIDED and done.decision.reason == "interlock_conflict"
+    assert done.decision.approvers == ("system:approver-a",)
+    assert done.decision.answered_id == "rec-1" and done.label is not None
+    assert out.resume(clear_state()).decision.allowed is True
+    assert out.resume(None).decision.interlock["unknown_because"] == "never_observed"
+    assert asked == before
+
+
+def test_decide_wants_no_state_when_the_artifact_names_no_asset(validate, decl):
+    entry = make_entry(interlock=InterlockSpec("/not_there", "/task_refs"))
+    out = decide_artifact(
+        entry, decl, validate, release(), existing_sha256=None,
+        answered=answered_map_with(), gate_for=lambda s: resolved_gate(), now=NOW,
+        interlock_rules=RULES, state_on_request=True)
+    assert out.status == intake.DECIDED and out.resume is None
+    assert out.decision.allowed is False
+    assert out.decision.interlock["unknown_because"] == "no_asset"
+
+
+def test_decide_never_wants_state_for_an_entry_without_the_block(validate, decl):
+    out = decide_artifact(
+        make_entry(interlock=None), decl, validate, release(), existing_sha256=None,
+        answered=answered_map_with(), gate_for=lambda s: resolved_gate(), now=NOW,
+        interlock_rules=RULES, state_on_request=True)
+    assert out.status == intake.DECIDED and out.decision.reason == "admit"
+
+
+def test_a_state_already_read_is_used_and_not_asked_for(validate, decl):
+    out = decide_artifact(
+        make_entry(), decl, validate, release(), existing_sha256=None,
+        answered=answered_map_with(), gate_for=lambda s: resolved_gate(), now=NOW,
+        interlock_rules=RULES, asset_state=clear_state(emitting=True),
+        asset_state_read=True, state_on_request=True)
+    assert out.status == intake.DECIDED and out.decision.reason == "interlock_conflict"
+
+
+# --- what still ends the process today, pinned ---------------------------------
+
+def test_a_failing_read_of_the_stored_decision_still_propagates_today(validate, decl):
+    # Today's behaviour, pinned and not changed here: only the asset state
+    # read waits. An error reading the artifact's own stored row is not
+    # caught, so it ends the poll as before.
+    class ExistingDown(FakeStore):
+        async def get_existing(self, kind, key):
+            raise DOWN
+
+    store = ExistingDown(clear_state())
+    with pytest.raises(RuntimeError):
+        process(validate, decl, release(), store)
+    assert store.reads == [] and store.upserts == []
+
+
+def test_only_the_state_read_is_caught_in_the_artifact_path():
     import ast
     import textwrap
 
-    loop = ast.parse(textwrap.dedent(inspect.getsource(intake._run_entry_forever)))
-    assert [n for n in ast.walk(loop) if isinstance(n, ast.ExceptHandler)] == []
-    runner = ast.parse(textwrap.dedent(inspect.getsource(intake._main_async)))
-    gathers = [n for n in ast.walk(runner)
-               if isinstance(n, ast.Call) and ast.unparse(n.func) == "asyncio.gather"]
-    assert len(gathers) == 1 and gathers[0].keywords == []
+    tree = ast.parse(textwrap.dedent(inspect.getsource(intake._process_artifact)))
+    broad = [h for h in ast.walk(tree) if isinstance(h, ast.ExceptHandler)
+             and ast.unparse(h.type) == "Exception"]
+    assert len(broad) == 1
+    guarded = [n for n in ast.walk(tree) if isinstance(n, ast.Try) and broad[0] in n.handlers]
+    assert [ast.unparse(st) for st in guarded[0].body] == [
+        "asset_state = await store.read_asset_state(outcome.asset_id)"]
+    assert isinstance(broad[0].body[-1], ast.Return)
 
 
 # --- IntakeStore.read_asset_state, with an injected connect ----------------

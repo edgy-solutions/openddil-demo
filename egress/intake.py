@@ -42,6 +42,11 @@ the asset's variant is refused `interlock_no_rule`. There is no generic
 deny: an entry without the block is decided exactly as before. An admit is
 not a statement that the work is safe.
 
+The asset's state is read only for an artifact that has passed steps 1 to 6,
+so an artifact those steps refuse never reads the database. A read that
+fails is not a decision: nothing is stored and nothing is admitted, the
+artifact is counted `not_yet_checked`, and the next poll tries it again.
+
 NO CODE NAMES A SPECIFIC DESTINATION, KIND, FIELD OR ENDPOINT. Every one of
 those comes from `OPENDDIL_EGRESS_INTAKE_CONFIG` and from a kind's own
 `x-openddil` declarations block (`kinds.py`) — the same discipline
@@ -122,6 +127,14 @@ ADMIT = "admit"
 DECIDED = "decided"
 SKIPPED_UNCHANGED = "skipped_unchanged"
 DEFERRED = "deferred"
+# Steps 1 to 6 have passed and the release interlock needs the asset's stored
+# state: the caller reads it and calls the outcome's `resume`. Not a decision.
+STATE_WANTED = "state_wanted"
+
+# Counter names for an artifact whose state read failed. It is not decided,
+# not stored and not admitted; the words in the log line are "not yet checked".
+NOT_YET_CHECKED = "not_yet_checked"
+NOT_YET_CHECKED_LAST_POLL = "not_yet_checked_last_poll"
 
 
 def canonical_sha256(obj: Any) -> str:
@@ -486,7 +499,9 @@ class Outcome:
     """What `decide_artifact` returns. `status` is one of `DECIDED` (a real
     `decision` is attached, `label`/`owning_tier` are set for the store),
     `SKIPPED_UNCHANGED` or `DEFERRED` (neither logs nor stores anything —
-    the caller just moves on)."""
+    the caller just moves on), or `STATE_WANTED` (`asset_id` names the asset
+    whose stored state the caller reads, and `resume(state)` finishes the
+    decision without asking any gate again)."""
 
     status: str
     key: str
@@ -494,6 +509,8 @@ class Outcome:
     label: Label | None = None
     owning_tier: str | None = None
     decision: IntakeDecision | None = None
+    asset_id: str | None = None
+    resume: "Callable[[AssetState | None], Outcome] | None" = None
 
 
 def decide_artifact(
@@ -511,6 +528,7 @@ def decide_artifact(
     interlock_rules: Mapping[str, Sequence[Rule]] | None = None,
     asset_state: "AssetState | None" = None,
     asset_state_read: bool = False,
+    state_on_request: bool = False,
 ) -> Outcome:
     """Decide one artifact, per the governing text's seven steps.
 
@@ -520,6 +538,11 @@ def decide_artifact(
     is refused `interlock_state_unknown`. An entry without the block is
     unchanged: there is no generic deny. An admit is not a statement that the
     work is safe.
+
+    With `state_on_request=True` the caller has not read the state and will
+    read it only if asked: once steps 1 to 6 have passed, an artifact that
+    names an asset comes back `STATE_WANTED` with the asset's id and a
+    `resume`. Nothing is decided until `resume` is called with what was read.
 
     `gate_for` stands in for `EgressGate.for_destination` — it may raise
     `AuthzUnavailable`, which this function deliberately does NOT catch:
@@ -713,6 +736,24 @@ def decide_artifact(
     if entry.interlock is not None:
         asset_value = pointer.get(artifact, entry.interlock.asset_pointer, default=None)
         when = now or datetime.now(timezone.utc)
+        refs_value = pointer.get(artifact, entry.interlock.task_refs_pointer, default=None)
+
+        def _checked(state: "AssetState | None") -> Outcome:
+            result = interlock_check(
+                interlock_rules or {}, state, asset_value, refs_value, now=when)
+            return _decided(
+                result.reason is None, result.reason or ADMIT, answered_id=answered_id,
+                approvers=tuple(subjects), on_behalf_of=on_behalf_of_value,
+                detail=result.detail, interlock=result.record,
+            )
+
+        if state_on_request and not asset_state_read:
+            if isinstance(asset_value, str) and asset_value:
+                return Outcome(
+                    status=STATE_WANTED, key=key, body_sha256=body_sha256,
+                    asset_id=asset_value, resume=_checked)
+            # No asset is named, so there is nothing to read: the check says so.
+            return _checked(None)
         if not asset_state_read:
             return _decided(
                 False, REASON_INTERLOCK_STATE_UNKNOWN, answered_id=answered_id,
@@ -720,14 +761,7 @@ def decide_artifact(
                 detail=NOT_READ_DETAIL,
                 interlock=not_read_record(asset_value, when),
             )
-        refs_value = pointer.get(artifact, entry.interlock.task_refs_pointer, default=None)
-        result = interlock_check(
-            interlock_rules or {}, asset_state, asset_value, refs_value, now=when)
-        return _decided(
-            result.reason is None, result.reason or ADMIT, answered_id=answered_id,
-            approvers=tuple(subjects), on_behalf_of=on_behalf_of_value,
-            detail=result.detail, interlock=result.record,
-        )
+        return _checked(asset_state)
 
     # Step 7 — otherwise admit.
     return _decided(
@@ -802,6 +836,8 @@ async def run_poll(
         )
         return
 
+    if entry.interlock is not None:
+        counters[NOT_YET_CHECKED_LAST_POLL] = 0
     for artifact in items:
         await _process_artifact(
             entry, decl, validator, artifact, store=store, answered=answered,
@@ -862,28 +898,38 @@ async def _process_artifact(
         else:
             decide_provisional_since = existing.decided_at
 
-    # The asset's stored state is read only for an entry with an `interlock`
-    # block. An exception from the read propagates, as one from
-    # `store.get_existing` does.
-    asset_state: AssetState | None = None
-    if entry.interlock is not None:
-        asset_value = pointer.get(artifact, entry.interlock.asset_pointer, default=None)
-        if isinstance(asset_value, str) and asset_value:
-            asset_state = await store.read_asset_state(asset_value)
-
     try:
         outcome = decide_artifact(
             entry, decl, validator, artifact,
             existing_sha256=None, answered=answered, gate_for=gate_for,
             startup_versions=startup_versions,
             now=now, provisional_since=decide_provisional_since,
-            interlock_rules=interlock_rules, asset_state=asset_state,
-            asset_state_read=True,
+            interlock_rules=interlock_rules, state_on_request=True,
         )
     except AuthzUnavailable as exc:
         log.warning("intake entry=%s: authz unavailable, not decided: %s", entry.name, exc)
         counters["authz_unavailable"] = counters.get("authz_unavailable", 0) + 1
         return
+
+    if outcome.status == STATE_WANTED:
+        # The asset's stored state is read here and nowhere earlier: only an
+        # artifact that passed steps 1 to 6 reaches this line. A read that
+        # fails is not a refusal and is never stored as one, because a stored
+        # refusal is final for an unchanged body. The artifact is left as it
+        # was (not decided, not delivered, not stored), counted, and tried
+        # again on the next poll. The log line gives the error's type only.
+        assert outcome.asset_id is not None and outcome.resume is not None
+        try:
+            asset_state = await store.read_asset_state(outcome.asset_id)
+        except Exception as exc:  # noqa: BLE001 — any failed read waits, none is a decision
+            log.warning(
+                "intake entry=%s: the asset's state was not read (%s); the release is "
+                "not yet checked, not admitted, and is tried again next poll",
+                entry.name, type(exc).__name__)
+            counters[NOT_YET_CHECKED] = counters.get(NOT_YET_CHECKED, 0) + 1
+            counters[NOT_YET_CHECKED_LAST_POLL] = counters.get(NOT_YET_CHECKED_LAST_POLL, 0) + 1
+            return
+        outcome = outcome.resume(asset_state)
 
     if outcome.status == SKIPPED_UNCHANGED:
         counters["skipped_unchanged"] = counters.get("skipped_unchanged", 0) + 1
@@ -1021,6 +1067,8 @@ async def _run_case_poll(
     no_action = 0
     failures: list[str] = []
     newly_forbidden: list[str] = []
+    if entry.interlock is not None:
+        counters[NOT_YET_CHECKED_LAST_POLL] = 0
     for case in chosen:
         url = template.replace(CASE_ID_PLACEHOLDER, urllib.parse.quote(case.case_id, safe=""))
         try:
@@ -1071,7 +1119,10 @@ def log_counters(name: str, counters: Mapping[str, int]) -> None:
     provisional by reason, held_provisional, resolved_provisional,
     skipped_unchanged, deferred, authz_unavailable, delivery_failed —
     logged every 60s and at shutdown, the same convention
-    `assembler.log_counters` uses."""
+    `assembler.log_counters` uses. An entry with an `interlock` block also
+    shows `not_yet_checked` (every time a release waited on a failed state
+    read, since the start) and `not_yet_checked_last_poll` (how many waited
+    in the newest poll that fetched anything; 0 when none did)."""
     log.info("intake entry=%s %s", name, json.dumps(dict(counters), sort_keys=True))
 
 
