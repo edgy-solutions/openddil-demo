@@ -1,0 +1,490 @@
+"""Unit tests: the release interlock step of the intake gate (ADR-0052).
+
+The check is switched on by an `interlock` block on the intake entry, never
+by a kind's name. It runs after every ordinary step and, with no block, the
+gate behaves exactly as before. An admit is not a statement that the work
+is safe. No container, no port, no network, no database.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import shutil
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).parent))
+
+import intake  # noqa: E402
+from gate import EgressGate, Label  # noqa: E402
+from intake import (  # noqa: E402
+    ADMIT,
+    DECIDED,
+    REASON_APPROVER_UNENTITLED,
+    REASON_INTERLOCK_CONFLICT,
+    REASON_INTERLOCK_STATE_UNKNOWN,
+    REASON_LABEL_MISMATCH,
+    REASON_SCHEMA_INVALID,
+    SKIPPED_UNCHANGED,
+    AnsweredMap,
+    AnswersSpec,
+    ApproversSpec,
+    ExistingRecord,
+    IntakeConfigError,
+    IntakeEntry,
+    IntakeStore,
+    InterlockSpec,
+    PollSpec,
+    _process_artifact,
+    decide_artifact,
+    load_intake_config,
+    run_poll,
+)
+from interlock import AssetState, Rule  # noqa: E402
+from kinds import load_declarations, load_kinds  # noqa: E402
+
+TESTDATA = Path(__file__).parent / "testdata"
+NOW = datetime(2026, 12, 24, 4, 0, 0, tzinfo=timezone.utc)
+T1 = datetime(2026, 12, 24, 3, 0, 0, tzinfo=timezone.utc)
+
+EVENT_R_SCHEMA = {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "x-openddil": {"key": "/ident", "label": "/audience"},
+    "properties": {"ident": {"type": "string"}, "audience": {"type": "object"}},
+}
+
+TODAY_KEYS = [
+    "decision_id", "allowed", "reason", "key", "kind", "source_destination", "answered_id",
+    "approvers", "on_behalf_of", "policy_version", "corpus_version", "versions_from",
+    "detail", "provisional", "provisional_since",
+]
+
+
+@pytest.fixture
+def kinds_dir(tmp_path):
+    d = tmp_path / "kinds"
+    d.mkdir()
+    shutil.copy(TESTDATA / "WorkRelease.schema.json", d / "WorkRelease.schema.json")
+    (d / "EventR.schema.json").write_text(json.dumps(EVENT_R_SCHEMA), encoding="utf-8")
+    return d
+
+
+@pytest.fixture
+def validate(kinds_dir):
+    return load_kinds(kinds_dir)["WorkRelease"]
+
+
+@pytest.fixture
+def decl(kinds_dir):
+    return load_declarations(kinds_dir)["WorkRelease"]
+
+
+def make_entry(interlock=InterlockSpec("/asset_id", "/task_refs")) -> IntakeEntry:
+    return IntakeEntry(
+        name="releases",
+        source_destination="system:relay-a",
+        kind="WorkRelease",
+        poll=PollSpec(url="http://stand-in/artifacts", interval_s=5.0, items_pointer="/items"),
+        answers=AnswersSpec(
+            topic="answers-topic", kind="EventR",
+            ref_pointer="/answers_event", id_pointer="/ident",
+        ),
+        approvers=ApproversSpec(array_pointer="/approval_chain", subject_field="subject"),
+        onward_topic="work-releases",
+        on_behalf_of_pointer="/on_behalf_of",
+        interlock=interlock,
+    )
+
+
+def release(**overrides) -> dict:
+    base: dict[str, Any] = {
+        "release_id": "rel-1",
+        "asset_id": "asset-1",
+        "owning_tier": "edge-07",
+        "label": {"originator_nation": "ATL", "releasable_to": ["ATL", "BRV"]},
+        "approval_chain": [{"subject": "system:approver-a"}],
+        "task_refs": ["task-class-a"],
+        "answers_event": "rec-1",
+    }
+    base.update(overrides)
+    return base
+
+
+def answered_map_with(id_value="rec-1", *, releasable_to=("ATL", "BRV")) -> AnsweredMap:
+    answered = AnsweredMap()
+    answered.put(id_value, Label(originator_nation="ATL", releasable_to=tuple(releasable_to)))
+    answered.caught_up = True
+    return answered
+
+
+def resolved_gate() -> EgressGate:
+    return EgressGate("system:approver-a", ("ATL", "BRV"), destination_known=True)
+
+
+def unentitled_gate() -> EgressGate:
+    return EgressGate("system:approver-a", ["ZZZ"], destination_known=True)
+
+
+def clear_state(**kw) -> AssetState:
+    base = dict(
+        platform_variant="variant-a", reporting_status="reporting",
+        emitting=False, emitting_at=T1, launcher_raised=False, launcher_raised_at=T1,
+        launches_in_flight=0, launches_in_flight_at=None,
+        munitions_in_flight=0, munitions_in_flight_at=None,
+        launches_unresolved=0, launches_unresolved_at=None,
+    )
+    base.update(kw)
+    return AssetState(**base)
+
+
+RULES = {"variant-a": [Rule("task-class-a", (
+    "emitting", "launcher_raised", "round_in_flight", "round_unresolved"))]}
+
+
+def decide(validate, decl, artifact, *, entry=None, state=None, rules=RULES, read=True,
+           answered=None, gate_for=None):
+    return decide_artifact(
+        entry or make_entry(), decl, validate, artifact,
+        existing_sha256=None,
+        answered=answered if answered is not None else answered_map_with(),
+        gate_for=gate_for or (lambda subject: resolved_gate()),
+        now=NOW, interlock_rules=rules, asset_state=state, asset_state_read=read,
+    )
+
+
+# --- config ----------------------------------------------------------------
+
+def _config(**extra) -> list:
+    entry = {
+        "name": "releases",
+        "source_destination": "system:relay-a",
+        "kind": "WorkRelease",
+        "poll": {"url": "http://stand-in/artifacts", "interval_s": 5.0, "items_pointer": "/items"},
+        "answers": {"topic": "answers-topic", "kind": "EventR",
+                    "ref_pointer": "/answers_event", "id_pointer": "/ident"},
+        "approvers": {"array_pointer": "/approval_chain", "subject_field": "subject"},
+        "onward_topic": "work-releases",
+    }
+    entry.update(extra)
+    return [entry]
+
+
+def _load(tmp_path, kinds_dir, config):
+    path = tmp_path / "intake.json"
+    path.write_text(json.dumps(config), encoding="utf-8")
+    return load_intake_config(path, load_declarations(kinds_dir))
+
+
+def test_config_accepts_an_interlock_block(tmp_path, kinds_dir):
+    entries = _load(tmp_path, kinds_dir, _config(
+        interlock={"asset_pointer": "/asset_id", "task_refs_pointer": "/task_refs"}))
+    assert entries[0].interlock == InterlockSpec("/asset_id", "/task_refs")
+
+
+def test_config_without_the_block_has_no_interlock(tmp_path, kinds_dir):
+    assert _load(tmp_path, kinds_dir, _config())[0].interlock is None
+
+
+@pytest.mark.parametrize("block,field", [
+    ("text", "interlock"),
+    ([], "interlock"),
+    ({"task_refs_pointer": "/t"}, "interlock.asset_pointer"),
+    ({"asset_pointer": "", "task_refs_pointer": "/t"}, "interlock.asset_pointer"),
+    ({"asset_pointer": "/a"}, "interlock.task_refs_pointer"),
+    ({"asset_pointer": "/a", "task_refs_pointer": ""}, "interlock.task_refs_pointer"),
+    ({"asset_pointer": "/a", "task_refs_pointer": 3}, "interlock.task_refs_pointer"),
+])
+def test_config_refuses_a_bad_interlock_block(tmp_path, kinds_dir, block, field):
+    with pytest.raises(IntakeConfigError) as exc_info:
+        _load(tmp_path, kinds_dir, _config(interlock=block))
+    assert "'releases'" in str(exc_info.value)
+    assert field in str(exc_info.value)
+
+
+# --- the gate, through decide_artifact -------------------------------------
+
+def test_entry_without_the_block_admits_with_todays_keys(validate, decl):
+    out = decide(validate, decl, release(), entry=make_entry(interlock=None), read=False)
+    assert out.status == DECIDED
+    assert out.decision.allowed is True and out.decision.reason == ADMIT
+    assert out.decision.interlock is None
+    assert list(out.decision.as_json()) == TODAY_KEYS
+
+
+@pytest.mark.parametrize("name,kw", [
+    ("emitting", dict(emitting=True)),
+    ("launcher_raised", dict(launcher_raised=True)),
+    ("round_in_flight", dict(launches_in_flight=1, launches_in_flight_at=T1)),
+    ("round_unresolved", dict(launches_unresolved=1, launches_unresolved_at=T1)),
+])
+def test_each_state_refuses_a_conflict(validate, decl, name, kw):
+    out = decide(validate, decl, release(), state=clear_state(**kw))
+    d = out.decision
+    assert d.allowed is False and d.reason == REASON_INTERLOCK_CONFLICT
+    assert f"{name}=true" in d.detail
+    conflicting = [c["state"] for c in d.interlock["checked_states"]
+                   if c["result"] == "conflict"]
+    assert conflicting == [name]
+    assert d.as_json()["interlock"] == d.interlock
+
+
+@pytest.mark.parametrize("state,rules,because", [
+    (clear_state(reporting_status="stale"), RULES, "stale"),
+    (None, RULES, "never_observed"),
+    (clear_state(), {}, "no_rules"),
+    (clear_state(platform_variant=None), RULES, "variant_not_recorded"),
+])
+def test_unknown_state_refuses(validate, decl, state, rules, because):
+    d = decide(validate, decl, release(), state=state, rules=rules).decision
+    assert d.allowed is False and d.reason == REASON_INTERLOCK_STATE_UNKNOWN
+    assert d.interlock["unknown_because"] == because
+
+
+def test_all_clear_admits_with_the_record(validate, decl):
+    d = decide(validate, decl, release(), state=clear_state()).decision
+    assert d.allowed is True and d.reason == ADMIT
+    assert d.detail.startswith("no declared conflict at ")
+    assert d.detail.endswith("not a statement that the work is safe")
+    assert d.interlock["unknown_because"] is None
+    assert len(d.interlock["checked_states"]) == 4
+    assert d.as_json()["interlock"] == d.interlock
+    assert d.approvers == ("system:approver-a",)
+
+
+def test_state_not_read_is_refused(validate, decl):
+    d = decide(validate, decl, release(), state=clear_state(), read=False).decision
+    assert d.allowed is False and d.reason == REASON_INTERLOCK_STATE_UNKNOWN
+    assert d.detail == "interlock_state_unknown: the asset's state was not read"
+    assert d.interlock["unknown_because"] == "not_read"
+
+
+def test_the_interlock_runs_last(validate, decl):
+    conflict = clear_state(emitting=True)
+    out = decide(validate, decl, release(release_id=7), state=conflict)
+    assert out.decision.reason == REASON_SCHEMA_INVALID
+    assert out.decision.interlock is None and "interlock" not in out.decision.as_json()
+
+    out = decide(validate, decl, release(), state=conflict,
+                 answered=answered_map_with(releasable_to=("CRN",)))
+    assert out.decision.reason == REASON_LABEL_MISMATCH
+    assert out.decision.interlock is None and "interlock" not in out.decision.as_json()
+
+    out = decide(validate, decl, release(), state=conflict,
+                 gate_for=lambda subject: unentitled_gate())
+    assert out.decision.reason == REASON_APPROVER_UNENTITLED
+    assert out.decision.interlock is None and "interlock" not in out.decision.as_json()
+
+
+# --- through _process_artifact / run_poll ----------------------------------
+
+class FakeStore:
+    def __init__(self, state=None, *, raises=None):
+        self.state = state
+        self.raises = raises
+        self.reads: list[str] = []
+        self.upserts: list[dict] = []
+        self.existing: dict = {}
+
+    async def get_existing(self, kind, key):
+        return self.existing.get((kind, key))
+
+    async def read_asset_state(self, asset_id):
+        self.reads.append(asset_id)
+        if self.raises is not None:
+            raise self.raises
+        return self.state
+
+    async def upsert(self, **kw):
+        self.upserts.append(kw)
+        self.existing[(kw["kind"], kw["key"])] = ExistingRecord(
+            body_sha256=kw["body_sha256"], decision=kw["decision"], decided_at=kw["decided_at"])
+
+
+def process(validate, decl, artifact, store, *, entry=None, counters=None):
+    produced: list[tuple] = []
+    counters = {} if counters is None else counters
+    asyncio.run(_process_artifact(
+        entry or make_entry(), decl, validate, artifact,
+        store=store, answered=answered_map_with(),
+        gate_for=lambda subject: resolved_gate(),
+        produce=lambda topic, value, key: produced.append((topic, value, key)),
+        counters=counters, now=NOW, interlock_rules=RULES))
+    return produced, counters
+
+
+def test_conflict_is_stored_and_not_produced(validate, decl):
+    store = FakeStore(clear_state(emitting=True))
+    produced, counters = process(validate, decl, release(), store)
+    assert produced == []
+    assert counters["refused:interlock_conflict"] == 1
+    assert len(store.upserts) == 1
+    assert store.upserts[0]["decision"]["interlock"]["checked_states"]
+    assert store.reads == ["asset-1"]
+
+
+def test_admit_is_produced_once_and_stored_with_the_record(validate, decl):
+    store = FakeStore(clear_state())
+    produced, counters = process(validate, decl, release(), store)
+    assert len(produced) == 1 and produced[0][0] == "work-releases"
+    assert counters["admitted"] == 1
+    assert len(store.upserts) == 1
+    assert store.upserts[0]["decision"]["interlock"]["unknown_because"] is None
+
+
+def test_entry_without_the_block_never_reads_the_state(validate, decl):
+    store = FakeStore(clear_state(emitting=True))
+    entry = make_entry(interlock=None)
+    produced, _ = process(validate, decl, release(), store, entry=entry)
+    assert len(produced) == 1 and store.reads == []
+    assert list(store.upserts[0]["decision"]) == TODAY_KEYS
+
+    store2 = FakeStore(clear_state(emitting=True))
+    produced2: list[tuple] = []
+    asyncio.run(run_poll(
+        entry, decl, validate,
+        fetch=lambda url, token=None: {"items": [release()]}, store=store2,
+        answered=answered_map_with(), gate_for=lambda subject: resolved_gate(),
+        produce=lambda t, v, k: produced2.append((t, v, k)), counters={}, now=NOW))
+    assert len(produced2) == 1 and store2.reads == []
+
+
+def test_run_poll_passes_the_rules_through(validate, decl):
+    store = FakeStore(clear_state(emitting=True))
+    produced: list[tuple] = []
+    counters: dict[str, int] = {}
+    asyncio.run(run_poll(
+        make_entry(), decl, validate,
+        fetch=lambda url, token=None: {"items": [release()]}, store=store,
+        answered=answered_map_with(), gate_for=lambda subject: resolved_gate(),
+        produce=lambda t, v, k: produced.append((t, v, k)), counters=counters, now=NOW,
+        interlock_rules=RULES))
+    assert produced == [] and counters["refused:interlock_conflict"] == 1
+
+
+def test_unusable_asset_pointer_reads_nothing_and_refuses(validate, decl):
+    store = FakeStore(clear_state())
+    produced, counters = process(validate, decl, release(asset_id=""), store)
+    assert store.reads == []
+    assert produced == []
+    assert len(store.upserts) == 1
+
+
+def test_refused_release_with_unchanged_body_is_not_decided_again_today(validate, decl):
+    store = FakeStore(clear_state(emitting=True))
+    process(validate, decl, release(), store)
+    assert store.reads == ["asset-1"]
+    store.state = clear_state()
+    produced, counters = process(validate, decl, release(), store)
+    assert counters["skipped_unchanged"] == 1
+    assert produced == []
+    assert store.reads == ["asset-1"]
+    assert len(store.upserts) == 1
+
+
+def test_a_failing_state_read_propagates_and_stores_nothing(validate, decl):
+    store = FakeStore(raises=RuntimeError("store down"))
+    produced: list[tuple] = []
+    with pytest.raises(RuntimeError):
+        asyncio.run(_process_artifact(
+            make_entry(), decl, validate, release(),
+            store=store, answered=answered_map_with(),
+            gate_for=lambda subject: resolved_gate(),
+            produce=lambda t, v, k: produced.append((t, v, k)),
+            counters={}, now=NOW, interlock_rules=RULES))
+    assert produced == [] and store.upserts == []
+
+
+# --- IntakeStore.read_asset_state, with an injected connect ----------------
+
+class _Tx:
+    def __init__(self, conn, kwargs):
+        conn.tx_kwargs = kwargs
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+
+class FakeConn:
+    def __init__(self, rows, *, raise_at=None):
+        self.rows = list(rows)
+        self.raise_at = raise_at
+        self.calls: list[tuple] = []
+        self.closed = False
+        self.tx_kwargs = None
+
+    def transaction(self, **kwargs):
+        return _Tx(self, kwargs)
+
+    async def fetchrow(self, sql, *args):
+        self.calls.append((sql, args))
+        if self.raise_at is not None and len(self.calls) == self.raise_at:
+            raise RuntimeError("select failed")
+        return self.rows.pop(0)
+
+    async def close(self):
+        self.closed = True
+
+
+def _connect_to(conn):
+    async def connect(dsn):
+        return conn
+    return connect
+
+
+STATE_ROW = {
+    "platform_variant": "variant-a", "reporting_status": "reporting",
+    "emitting": True, "emitting_at": T1, "launcher_raised": False, "launcher_raised_at": T1,
+}
+
+
+def test_read_asset_state_none_when_no_row_and_no_further_select():
+    conn = FakeConn([None])
+    result = asyncio.run(IntakeStore("dsn").read_asset_state("asset-1", connect=_connect_to(conn)))
+    assert result is None
+    assert len(conn.calls) == 1
+    assert conn.closed is True
+    assert conn.tx_kwargs == {"readonly": True, "isolation": "repeatable_read"}
+
+
+def test_read_asset_state_maps_the_row_and_counts():
+    t2 = datetime(2026, 12, 24, 3, 30, tzinfo=timezone.utc)
+    conn = FakeConn([
+        STATE_ROW,
+        {"n": 1, "latest": T1}, {"n": 2, "latest": t2}, {"n": 3, "latest": None},
+    ])
+    result = asyncio.run(IntakeStore("dsn").read_asset_state("asset-1", connect=_connect_to(conn)))
+    assert result == AssetState(
+        platform_variant="variant-a", reporting_status="reporting",
+        emitting=True, emitting_at=T1, launcher_raised=False, launcher_raised_at=T1,
+        launches_in_flight=1, launches_in_flight_at=T1,
+        munitions_in_flight=2, munitions_in_flight_at=t2,
+        launches_unresolved=3, launches_unresolved_at=None)
+    assert len(conn.calls) == 4
+    assert conn.closed is True
+
+
+def test_read_asset_state_statements_only_select_and_bind_the_id():
+    conn = FakeConn([STATE_ROW, {"n": 0, "latest": None}, {"n": 0, "latest": None},
+                     {"n": 0, "latest": None}])
+    asyncio.run(IntakeStore("dsn").read_asset_state("asset-1; DROP", connect=_connect_to(conn)))
+    for sql, args in conn.calls:
+        assert sql.lstrip().upper().startswith("SELECT")
+        assert "asset-1" not in sql and "DROP" not in sql
+        assert args == ("asset-1; DROP",)
+
+
+@pytest.mark.parametrize("raise_at", [1, 3])
+def test_read_asset_state_closes_the_connection_when_a_select_raises(raise_at):
+    conn = FakeConn([STATE_ROW, {"n": 0, "latest": None}, {"n": 0, "latest": None},
+                     {"n": 0, "latest": None}], raise_at=raise_at)
+    with pytest.raises(RuntimeError):
+        asyncio.run(IntakeStore("dsn").read_asset_state("a", connect=_connect_to(conn)))
+    assert conn.closed is True

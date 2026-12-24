@@ -25,7 +25,7 @@ from __future__ import annotations
 import logging
 import os
 import sys
-from typing import Any, Awaitable, Callable, Iterable, Protocol
+from typing import Any, Awaitable, Callable, Iterable, Mapping, Protocol
 
 log = logging.getLogger("egress.startup")
 
@@ -142,4 +142,44 @@ async def require_tables(
     if missing:
         for name in sorted(missing):
             log.error("STARTUP_REFUSED missing_table %s", name)
+        sys.exit(3)
+
+
+async def require_columns(
+    dsn: str | None,
+    columns: Mapping[str, Iterable[str]],
+    *,
+    connect: Callable[[str | None], Awaitable[Any]] | None = None,
+) -> None:
+    """Refuse to start if any named column is missing from its table in the
+    connection's current schema. Same connect injection, exit code and log
+    style as `require_tables`; an empty mapping returns at once."""
+    wanted = {table: list(cols) for table, cols in columns.items()}
+    if not wanted:
+        return
+    if connect is None:
+        import asyncpg  # noqa: PLC0415
+        connect = asyncpg.connect
+    try:
+        conn = await connect(dsn)
+    except Exception as exc:  # noqa: BLE001 — any connect failure here
+        log.error("STARTUP_REFUSED unreachable postgres: %s", exc)
+        sys.exit(3)
+    try:
+        missing: list[tuple[str, list[str]]] = []
+        for table, cols in wanted.items():
+            rows = await conn.fetch(
+                "SELECT column_name FROM information_schema.columns"
+                " WHERE table_schema = current_schema() AND table_name = $1",
+                table,
+            )
+            present = {r["column_name"] for r in rows}
+            absent = sorted(c for c in cols if c not in present)
+            if absent:
+                missing.append((table, absent))
+    finally:
+        await conn.close()
+    if missing:
+        for table, absent in sorted(missing):
+            log.error("STARTUP_REFUSED missing_column %s %s", table, ",".join(absent))
         sys.exit(3)

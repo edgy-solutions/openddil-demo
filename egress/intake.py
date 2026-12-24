@@ -33,6 +33,14 @@ exact order:
      reasons);
   7. otherwise admit.
 
+After step 6 and before the admit, an entry that carries an `interlock`
+block (and only such an entry) also has the asset's stored state compared
+with per-variant rules (`interlock.py`, ADR-0052 section 2): a declared
+conflict is refused `interlock_conflict`, and a state that cannot be read
+is refused `interlock_state_unknown`. There is no generic deny: an entry
+without the block is decided exactly as before. An admit is not a
+statement that the work is safe.
+
 NO CODE NAMES A SPECIFIC DESTINATION, KIND, FIELD OR ENDPOINT. Every one of
 those comes from `OPENDDIL_EGRESS_INTAKE_CONFIG` and from a kind's own
 `x-openddil` declarations block (`kinds.py`) — the same discipline
@@ -71,7 +79,7 @@ import urllib.request
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Mapping, Sequence
 
 import delivery
 import pointer
@@ -80,7 +88,11 @@ from gate import (
     AuthzUnavailable, EgressGate, Label, ask_topaz, extract_label_at,
     load_registry_versions, new_decision_id,
 )
-from startup import require_tables, require_topics, store_dsn_from_env
+from startup import require_columns, require_tables, require_topics, store_dsn_from_env
+from interlock import (
+    NOT_READ_DETAIL, REASON_INTERLOCK_CONFLICT, REASON_INTERLOCK_STATE_UNKNOWN,  # noqa: F401
+    AssetState, Rule, check as interlock_check, not_read_record,
+)
 from kinds import Declarations
 
 log = logging.getLogger("egress.intake")
@@ -98,6 +110,8 @@ REASON_APPROVERS_MISSING = "approvers_missing"
 REASON_APPROVER_UNRESOLVED = "approver_unresolved"
 REASON_APPROVER_UNENTITLED = "approver_unentitled"
 REASON_ON_BEHALF_OF_UNTRUSTED = "on_behalf_of_untrusted"
+# REASON_INTERLOCK_CONFLICT and REASON_INTERLOCK_STATE_UNKNOWN (imported
+# above from interlock.py) sit beside these, so every reason is found here.
 ADMIT = "admit"
 
 # What `decide_artifact` returns besides an actual decision — neither is
@@ -168,6 +182,12 @@ class ApproversSpec:
 
 
 @dataclass(frozen=True)
+class InterlockSpec:
+    asset_pointer: str       # in the artifact: the asset the work would run on
+    task_refs_pointer: str   # in the artifact: the declared task classes
+
+
+@dataclass(frozen=True)
 class IntakeEntry:
     name: str
     source_destination: str
@@ -177,6 +197,7 @@ class IntakeEntry:
     approvers: ApproversSpec
     onward_topic: str
     on_behalf_of_pointer: str | None = None
+    interlock: InterlockSpec | None = None
 
 
 def _entry_label(entry: object, index: int) -> str:
@@ -330,6 +351,22 @@ def load_intake_config(
             raise IntakeConfigError(
                 f"{label}: 'on_behalf_of_pointer' must be a non-empty string when present")
 
+        interlock_spec: InterlockSpec | None = None
+        interlock_raw = entry.get("interlock")
+        if interlock_raw is not None:
+            if not isinstance(interlock_raw, Mapping):
+                raise IntakeConfigError(f"{label}: 'interlock' must be an object")
+            asset_pointer = interlock_raw.get("asset_pointer")
+            if not isinstance(asset_pointer, str) or not asset_pointer:
+                raise IntakeConfigError(
+                    f"{label}: 'interlock.asset_pointer' must be a non-empty string")
+            task_refs_pointer = interlock_raw.get("task_refs_pointer")
+            if not isinstance(task_refs_pointer, str) or not task_refs_pointer:
+                raise IntakeConfigError(
+                    f"{label}: 'interlock.task_refs_pointer' must be a non-empty string")
+            interlock_spec = InterlockSpec(
+                asset_pointer=asset_pointer, task_refs_pointer=task_refs_pointer)
+
         onward_topic = entry.get("onward_topic")
         if not isinstance(onward_topic, str) or not onward_topic:
             raise IntakeConfigError(f"{label}: 'onward_topic' must be a non-empty string")
@@ -345,6 +382,7 @@ def load_intake_config(
                                  provisional_timeout_s=provisional_timeout_s),
             approvers=ApproversSpec(array_pointer=array_pointer, subject_field=subject_field),
             onward_topic=onward_topic, on_behalf_of_pointer=on_behalf_of_pointer,
+            interlock=interlock_spec,
         ))
     return entries
 
@@ -403,9 +441,12 @@ class IntakeDecision:
     # same reason once its timeout has passed.
     provisional: bool = False
     provisional_since: str | None = None  # ISO-8601 UTC
+    # The interlock's record (ADR-0052), present only when the entry carries
+    # an `interlock` block and the check ran.
+    interlock: Mapping[str, Any] | None = None
 
     def as_json(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "decision_id": self.decision_id,
             "allowed": self.allowed,
             "reason": self.reason,
@@ -422,6 +463,9 @@ class IntakeDecision:
             "provisional": self.provisional,
             "provisional_since": self.provisional_since,
         }
+        if self.interlock is not None:
+            out["interlock"] = dict(self.interlock)
+        return out
 
 
 def is_provisional(decision: Mapping) -> bool:
@@ -461,8 +505,18 @@ def decide_artifact(
     startup_versions: Mapping[str, str] | None = None,
     now: datetime | None = None,
     provisional_since: datetime | None = None,
+    interlock_rules: Mapping[str, Sequence[Rule]] | None = None,
+    asset_state: "AssetState | None" = None,
+    asset_state_read: bool = False,
 ) -> Outcome:
     """Decide one artifact, per the governing text's seven steps.
+
+    After step 6 an entry with an `interlock` block also runs the release
+    interlock (`interlock.check`) against `interlock_rules` and `asset_state`;
+    `asset_state_read=False` there means the caller never read the state and
+    is refused `interlock_state_unknown`. An entry without the block is
+    unchanged: there is no generic deny. An admit is not a statement that the
+    work is safe.
 
     `gate_for` stands in for `EgressGate.for_destination` — it may raise
     `AuthzUnavailable`, which this function deliberately does NOT catch:
@@ -515,6 +569,7 @@ def decide_artifact(
         answered_id: str | None = None, approvers: tuple[str, ...] = (),
         on_behalf_of: str | None = None,
         provisional: bool = False, provisional_since_iso: str | None = None,
+        interlock: Mapping[str, Any] | None = None,
     ) -> Outcome:
         decision = IntakeDecision(
             decision_id=new_decision_id(), allowed=allowed, reason=reason,
@@ -523,6 +578,7 @@ def decide_artifact(
             policy_version=versions["policy_version"], corpus_version=versions["corpus_version"],
             versions_from=versions["versions_from"],
             detail=detail, provisional=provisional, provisional_since=provisional_since_iso,
+            interlock=interlock,
         )
         return Outcome(
             status=DECIDED, key=key, body_sha256=body_sha256, label=label,
@@ -648,6 +704,28 @@ def decide_artifact(
                            "this label",
                 )
 
+    # After step 6 — the release interlock, only for an entry that carries the
+    # block. A refusal here is never the first reason found: every step above
+    # has already passed.
+    if entry.interlock is not None:
+        asset_value = pointer.get(artifact, entry.interlock.asset_pointer, default=None)
+        when = now or datetime.now(timezone.utc)
+        if not asset_state_read:
+            return _decided(
+                False, REASON_INTERLOCK_STATE_UNKNOWN, answered_id=answered_id,
+                approvers=tuple(subjects), on_behalf_of=on_behalf_of_value,
+                detail=NOT_READ_DETAIL,
+                interlock=not_read_record(asset_value, when),
+            )
+        refs_value = pointer.get(artifact, entry.interlock.task_refs_pointer, default=None)
+        result = interlock_check(
+            interlock_rules or {}, asset_state, asset_value, refs_value, now=when)
+        return _decided(
+            result.reason is None, result.reason or ADMIT, answered_id=answered_id,
+            approvers=tuple(subjects), on_behalf_of=on_behalf_of_value,
+            detail=result.detail, interlock=result.record,
+        )
+
     # Step 7 — otherwise admit.
     return _decided(
         True, ADMIT, answered_id=answered_id, approvers=tuple(subjects),
@@ -671,6 +749,7 @@ async def run_poll(
     now: datetime,
     startup_versions: Mapping[str, str] | None = None,
     fetch_case: Callable[[str, str | None], tuple[int, Any]] | None = None,
+    interlock_rules: Mapping[str, Sequence[Rule]] | None = None,
 ) -> None:
     """One poll of `entry.poll.url`, decided and stored artifact by
     artifact. Entirely injected (`fetch`/`store`/`gate_for`/`produce`) —
@@ -692,7 +771,7 @@ async def run_poll(
         await _run_case_poll(
             entry, decl, validator, fetch_case=fetch_case, store=store, answered=answered,
             gate_for=gate_for, produce=produce, counters=counters, now=now,
-            startup_versions=startup_versions)
+            startup_versions=startup_versions, interlock_rules=interlock_rules)
         return
 
     token: str | None = None
@@ -724,7 +803,7 @@ async def run_poll(
         await _process_artifact(
             entry, decl, validator, artifact, store=store, answered=answered,
             gate_for=gate_for, produce=produce, counters=counters, now=now,
-            startup_versions=startup_versions)
+            startup_versions=startup_versions, interlock_rules=interlock_rules)
 
 
 async def _process_artifact(
@@ -740,6 +819,7 @@ async def _process_artifact(
     counters: dict[str, int],
     now: datetime,
     startup_versions: Mapping[str, str] | None = None,
+    interlock_rules: Mapping[str, Sequence[Rule]] | None = None,
 ) -> None:
     """Decide, deliver and store one fetched artifact. The one path both
     poll modes feed: a list item and a per-case body are decided and stored
@@ -779,12 +859,23 @@ async def _process_artifact(
         else:
             decide_provisional_since = existing.decided_at
 
+    # The asset's stored state is read only for an entry with an `interlock`
+    # block. An exception from the read propagates, as one from
+    # `store.get_existing` does.
+    asset_state: AssetState | None = None
+    if entry.interlock is not None:
+        asset_value = pointer.get(artifact, entry.interlock.asset_pointer, default=None)
+        if isinstance(asset_value, str) and asset_value:
+            asset_state = await store.read_asset_state(asset_value)
+
     try:
         outcome = decide_artifact(
             entry, decl, validator, artifact,
             existing_sha256=None, answered=answered, gate_for=gate_for,
             startup_versions=startup_versions,
             now=now, provisional_since=decide_provisional_since,
+            interlock_rules=interlock_rules, asset_state=asset_state,
+            asset_state_read=True,
         )
     except AuthzUnavailable as exc:
         log.warning("intake entry=%s: authz unavailable, not decided: %s", entry.name, exc)
@@ -873,6 +964,7 @@ async def _run_case_poll(
     counters: dict[str, int],
     now: datetime,
     startup_versions: Mapping[str, str] | None = None,
+    interlock_rules: Mapping[str, Sequence[Rule]] | None = None,
 ) -> None:
     """One per-case tick: GET `case_url_template` once per open case, under
     the same token and `no_credential` skip as the list mode.
@@ -955,7 +1047,7 @@ async def _run_case_poll(
         await _process_artifact(
             entry, decl, validator, artifact, store=store, answered=answered,
             gate_for=gate_for, produce=produce, counters=counters, now=now,
-            startup_versions=startup_versions)
+            startup_versions=startup_versions, interlock_rules=interlock_rules)
 
     if newly_forbidden:
         log.warning(
@@ -1094,6 +1186,53 @@ class IntakeStore:
             decision = json.loads(decision)
         return ExistingRecord(
             body_sha256=row["body_sha256"], decision=decision, decided_at=row["decided_at"])
+
+    async def read_asset_state(self, asset_id: str, *, connect=None) -> AssetState | None:
+        """The asset's stored state for the release interlock, read in one
+        read-only repeatable-read transaction so the four reads agree with
+        each other. None when `telemetry_latest_state` has no row for the
+        asset. Only reads; every value is a bound parameter."""
+        if connect is None:
+            import asyncpg  # noqa: PLC0415
+            connect = asyncpg.connect
+        conn = await connect(self._dsn)
+        try:
+            async with conn.transaction(readonly=True, isolation="repeatable_read"):
+                row = await conn.fetchrow(
+                    "SELECT platform_variant, reporting_status, emitting, emitting_at,"
+                    " launcher_raised, launcher_raised_at FROM telemetry_latest_state"
+                    " WHERE asset_id = $1",
+                    asset_id,
+                )
+                if row is None:
+                    return None
+                launches = await conn.fetchrow(
+                    "SELECT count(*) AS n, max(updated_at) AS latest FROM effector_launch"
+                    " WHERE launcher_asset_id = $1 AND terminal_state IS NULL",
+                    asset_id,
+                )
+                munitions = await conn.fetchrow(
+                    "SELECT count(*) AS n, max(updated_at) AS latest FROM munition_track"
+                    " WHERE launcher_asset_id = $1 AND terminal_state IS NULL",
+                    asset_id,
+                )
+                unresolved = await conn.fetchrow(
+                    "SELECT count(*) AS n, max(updated_at) AS latest FROM effector_launch"
+                    " WHERE launcher_asset_id = $1 AND terminal_state = 'unresolved'",
+                    asset_id,
+                )
+        finally:
+            await conn.close()
+        return AssetState(
+            platform_variant=row["platform_variant"],
+            reporting_status=row["reporting_status"],
+            emitting=row["emitting"], emitting_at=row["emitting_at"],
+            launcher_raised=row["launcher_raised"],
+            launcher_raised_at=row["launcher_raised_at"],
+            launches_in_flight=launches["n"], launches_in_flight_at=launches["latest"],
+            munitions_in_flight=munitions["n"], munitions_in_flight_at=munitions["latest"],
+            launches_unresolved=unresolved["n"], launches_unresolved_at=unresolved["latest"],
+        )
 
     async def open_cases(self, route: str, kind: str, *, since: datetime) -> list[CaseRow]:
         """Delivered ledger rows of `route` with a case id, first recorded at
@@ -1266,6 +1405,7 @@ async def _run_entry_forever(
     validator: Callable[[Mapping[str, Any]], str | None], *,
     store: IntakeStore, answers_consumer: _AnswersConsumer, answered: AnsweredMap,
     startup_versions: Mapping[str, str] | None = None,
+    interlock_rules: Mapping[str, Sequence[Rule]] | None = None,
 ) -> None:
     from confluent_kafka import Producer  # noqa: PLC0415
     producer = Producer({"bootstrap.servers": BROKERS})
@@ -1286,7 +1426,7 @@ async def _run_entry_forever(
                 fetch=http_fetch, store=store, answered=answered,
                 gate_for=lambda subject: EgressGate.for_destination(subject),
                 produce=produce, counters=counters, now=datetime.now(timezone.utc),
-                startup_versions=versions,
+                startup_versions=versions, interlock_rules=interlock_rules,
             )
             now_monotonic = asyncio.get_event_loop().time()
             if now_monotonic - last_counter_log >= COUNTER_LOG_INTERVAL_S:
@@ -1363,11 +1503,18 @@ async def _main_async() -> int:
         wanted_topics = sorted(
             {e.answers.topic for e in entries} | {e.onward_topic for e in entries})
         require_topics(admin, wanted_topics)
+        with_interlock = any(e.interlock is not None for e in entries)
         await require_tables(
             store_dsn,
             ["intake_records"]
             + (["egress_delivered_events"]
-               if any(e.poll.case_url_template for e in entries) else []))
+               if any(e.poll.case_url_template for e in entries) else [])
+            + (["telemetry_latest_state", "effector_launch", "munition_track"]
+               if with_interlock else []))
+        if with_interlock:
+            await require_columns(store_dsn, {"telemetry_latest_state": [
+                "platform_variant", "reporting_status", "emitting", "emitting_at",
+                "launcher_raised", "launcher_raised_at"]})
 
     # Registry versions, loaded unconditionally before any entry starts
     # polling — see gate.py's `load_registry_versions`. Probed against the
@@ -1400,6 +1547,10 @@ async def _main_async() -> int:
             entry, decl, answers_decl, validator,
             store=store, answers_consumer=answers_consumer, answered=answered,
             startup_versions=startup_versions,
+            # The rule files and their loader are a later change: until then
+            # every release on an entry with an `interlock` block is refused
+            # `interlock_state_unknown` (no rules).
+            interlock_rules={},
         )))
 
     if tasks:
