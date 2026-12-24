@@ -8,7 +8,9 @@ is safe. No container, no port, no network, no database.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
+import re
 import shutil
 import sys
 from datetime import datetime, timezone
@@ -510,3 +512,85 @@ def test_read_asset_state_closes_the_connection_when_a_select_raises(raise_at):
     with pytest.raises(RuntimeError):
         asyncio.run(IntakeStore("dsn").read_asset_state("a", connect=_connect_to(conn)))
     assert conn.closed is True
+
+
+# --- start-up: every column the state read names ----------------------------
+
+# Written out here, not taken from the code under test.
+STORE_COLUMNS = {
+    "telemetry_latest_state": {
+        "asset_id", "edge_id", "platform_variant", "reporting_status", "emitting",
+        "emitting_at", "launcher_raised", "launcher_raised_at"},
+    "effector_launch": {"event_urn", "launcher_asset_id", "terminal_state", "updated_at"},
+    "munition_track": {"track_urn", "launcher_asset_id", "terminal_state", "updated_at"},
+}
+
+
+class _ColumnsConn:
+    def __init__(self, columns):
+        self._columns = columns
+        self.closed = False
+
+    async def fetch(self, query, table):
+        return [{"column_name": c} for c in sorted(self._columns.get(table, set()))]
+
+    async def close(self):
+        self.closed = True
+
+
+def _columns_connect(columns):
+    async def connect(dsn):
+        return _ColumnsConn(columns)
+    return connect
+
+
+def test_start_up_passes_a_store_with_every_column_the_read_names():
+    asyncio.run(intake.require_interlock_columns(
+        "dsn", connect=_columns_connect(STORE_COLUMNS)))
+
+
+@pytest.mark.parametrize("table,column", [
+    ("telemetry_latest_state", "asset_id"),
+    ("telemetry_latest_state", "platform_variant"),
+    ("telemetry_latest_state", "reporting_status"),
+    ("telemetry_latest_state", "emitting"),
+    ("telemetry_latest_state", "emitting_at"),
+    ("telemetry_latest_state", "launcher_raised"),
+    ("telemetry_latest_state", "launcher_raised_at"),
+    ("effector_launch", "launcher_asset_id"),
+    ("effector_launch", "terminal_state"),
+    ("effector_launch", "updated_at"),
+    ("munition_track", "launcher_asset_id"),
+    ("munition_track", "terminal_state"),
+    ("munition_track", "updated_at"),
+])
+def test_start_up_refuses_a_store_missing_a_column_the_read_names(table, column, caplog):
+    columns = {t: set(c) for t, c in STORE_COLUMNS.items()}
+    columns[table].discard(column)
+    with pytest.raises(SystemExit) as exc_info:
+        asyncio.run(intake.require_interlock_columns(
+            "dsn", connect=_columns_connect(columns)))
+    assert exc_info.value.code == 3
+    assert f"STARTUP_REFUSED missing_column {table} {column}" in caplog.text
+
+
+def test_start_up_checks_exactly_the_columns_the_four_statements_name():
+    conn = FakeConn([STATE_ROW, {"n": 0, "latest": None}, {"n": 0, "latest": None},
+                     {"n": 0, "latest": None}])
+    asyncio.run(IntakeStore("dsn").read_asset_state("asset-1", connect=_connect_to(conn)))
+    named: dict[str, set[str]] = {}
+    for sql, _ in conn.calls:
+        flat = re.sub(r"'[^']*'", "", " ".join(sql.split()))
+        table = re.search(r" FROM (\w+)", flat).group(1)
+        # Keywords are upper case in the statements; what is left in lower
+        # case is the table, the two aggregates, their two aliases, and columns.
+        words = set(re.findall(r"[a-z_]+", flat)) - {table, "count", "max", "n", "latest"}
+        named.setdefault(table, set()).update(words)
+    assert len(conn.calls) == 4
+    assert named == {t: set(c) for t, c in intake.INTERLOCK_STATE_COLUMNS.items()}
+
+
+def test_the_runner_makes_the_column_check_for_an_entry_with_an_interlock():
+    source = inspect.getsource(intake._main_async)
+    assert "if with_interlock:\n            await require_interlock_columns(store_dsn)" in source
+    assert "require_columns(" not in source.replace("require_interlock_columns(", "")

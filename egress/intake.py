@@ -79,7 +79,7 @@ import urllib.request
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any, Awaitable, Callable, Mapping, Sequence
 
 import delivery
 import pointer
@@ -1438,6 +1438,29 @@ async def _run_entry_forever(
         producer.flush(10)
 
 
+# Every column `IntakeStore.read_asset_state` names, by table: the ones it
+# selects and the ones it filters on. Start-up refuses when one is missing, so
+# a store behind on its migrations is found before the first release and not
+# by it.
+INTERLOCK_STATE_COLUMNS: dict[str, tuple[str, ...]] = {
+    "telemetry_latest_state": (
+        "asset_id", "platform_variant", "reporting_status", "emitting", "emitting_at",
+        "launcher_raised", "launcher_raised_at"),
+    "effector_launch": ("launcher_asset_id", "terminal_state", "updated_at"),
+    "munition_track": ("launcher_asset_id", "terminal_state", "updated_at"),
+}
+
+
+async def require_interlock_columns(
+    store_dsn: str | None,
+    *,
+    connect: Callable[[str | None], Awaitable[Any]] | None = None,
+) -> None:
+    """Refuse to start unless all three tables the interlock reads carry
+    every column the read names."""
+    await require_columns(store_dsn, INTERLOCK_STATE_COLUMNS, connect=connect)
+
+
 async def _main_async() -> int:
     from confluent_kafka import Consumer  # noqa: PLC0415
 
@@ -1512,9 +1535,7 @@ async def _main_async() -> int:
             + (["telemetry_latest_state", "effector_launch", "munition_track"]
                if with_interlock else []))
         if with_interlock:
-            await require_columns(store_dsn, {"telemetry_latest_state": [
-                "platform_variant", "reporting_status", "emitting", "emitting_at",
-                "launcher_raised", "launcher_raised_at"]})
+            await require_interlock_columns(store_dsn)
 
     # Registry versions, loaded unconditionally before any entry starts
     # polling — see gate.py's `load_registry_versions`. Probed against the
