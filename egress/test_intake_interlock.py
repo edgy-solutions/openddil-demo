@@ -401,6 +401,39 @@ def test_a_failing_state_read_propagates_and_stores_nothing(validate, decl):
     assert produced == [] and store.upserts == []
 
 
+def test_a_failing_state_read_ends_the_poll_before_the_next_artifact(validate, decl):
+    # Today's behaviour, pinned: the read's error is not caught by the poll,
+    # so the artifacts after it are not reached and nothing is admitted.
+    store = FakeStore(raises=RuntimeError("store down"))
+    produced: list[tuple] = []
+    counters: dict[str, int] = {}
+    items = [release(), release(release_id="rel-2", asset_id="asset-2")]
+    with pytest.raises(RuntimeError):
+        asyncio.run(run_poll(
+            make_entry(), decl, validate,
+            fetch=lambda url, token=None: {"items": items}, store=store,
+            answered=answered_map_with(), gate_for=lambda subject: resolved_gate(),
+            produce=lambda t, v, k: produced.append((t, v, k)), counters=counters, now=NOW,
+            interlock_rules=RULES))
+    assert store.reads == ["asset-1"]
+    assert produced == [] and store.upserts == [] and counters == {"polled": 1}
+
+
+def test_nothing_between_the_read_and_the_process_exit_catches_its_error():
+    # Today's behaviour, pinned: the per-entry loop has no handler, and the
+    # runner waits on the loops without collecting their errors, so a failed
+    # read ends the process and the artifact is tried again after a restart.
+    import ast
+    import textwrap
+
+    loop = ast.parse(textwrap.dedent(inspect.getsource(intake._run_entry_forever)))
+    assert [n for n in ast.walk(loop) if isinstance(n, ast.ExceptHandler)] == []
+    runner = ast.parse(textwrap.dedent(inspect.getsource(intake._main_async)))
+    gathers = [n for n in ast.walk(runner)
+               if isinstance(n, ast.Call) and ast.unparse(n.func) == "asyncio.gather"]
+    assert len(gathers) == 1 and gathers[0].keywords == []
+
+
 # --- IntakeStore.read_asset_state, with an injected connect ----------------
 
 class _Tx:
