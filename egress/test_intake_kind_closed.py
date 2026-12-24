@@ -9,7 +9,9 @@ sets `additionalProperties` (or `unevaluatedProperties`) to false or writes
 entry answers is another service's record and is not checked.
 
 A schema with no type (nor enum, const, a reference or an applicator)
-accepts any object, so it counts as an object. The older tuple form of
+accepts any object, so it counts as an object; so does a subschema written
+as `true`, wherever it stands. One written as `false` accepts nothing and is
+closed. The older tuple form of
 `items` is walked entry by entry. A reference outside the file names a schema
 the start does not hold, so the start stops on it, naming the pointer.
 
@@ -164,6 +166,50 @@ def test_a_closed_object_inside_an_open_one_is_not_named():
     pytest.param({"type": "array", "items": [{"type": "string"}],
                   "additionalItems": {"type": "object"}}, ["/additionalItems"],
                  id="additional-items"),
+    # A subschema written as true accepts any object, as {} does.
+    pytest.param(True, ["/"], id="true-the-root"),
+    pytest.param({"type": "object", "additionalProperties": False,
+                  "properties": {"a": True}}, ["/properties/a"], id="true-a-property"),
+    pytest.param({"type": "object", "additionalProperties": False,
+                  "patternProperties": {"^x-": True}}, ["/patternProperties/^x-"],
+                 id="true-a-pattern-property"),
+    pytest.param({"type": "object", "additionalProperties": False, "properties": {
+        "a": {"type": "array", "items": True}}}, ["/properties/a/items"], id="true-items"),
+    pytest.param({"type": "object", "additionalProperties": False, "properties": {
+        "a": {"type": "array", "prefixItems": [{"type": "string"}, True], "items": False}}},
+        ["/properties/a/prefixItems/1"], id="true-a-prefix-item"),
+    pytest.param({"type": "object", "additionalProperties": False, "properties": {
+        "a": {"type": "array", "items": [{"type": "string"}, True]}}},
+        ["/properties/a/items/1"], id="true-a-tuple-item"),
+    pytest.param({"type": "array", "items": [{"type": "string"}], "additionalItems": True},
+                 ["/additionalItems"], id="true-additional-items"),
+    pytest.param({"type": "object", "additionalProperties": False, "properties": {
+        "a": {"anyOf": [{"type": "string"}, True]}}}, ["/properties/a/anyOf/1"],
+        id="true-in-any-of"),
+    pytest.param({"type": "object", "additionalProperties": False, "properties": {
+        "a": {"oneOf": [True, {"type": "null"}]}}}, ["/properties/a/oneOf/0"],
+        id="true-in-one-of"),
+    pytest.param({"type": "object", "additionalProperties": False, "allOf": [True]},
+                 ["/allOf/0"], id="true-in-all-of"),
+    pytest.param({"type": "object", "additionalProperties": False, "properties": {
+        "a": {"if": {"type": "string"}, "then": {"type": "string"}, "else": True}}},
+        ["/properties/a/else"], id="true-a-conditional-branch"),
+    pytest.param({"type": "object", "additionalProperties": False,
+                  "properties": {"a": {"$ref": "#/$defs/d"}}, "$defs": {"d": True}},
+                 ["/$defs/d"], id="true-in-defs"),
+    # The parent's own written word is read on the parent, and covers the
+    # parent only.
+    pytest.param({"type": "object", "additionalProperties": True,
+                  "properties": {"a": True}}, ["/properties/a"],
+                 id="true-a-property-of-a-said-open-object"),
+    pytest.param({"type": "object", "unevaluatedProperties": True},
+                 ["/", "/unevaluatedProperties"], id="true-unevaluated-is-not-the-written-word"),
+    # A subschema written as false accepts nothing, so it is closed.
+    pytest.param(False, [], id="false-the-root"),
+    pytest.param({"type": "object", "additionalProperties": False, "properties": {
+        "a": False, "b": {"type": "array", "prefixItems": [False], "items": False},
+        "c": {"anyOf": [{"type": "string"}, False]}}, "$defs": {"d": False}}, [],
+        id="false-in-each-place"),
 ])
 def test_open_objects(schema, found):
     from kinds import open_objects
@@ -200,6 +246,17 @@ def test_the_start_refuses_a_property_with_no_type(tmp_path, monkeypatch, caplog
 
 def test_a_property_with_no_type_said_open_lets_the_start_go_on(tmp_path, monkeypatch):
     schema = _with_property(FIXTURE, "note", {"additionalProperties": True})
+    assert _start(tmp_path, monkeypatch, schema) == -1
+
+
+def test_the_start_refuses_a_property_written_as_true(tmp_path, monkeypatch, caplog):
+    schema = _with_property(FIXTURE, "note", True)
+    assert _start(tmp_path, monkeypatch, schema) == 2
+    assert "1 object(s) open to fields it does not name, at /properties/note;" in caplog.text
+
+
+def test_a_property_written_as_false_lets_the_start_go_on(tmp_path, monkeypatch):
+    schema = _with_property(FIXTURE, "note", False)
     assert _start(tmp_path, monkeypatch, schema) == -1
 
 

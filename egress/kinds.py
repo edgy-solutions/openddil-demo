@@ -93,9 +93,14 @@ def _is_object_schema(node: Mapping) -> bool:
 def _subschemas(schema: object) -> Iterator[tuple[Mapping, str]]:
     """Each subschema of `schema` that is an object, with its JSON pointer
     (the root's is ""). An `items` list, the older tuple form, is walked
-    entry by entry."""
+    entry by entry. A subschema written as `true` accepts any value, as `{}`
+    does, and is given as `{}`; one written as `false` accepts none and is
+    not given. `"additionalProperties": true` is not given either: it is the
+    parent saying it is open on purpose, and `open_objects` reads it there."""
 
     def walk(node: object, where: str) -> Iterator[tuple[Mapping, str]]:
+        if node is True:
+            node = {}
         if not isinstance(node, Mapping):
             return
         yield node, where
@@ -105,7 +110,7 @@ def _subschemas(schema: object) -> Iterator[tuple[Mapping, str]]:
                 for name, child in children.items():
                     yield from walk(child, f"{where}/{key}/{_escape(str(name))}")
         for key in _SUBSCHEMA_ONE:
-            if key in node:
+            if key in node and not (key == "additionalProperties" and node[key] is True):
                 yield from walk(node[key], f"{where}/{key}")
         for key in _SUBSCHEMA_LISTS:
             children = node.get(key)
@@ -122,7 +127,7 @@ def open_objects(schema: object) -> list[str]:
     `unevaluatedProperties` to false, and does not write
     `"additionalProperties": true` to say it is open on purpose. A schema
     with no `type` (nor `enum`, `const`, a reference or an applicator)
-    accepts any object, and counts."""
+    accepts any object, and counts; so does one written as `true`."""
     found: list[str] = []
     for node, where in _subschemas(schema):
         if _is_object_schema(node):
