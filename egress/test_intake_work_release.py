@@ -16,6 +16,7 @@ import dataclasses
 import json
 import shutil
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -135,12 +136,16 @@ def unentitled_gate() -> EgressGate:
 
 
 def decide(validate, decl, artifact, *, entry=None, answered=None,
-           gate_for=None, existing_sha256=None):
+           gate_for=None, existing_sha256=None, now=None, provisional_since=None):
+    extra: dict[str, Any] = {}
+    if now is not None or provisional_since is not None:
+        extra = {"now": now, "provisional_since": provisional_since}
     return decide_artifact(
         entry or make_entry(), decl, validate, artifact,
         existing_sha256=existing_sha256,
         answered=answered if answered is not None else answered_map_with("rec-1"),
         gate_for=gate_for or (lambda subject: resolved_gate()),
+        **extra,
     )
 
 
@@ -225,6 +230,12 @@ def test_malformed_release_is_schema_invalid(validate, decl, artifact):
     assert outcome.decision.reason == REASON_SCHEMA_INVALID
 
 
+def test_empty_label_is_schema_invalid(validate, decl):
+    outcome = decide(validate, decl, release(label={}))
+    assert outcome.decision.allowed is False
+    assert outcome.decision.reason == REASON_SCHEMA_INVALID
+
+
 def test_singular_task_ref_is_schema_invalid(validate, decl):
     artifact = without("task_refs", task_ref="task-class-a")
     outcome = decide(validate, decl, artifact)
@@ -287,6 +298,44 @@ def test_release_naming_no_answered_record_is_refused_today(validate, decl):
     assert outcome.decision.answered_id is None
 
 
+NOW = datetime(2026, 1, 15, 12, 0, 0, tzinfo=timezone.utc)
+
+
+def test_release_with_unknown_answered_record_is_provisional_inside_the_timeout(validate, decl):
+    answered = AnsweredMap()
+    answered.caught_up = True
+    outcome = decide(validate, decl, release(), answered=answered, now=NOW)
+    assert outcome.decision.allowed is False
+    assert outcome.decision.reason == REASON_ANSWERED_RECORD_UNKNOWN
+    assert outcome.decision.provisional is True
+    assert outcome.decision.provisional_since == NOW.isoformat()
+    assert "provisional until" in outcome.decision.detail
+
+
+def test_release_naming_no_answered_record_is_provisional_inside_the_timeout(validate, decl):
+    outcome = decide(validate, decl, without("answers_event"),
+                     answered=answered_map_with("rec-1", caught_up=True), now=NOW)
+    assert outcome.decision.allowed is False
+    assert outcome.decision.reason == REASON_ANSWERED_RECORD_UNKNOWN
+    assert outcome.decision.answered_id is None
+    assert outcome.decision.provisional is True
+    assert outcome.decision.provisional_since == NOW.isoformat()
+    assert "provisional until" in outcome.decision.detail
+
+
+def test_release_with_unknown_answered_record_is_final_after_the_timeout(validate, decl):
+    answered = AnsweredMap()
+    answered.caught_up = True
+    timeout_s = make_entry().answers.provisional_timeout_s
+    since = NOW - timedelta(seconds=timeout_s + 1)
+    outcome = decide(validate, decl, release(), answered=answered,
+                     now=NOW, provisional_since=since)
+    assert outcome.decision.allowed is False
+    assert outcome.decision.reason == REASON_ANSWERED_RECORD_UNKNOWN
+    assert outcome.decision.provisional is False
+    assert outcome.decision.detail.endswith("final")
+
+
 def test_release_label_differing_from_answered_record_is_label_mismatch(validate, decl):
     outcome = decide(validate, decl, release(),
                      answered=answered_map_with("rec-1", releasable_to=("CRN",)))
@@ -339,6 +388,36 @@ def test_on_behalf_of_from_trusted_source_with_entitled_subject_is_admitted(vali
     assert outcome.decision.on_behalf_of == "system:relay-subject"
 
 
+def test_on_behalf_of_unknown_subject_is_refused(validate, decl):
+    gates = {
+        "system:approver-a": resolved_gate(),
+        "system:relay-a": resolved_gate(trust_on_behalf_of=True),
+        "system:relay-subject": unresolved_gate(),
+    }
+    outcome = decide(validate, decl, release(on_behalf_of="system:relay-subject"),
+                     gate_for=gates.__getitem__)
+    assert outcome.decision.allowed is False
+    assert outcome.decision.reason == REASON_APPROVER_UNRESOLVED
+    assert outcome.decision.approvers == ("system:approver-a",)
+    assert outcome.decision.on_behalf_of == "system:relay-subject"
+    assert "on_behalf_of" in outcome.decision.detail
+
+
+def test_on_behalf_of_subject_without_the_entitlement_is_refused(validate, decl):
+    gates = {
+        "system:approver-a": resolved_gate(),
+        "system:relay-a": resolved_gate(trust_on_behalf_of=True),
+        "system:relay-subject": unentitled_gate(),
+    }
+    outcome = decide(validate, decl, release(on_behalf_of="system:relay-subject"),
+                     gate_for=gates.__getitem__)
+    assert outcome.decision.allowed is False
+    assert outcome.decision.reason == REASON_APPROVER_UNENTITLED
+    assert outcome.decision.approvers == ("system:approver-a",)
+    assert outcome.decision.on_behalf_of == "system:relay-subject"
+    assert "on_behalf_of" in outcome.decision.detail
+
+
 # --- dedup ------------------------------------------------------------------
 
 def test_unchanged_release_body_is_skipped(validate, decl):
@@ -355,11 +434,45 @@ def test_schema_description_says_names_not_frozen_and_not_a_safety_statement():
     assert "not a statement that the work is safe" in schema["description"]
 
 
-def test_no_non_test_code_names_the_kind():
-    here = Path(__file__).parent
-    offenders = [
-        p.name for p in sorted(here.glob("*.py"))
+def guarded_files(root: Path) -> list[str]:
+    return [
+        p.relative_to(root).as_posix() for p in sorted(root.rglob("*.py"))
         if not p.name.startswith("test_")
-        and "WorkRelease" in p.read_text(encoding="utf-8")
     ]
-    assert offenders == []
+
+
+def files_naming_the_kind(root: Path) -> list[str]:
+    return [
+        name for name in guarded_files(root)
+        if "WorkRelease" in (root / name).read_text(encoding="utf-8")
+    ]
+
+
+def test_no_non_test_code_names_the_kind():
+    assert files_naming_the_kind(Path(__file__).parent) == []
+
+
+def _write_tree(root: Path, files: dict[str, str]) -> None:
+    for name, text in files.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+
+def test_the_name_guard_reaches_subfolders(tmp_path):
+    _write_tree(tmp_path, {
+        "top.py": "x = 1\n",
+        "test_top.py": "x = 1\n",
+        "sub/inner.py": "x = 1\n",
+        "sub/test_inner.py": "x = 1\n",
+        "sub/deeper/leaf.py": "x = 1\n",
+    })
+    assert guarded_files(tmp_path) == ["sub/deeper/leaf.py", "sub/inner.py", "top.py"]
+
+
+def test_the_name_guard_reports_a_subfolder_file_naming_the_kind(tmp_path):
+    _write_tree(tmp_path, {
+        "sub/inner.py": "KIND = 'WorkRelease'\n",
+        "sub/test_inner.py": "KIND = 'WorkRelease'\n",
+    })
+    assert files_naming_the_kind(tmp_path) == ["sub/inner.py"]
