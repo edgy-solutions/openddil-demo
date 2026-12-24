@@ -17,8 +17,9 @@
 // work-orders topic, and the title becomes accurate again.
 import { Layers } from 'lucide-react';
 import { useAllCmState } from '../../hooks';
-import { cmStatusBadge } from '../CmStateCard';
+import { cmStatusBadge } from '../cmStatusBadge';
 import { AdvisoryBadge } from '../AdvisoryBadge';
+import type { CmDiscrepancy } from '../../hooks/useCmState';
 
 const CM_RANK: Record<string, number> = {
   CONFIG_STATUS_NOT_MISSION_CAPABLE: 4,
@@ -27,7 +28,7 @@ const CM_RANK: Record<string, number> = {
   CONFIG_STATUS_IN_COMPLIANCE: 1,
 };
 
-// Label + color come from the shared cmStatusBadge() helper (CmStateCard),
+// Label + color come from the shared cmStatusBadge() helper (cmStatusBadge.ts),
 // so the CM status renders identically across the maintainer card, the
 // regional recommendations panel, and here. See the WorkOrders.tsx note
 // on the ADR-0026 divergence this consolidation closes.
@@ -38,8 +39,8 @@ export default function HqWorkOrders({ wanActive }: { wanActive: boolean }) {
   const items = cm.data
     .flatMap((row) =>
       [...(row.discrepancies ?? []), ...(row.manual_discrepancies ?? [])]
-        .filter((d: any) => d?.recommended_action)
-        .map((d: any, i: number) => ({
+        .filter((d: CmDiscrepancy) => d?.recommended_action)
+        .map((d: CmDiscrepancy, i: number) => ({
           key: `${row.asset_id}:${d.discrepancy_id ?? i}`,
           asset_id: row.asset_id,
           recommended_action: d.recommended_action as string,

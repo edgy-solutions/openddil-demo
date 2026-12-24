@@ -5,7 +5,7 @@
 // constraining_factors is a jsonb list of the factors pulling severity
 // above OK. Envelope flags (is_transition, is_initial) distinguish a real
 // severity change from a cadenced recompute.
-import { num, useTableShape, sqlLiteral, type ShapeResult } from './electric';
+import { num, useTableShape, sqlLiteral, type ShapeResult, type ShapeRow } from './electric';
 
 /** Declared as a `type` rather than an `interface` DELIBERATELY, and the
  *  distinction is load-bearing rather than stylistic.
@@ -64,7 +64,12 @@ function nullableNum(v: unknown): number | null {
   return v === null || v === undefined || v === '' ? null : num(v);
 }
 
-function mapLogistics(row: Record<string, any>): LogisticsStatus {
+type RawRow = Omit<LogisticsStatus, 'is_transition' | 'is_initial'> & {
+  is_transition: boolean | string;
+  is_initial: boolean | string;
+};
+
+export function mapLogistics(row: ShapeRow<RawRow, 'asset_id'>): LogisticsStatus {
   return {
     asset_id: row.asset_id,
     edge_id: row.edge_id ?? null,

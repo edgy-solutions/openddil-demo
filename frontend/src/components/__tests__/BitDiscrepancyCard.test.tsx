@@ -5,6 +5,12 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import BitDiscrepancyCard from '../BitDiscrepancyCard';
 
+/** A rendered element as the walk below reads it. */
+interface TestElement {
+  type?: unknown;
+  props?: { children?: unknown; onClick?: () => void };
+}
+
 describe('BitDiscrepancyCard', () => {
   it('shows the card text and a "Record it" button when not yet recorded', () => {
     const html = renderToStaticMarkup(
@@ -33,11 +39,12 @@ describe('BitDiscrepancyCard', () => {
 
   it('the Record it button calls onRecord when clicked', () => {
     const onRecord = vi.fn();
-    const tree = BitDiscrepancyCard({ text: 'x', recorded: false, onRecord } as any);
-    function findByType(node: any, type: string): any {
+    const tree = BitDiscrepancyCard({ text: 'x', recorded: false, onRecord });
+    function findByType(node: unknown, type: string): TestElement | null {
       if (!node || typeof node !== 'object') return null;
-      if (node.type === type) return node;
-      const children = node.props?.children;
+      const el = node as TestElement;
+      if (el.type === type) return el;
+      const children = el.props?.children;
       if (Array.isArray(children)) {
         for (const c of children) {
           const found = findByType(c, type);
@@ -50,7 +57,7 @@ describe('BitDiscrepancyCard', () => {
     }
     const button = findByType(tree, 'button');
     expect(button).toBeTruthy();
-    button.props.onClick();
+    button!.props!.onClick!();
     expect(onRecord).toHaveBeenCalledTimes(1);
   });
 });

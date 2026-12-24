@@ -22,7 +22,7 @@ import { Globe, ChevronRight, Rocket } from 'lucide-react';
 import { useClassifiedFleet, useAllCmState, useAllLogisticsStatus, useInFlightMunitionTracks } from '../../hooks';
 import { platformFamily, shortSeverity, severityHeatClass } from '../../lib/fleetAggregates';
 import { assetCallsign } from '../../lib/assetLabel';
-import { cmStatusBadge } from '../CmStateCard';
+import { cmStatusBadge } from '../cmStatusBadge';
 import { postureClass, postureText, usePostureClock } from '../../lib/posture';
 
 export default function HqDigitalTwin({ wanActive }: { wanActive: boolean }) {

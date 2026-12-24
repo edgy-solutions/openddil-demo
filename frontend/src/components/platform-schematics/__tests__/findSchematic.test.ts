@@ -1,11 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import {
-  ArtillerySchematic,
-  SCHEMATIC_REGISTRY,
-  UnknownPlatformBadge,
-  findSchematic,
-  resolveSchematic,
-} from '..';
+import { ArtillerySchematic, UnknownPlatformBadge } from '..';
+import { SCHEMATIC_REGISTRY, findSchematic, resolveSchematic } from '../registry';
 
 describe('findSchematic', () => {
   it('returns the registry entry on an exact hit', () => {

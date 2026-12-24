@@ -62,13 +62,13 @@ const commonOptions = {
 const HISTORY = 30;
 
 /** Navigate a dot-path into a nested object; undefined if any hop is missing. */
-function getByPath(obj: any, path: string): any {
-  return path.split('.').reduce((o, k) => (o == null ? undefined : o[k]), obj);
+function getByPath(obj: unknown, path: string): unknown {
+  return path.split('.').reduce((o, k) => (o == null ? undefined : (o as Record<string, unknown>)[k]), obj);
 }
 
 /** Pull a Quantity {value, unit} from the sustainment blob at a field's path. */
-function readQuantity(sustainment: any, field: ChartField): Quantity | null {
-  const q = getByPath(sustainment, field.path);
+function readQuantity(sustainment: unknown, field: ChartField): Quantity | null {
+  const q = getByPath(sustainment, field.path) as { value?: unknown; unit?: unknown } | null | undefined;
   if (q && typeof q === 'object' && typeof q.value === 'number') {
     return { value: q.value, unit: typeof q.unit === 'string' ? q.unit : '' };
   }
@@ -161,7 +161,7 @@ function hasRollup(rollup: ElementRollup | null | undefined): rollup is ElementR
 // eslint-disable-next-line react-refresh/only-export-components -- pure helper exported for tests; costs only HMR granularity
 export function resolveFields(
   config: ReturnType<typeof platformChartConfig>,
-  sustainment: any,
+  sustainment: unknown,
   elementRollup?: ElementRollup | null,
 ): { fields: ResolvedField[]; source: FieldSource } {
   // Sustainment counts only when a configured field resolves to a

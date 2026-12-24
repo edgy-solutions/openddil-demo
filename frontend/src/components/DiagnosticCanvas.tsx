@@ -32,17 +32,18 @@
 import { useEffect, useState } from 'react';
 import { Canvas } from '@react-three/fiber';
 import { OrbitControls } from '@react-three/drei';
-import SensorArrayView, { LTAMDS_CONFIG, MRAD_CONFIG } from './SensorArrayView';
+import SensorArrayView from './SensorArrayView';
+import { LTAMDS_CONFIG, MRAD_CONFIG } from './sensorArrayConfigs';
 import HudFrame from './HudFrame';
 import { RenderModeScene } from '../render/RenderModeScene';
 import { RenderModeMenu } from '../render/RenderModeMenu';
 import { useRenderModePreference } from '../render/renderMode';
 import { useTransitPhase, transitClass } from './EdgeTransit';
 import {
-    findSchematic,
     UnknownPlatformBadge,
     type SchematicProps,
 } from './platform-schematics';
+import { findSchematic } from './platform-schematics/registry';
 import FaultReportOverlay from './FaultReportOverlay';
 import ManualOverlay from './ManualOverlay';
 import { useCmState } from '../hooks';

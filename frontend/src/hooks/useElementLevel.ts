@@ -13,7 +13,7 @@
 // DELETE for the same definition so the server can drop it.
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useShape } from '@electric-sql/react';
-import { COMPACTION_PARAMS, ELECTRIC_URL, num, sqlLiteral } from './electric';
+import { COMPACTION_PARAMS, ELECTRIC_URL, num, sqlLiteral, type ShapeRow } from './electric';
 
 export const ELEMENT_TABLE = 'asset_element_state';
 
@@ -116,7 +116,7 @@ function sendDelete(params: ElementLevelParams, keepalive: boolean) {
   }
 }
 
-function mapRow(r: Record<string, any>): ElementRow {
+export function mapRow(r: ShapeRow<ElementRow, 'element_path'>): ElementRow {
   const n = (v: unknown) => (v == null || v === '' ? null : num(v));
   return {
     element_path: String(r.element_path),
@@ -172,7 +172,7 @@ export function useElementLevel(req: ElementLevelRequest): ElementRow[] {
     };
   }, [ctl]);
 
-  return useMemo(() => ((data ?? []) as Record<string, any>[]).map(mapRow), [data]);
+  return useMemo(() => ((data ?? []) as unknown as ElementRow[]).map(mapRow), [data]);
 }
 
 /** The open non-root levels after drilling into `path`. Levels on the path (the path, its

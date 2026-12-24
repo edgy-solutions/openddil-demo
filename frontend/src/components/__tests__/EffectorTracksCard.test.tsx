@@ -3,7 +3,8 @@
 // this project).
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import EffectorTracksCard, { effectorCounts, outcomeLabel } from '../EffectorTracksCard';
+import EffectorTracksCard from '../EffectorTracksCard';
+import { effectorCounts, outcomeLabel } from '../effectorSummary';
 import type { EffectorLaunch } from '../../hooks';
 
 function launch(overrides: Partial<EffectorLaunch>): EffectorLaunch {

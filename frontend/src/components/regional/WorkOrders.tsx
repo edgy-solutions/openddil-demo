@@ -21,18 +21,19 @@
 // that link is genuinely severed, the panel shows the freeze.
 import { ClipboardList, Lock } from 'lucide-react';
 import { useAllCmState, useEdgeBuffer } from '../../hooks';
-import { cmStatusBadge } from '../CmStateCard';
+import { cmStatusBadge } from '../cmStatusBadge';
 import { AdvisoryBadge } from '../AdvisoryBadge';
+import type { CmDiscrepancy } from '../../hooks/useCmState';
+import type { AdvisoryProvenance } from '../../lib/valueBasis';
 
 interface ActionItem {
   key: string;
   asset_id: string;
   description: string;
   recommended_action: string;
-  /** ADR-0038 C4(b). Untyped here for the same reason the hook types
-   *  `discrepancies` as `any[]`: it is verbatim JSONB. `valueBasis`'s
-   *  AdvisoryProvenance is the shape; decoding lives there, not per panel. */
-  advisory_provenance: any;
+  /** ADR-0038 C4(b). Verbatim JSONB. `valueBasis`'s AdvisoryProvenance is
+   *  the shape; decoding lives there, not per panel. */
+  advisory_provenance: AdvisoryProvenance | null;
   overall_status: string;
   has_baseline: boolean;
 }
@@ -45,7 +46,7 @@ const CM_RANK: Record<string, number> = {
   CONFIG_STATUS_IN_COMPLIANCE: 1,
 };
 
-// Label + color come from the shared cmStatusBadge() helper (CmStateCard),
+// Label + color come from the shared cmStatusBadge() helper (cmStatusBadge.ts),
 // so the CM status renders identically here, on the maintainer CM card,
 // and in the HQ recommendations panel. Previously this panel re-derived
 // the label via .replace() (which produced the overclaiming "NOT MISSION
@@ -61,7 +62,7 @@ export default function WorkOrders() {
   const items: ActionItem[] = [];
   for (const row of cm.data) {
     const all = [...(row.discrepancies ?? []), ...(row.manual_discrepancies ?? [])];
-    all.forEach((d: any, i: number) => {
+    all.forEach((d: CmDiscrepancy, i: number) => {
       if (!d?.recommended_action) return;
       items.push({
         key: `${row.asset_id}:${d.discrepancy_id ?? i}`,

@@ -60,7 +60,7 @@ describe('FaultReportOverlay', () => {
 describe('FaultReportOverlay resolve', () => {
   const faults = [{ component: 'ENG-1', faultCode: 'FC-100' }];
   const stubFetch = (status: number, body: unknown) => {
-    const f = vi.fn(async (url: string, _init?: RequestInit) => {
+    const f = vi.fn(async (...[url]: [url: string, init?: RequestInit]) => {
       if (String(url).includes('/cm/discrepancy/resolve')) {
         return { ok: status < 300, status, statusText: '', json: async () => body } as Response;
       }

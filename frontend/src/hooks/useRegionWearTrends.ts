@@ -15,7 +15,7 @@
 // Cold-start: empty until faust-regional sees at least one derived-
 // sustainment event for an asset in the region. Panel renders "Awaiting
 // first emission — no wear components observed yet" in that gap.
-import { num, useTableShape, type ShapeResult } from './electric';
+import { num, useTableShape, type ShapeResult, type ShapeRow } from './electric';
 
 export interface ComponentWearTrend {
   component_id: string;
@@ -37,13 +37,15 @@ export interface RegionWearTrends {
   partial_count: number;
 }
 
-function mapRow(row: Record<string, any>): RegionWearTrends {
-  const raw = (row.components ?? []) as Array<Record<string, any>>;
+type RawRow = Omit<RegionWearTrends, 'components'> & { components?: Array<Record<string, unknown>> };
+
+export function mapRow(row: ShapeRow<RawRow, 'region_id'>): RegionWearTrends {
+  const raw = row.components ?? [];
   return {
     region_id: row.region_id,
     components: raw.map((c) => ({
-      component_id: c.component_id ?? c.componentId ?? '',
-      unit: c.unit ?? '',
+      component_id: (c.component_id ?? c.componentId ?? '') as string,
+      unit: (c.unit ?? '') as string,
       mean_rul_remaining: num(c.mean_rul_remaining ?? c.meanRulRemaining),
       asset_count: num(c.asset_count ?? c.assetCount),
     })),
@@ -54,7 +56,7 @@ function mapRow(row: Record<string, any>): RegionWearTrends {
 }
 
 export function useRegionWearTrends(): ShapeResult<RegionWearTrends> {
-  const raw = useTableShape<RegionWearTrends>('region_wear_trends', mapRow);
+  const raw = useTableShape<RegionWearTrends, ShapeRow<RawRow, 'region_id'>>('region_wear_trends', mapRow);
 
   const byRegion = new Map<string, RegionWearTrends>();
   for (const p of raw.data) {

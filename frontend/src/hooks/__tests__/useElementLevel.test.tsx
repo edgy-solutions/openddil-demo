@@ -2,7 +2,7 @@
 // The maintainer drilldown subscribes per open node: grammar, release and path rules.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, render } from '@testing-library/react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
 type Opts = { params: Record<string, string>; signal: AbortSignal };
 let calls: Opts[] = [];
@@ -120,8 +120,11 @@ let setAssetRef: (a: string) => void = () => {};
 function Levels() {
   const [levels, setLevels] = useState<string[]>([]);
   const [asset, setAsset] = useState(A);
-  setLevelsRef = setLevels;
-  setAssetRef = setAsset;
+  // Handed out after the first commit, not during render. Both setters keep one identity.
+  useEffect(() => {
+    setLevelsRef = setLevels;
+    setAssetRef = setAsset;
+  }, []);
   return (
     <>
       {[null, ...levels].map((p) => (

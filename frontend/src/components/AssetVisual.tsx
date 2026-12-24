@@ -37,10 +37,10 @@ import type { ReactNode, ComponentType } from 'react';
 import { useGLTF } from '@react-three/drei';
 import * as THREE from 'three';
 import {
-    findSchematic,
     UnknownPlatformBadge,
     type SchematicProps,
 } from './platform-schematics';
+import { findSchematic } from './platform-schematics/registry';
 
 // ---------------------------------------------------------------------------
 // GLB_REGISTRY — empty placeholder. Per-platform GLBs land here as they're

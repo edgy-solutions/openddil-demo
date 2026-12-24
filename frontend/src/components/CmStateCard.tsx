@@ -16,49 +16,10 @@
 import { useState } from 'react';
 import { ShieldAlert, ChevronRight, Wrench, Package } from 'lucide-react';
 import type { CmState } from '../hooks';
+import type { CmDiscrepancy, CmRecord } from '../hooks/useCmState';
 import { SyncingNotice } from './SyncingNotice';
 import { AdvisoryBadge } from './AdvisoryBadge';
-
-// Labels are domain-anchored to CM (configuration/maintenance records) --
-// they must never claim FUNCTIONAL capability, because CM state and
-// operational state are separate axes (ADR-0035 class 6). The previous label
-// "NOT MISSION CAPABLE" for CONFIG_STATUS_NOT_MISSION_CAPABLE overclaimed
-// -- the phrase reads as a functional judgment when the underlying data
-// is records-compliance. Stakeholders saw the red "NOT MISSION CAPABLE"
-// next to a functionally green radar and concluded the display was
-// broken. Fix: "CM:" prefix on every state, plain-language plus no use
-// of the word "capable" (that word carries the functional claim).
-//
-// The words are configuration status accounting terms: the asset's
-// as-maintained configuration either conforms to its baseline or
-// deviates from it. The stored tokens (CONFIG_STATUS_*) are unchanged;
-// the pipeline reads them by name, so only the display maps them.
-//
-// A critical discrepancy is red, not the amber of a minor one: the two
-// are different classes of deviation and must not share a colour.
-//
-// "No state" is two different facts. hasBaseline says which: an asset
-// with no baseline declared is never assessed, and one with a baseline
-// but no assessment yet has simply not reported.
-export function cmStatusBadge(
-  status: string | undefined,
-  hasBaseline = false,
-): { label: string; cls: string } {
-  switch (status) {
-    case 'CONFIG_STATUS_IN_COMPLIANCE':
-      return { label: 'CONFORMS', cls: 'bg-emerald-500/20 text-emerald-400 border-emerald-500/50' };
-    case 'CONFIG_STATUS_MINOR_DISCREPANCY':
-      return { label: 'DEVIATES', cls: 'bg-amber-500/20 text-amber-400 border-amber-500/50' };
-    case 'CONFIG_STATUS_MAJOR_DISCREPANCY':
-      return { label: 'DEVIATES: MAJOR', cls: 'bg-orange-500/20 text-orange-400 border-orange-500/50' };
-    case 'CONFIG_STATUS_NOT_MISSION_CAPABLE':
-      return { label: 'DEVIATES: CRITICAL', cls: 'bg-rose-500/20 text-rose-400 border-rose-500/50' };
-    default:
-      return hasBaseline
-        ? { label: 'NO CONFIGURATION DATA', cls: 'bg-slate-700/40 text-slate-400 border-slate-600' }
-        : { label: 'NO BASELINE DECLARED', cls: 'bg-slate-700/40 text-slate-500 border-slate-700' };
-  }
-}
+import { cmStatusBadge } from './cmStatusBadge';
 
 function lifecycleLabel(lifecycle: string): string {
   return lifecycle.replace(/^LIFECYCLE_/, '');
@@ -78,7 +39,7 @@ function lifecycleLabel(lifecycle: string): string {
 // as "(unverified)" so the operator sees the slot AND understands why
 // it's also showing up in the discrepancies list.
 
-function partLabel(p: any): string {
+function partLabel(p: CmRecord | string | null | undefined): string {
   if (p == null) return 'part';
   if (typeof p === 'string') return p;
   // InstalledCi proto: slot_id + ci_id + installed_at.
@@ -107,14 +68,14 @@ const MOD_STATE_NAMES: Record<number, string> = {
   5: 'WAIVED',
 };
 
-function modStateLabel(state: any): string {
+function modStateLabel(state: string | number | null | undefined): string {
   if (state == null || state === '') return '';
   if (typeof state === 'number') return MOD_STATE_NAMES[state] ?? `STATE_${state}`;
   // Name string already -- strip the MOD_STATE_ prefix for terse display.
   return String(state).replace(/^MOD_STATE_/, '');
 }
 
-function modLabel(m: any): string {
+function modLabel(m: CmRecord | string | null | undefined): string {
   if (m == null) return 'mod';
   if (typeof m === 'string') return m;
   // ModCompliance proto: mod_id + state + (sometimes) status field.
@@ -200,7 +161,7 @@ export default function CmStateCard({ cm, isLoading = false }: { cm: CmState | n
               </button>
               {expandedInstalled && (
                 <div className="mt-1 mb-2 space-y-1 text-[11px] max-h-32 overflow-y-auto pr-1">
-                  {installed.map((p: any, i: number) => (
+                  {installed.map((p, i) => (
                     <div key={p.slot_id ?? p.slotId ?? p.part_id ?? p.identifier ?? p.id ?? i}
                          className="border-l-2 border-cyan-700 pl-2 py-0.5 text-slate-300">
                       {partLabel(p)}
@@ -223,7 +184,7 @@ export default function CmStateCard({ cm, isLoading = false }: { cm: CmState | n
               </button>
               {expandedMods && (
                 <div className="mt-1 mb-2 space-y-1 text-[11px] max-h-32 overflow-y-auto pr-1">
-                  {modStatus.map((m: any, i: number) => (
+                  {modStatus.map((m, i) => (
                     <div key={m.mod_id ?? m.modId ?? m.identifier ?? m.id ?? i}
                          className="border-l-2 border-amber-700 pl-2 py-0.5 text-slate-300">
                       {modLabel(m)}
@@ -246,7 +207,7 @@ export default function CmStateCard({ cm, isLoading = false }: { cm: CmState | n
 
           {expanded && (
             <div className="mt-2 space-y-1 text-[11px] max-h-48 overflow-y-auto pr-1">
-              {[...discrepancies, ...manual].map((d: any, i: number) => (
+              {[...discrepancies, ...manual].map((d: CmDiscrepancy, i) => (
                 <div key={d.discrepancy_id ?? i} className="border-l-2 border-slate-600 pl-2 py-0.5">
                   <div className="text-slate-300">{d.description ?? d.discrepancy_id ?? 'discrepancy'}</div>
                   {d.recommended_action && (

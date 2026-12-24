@@ -21,8 +21,8 @@ import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 
-const mockFobs: any[] = [];
-const mockTiers: any[] = [];
+const mockFobs: Array<Record<string, unknown>> = [];
+const mockTiers: Array<Record<string, unknown>> = [];
 let mockHq: { lat: number; lon: number; label?: string } | undefined = undefined;
 const mockLinkStatus = vi.fn(() => ({ links: new Map(), isLoading: false, isError: false }));
 const mockLinkControl = vi.fn();
@@ -55,6 +55,7 @@ vi.mock('../../terrain/theaterData', () => ({
 }));
 
 import { HQ_NODE } from '../../../lib/theaterTopology';
+import type { LinkReading } from '../../../lib/linkStatus';
 import TheaterReadinessPosture, { FobLabel, PostureGrid } from '../TheaterReadinessPosture';
 import { hqLabelText, hqScenePos, buildNodePos } from '../../../lib/hqPosition';
 
@@ -102,7 +103,7 @@ describe('FobLabel — HQ-ATTACHED tag', () => {
 });
 
 describe('FobLabel — link state word', () => {
-  const words: Array<[any, string]> = [
+  const words: Array<[LinkReading, string]> = [
     [{ state: 'up', declaredIdle: false }, 'UP'],
     [{ state: 'idle', declaredIdle: false }, 'IDLE'],
     [{ state: 'idle', declaredIdle: true }, 'IDLE · declared'],

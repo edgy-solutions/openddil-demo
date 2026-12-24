@@ -31,7 +31,8 @@ interface UnknownPlatformBadgeProps extends SchematicProps {
   variant?: string;
 }
 
-export function UnknownPlatformBadge({ degraded: _degraded, variant: _variant }: UnknownPlatformBadgeProps) {
+export function UnknownPlatformBadge(props: UnknownPlatformBadgeProps): React.JSX.Element;
+export function UnknownPlatformBadge() {
     const wireRef = useRef<THREE.Mesh>(null);
     const coreRef = useRef<THREE.Mesh>(null);
 

@@ -11,6 +11,8 @@
 //   available.length === 0 -> `emptyText` rendered the same static way.
 // The same component renders on every tier; `variant` only changes chrome
 // (header = EdgePulldown's old look, compact = RegionPulldown's).
+import { scopeMode } from './scopeMode';
+
 interface ScopeControlProps {
   label: string;
   available: string[];
@@ -23,14 +25,6 @@ interface ScopeControlProps {
 }
 
 export type ScopeMode = 'selector' | 'label' | 'empty';
-
-/** The count-based rule in one place, so the component and its tests share
- *  a single source of truth instead of two copies of the same branching. */
-export function scopeMode(available: string[]): ScopeMode {
-  if (available.length > 1) return 'selector';
-  if (available.length === 1) return 'label';
-  return 'empty';
-}
 
 export default function ScopeControl({
   label, available, selected, onSelect, emptyText, variant, labelOf = (id) => id,

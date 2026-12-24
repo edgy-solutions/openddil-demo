@@ -22,7 +22,7 @@
 // region-level, not per-asset or per-platform-family.
 //
 // CM-status label formatting is NOT here: it lives in the single
-// cmStatusBadge() helper (components/CmStateCard) so the label +
+// cmStatusBadge() helper (components/cmStatusBadge) so the label +
 // color stay consistent everywhere CM status renders (maintainer
 // card, regional + HQ recommendations). A previous shortCmStatus()
 // helper that raw-formatted the enum (producing the overclaiming
@@ -127,7 +127,7 @@ export function mwoComplianceByFamily(
   for (const row of cm) {
     const family = platformFamily(variantByAsset.get(row.asset_id));
     const overdue = (row.mod_status ?? []).some(
-      (m: any) => m?.state === 'MOD_STATE_OVERDUE' || m?.state === 3,
+      (m) => m?.state === 'MOD_STATE_OVERDUE' || m?.state === 3,
     );
     const entry = byFamily.get(family) ?? { total: 0, compliant: 0 };
     entry.total += 1;

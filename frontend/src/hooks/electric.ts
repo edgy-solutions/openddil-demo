@@ -82,12 +82,19 @@ interface TableShapeOptions {
 }
 
 /**
+ * A row as Electric delivers it: any column may be absent or null, except the
+ * keys `K`, which the server always fills (NOT NULL or primary key columns
+ * that a mapper reads without a default).
+ */
+export type ShapeRow<T, K extends keyof T = never> = { [P in keyof T]?: T[P] | null } & Pick<T, K>;
+
+/**
  * Subscribe to one Postgres table as an Electric Shape. `map` normalises
  * each raw row (string-numeric coercion, jsonb passthrough) into T.
  */
-export function useTableShape<T>(
+export function useTableShape<T, R = Record<string, unknown>>(
   table: string,
-  map: (row: Record<string, any>) => T,
+  map: (row: R) => T,
   opts: TableShapeOptions = {},
 ): ShapeResult<T> {
   const fromNow = opts.fromNow === true;
@@ -126,7 +133,7 @@ export function useTableShape<T>(
   // Mapped once per Electric snapshot, not per render: a fresh array on every
   // render re-fires every effect keyed on it, and any caller that keeps state
   // derived from it during render (useMunitionTrackFeed's hold) would loop.
-  const mapped = useMemo(() => ((data ?? []) as Record<string, any>[]).map(map), [data, map]);
+  const mapped = useMemo(() => ((data ?? []) as unknown as R[]).map(map), [data, map]);
   return {
     data: mapped,
     isLoading,

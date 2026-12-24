@@ -35,7 +35,7 @@ import {
   resolvePadWorldRadius,
   resolveVariantScale,
 } from '../assetGeometry';
-import { findSchematic } from '../../components/platform-schematics';
+import { findSchematic } from '../../components/platform-schematics/registry';
 import { ArtillerySchematic } from '../../components/platform-schematics/ArtillerySchematic';
 
 // ArtillerySchematic native geometry — referenced in multiple tests.

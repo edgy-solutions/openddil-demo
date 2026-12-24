@@ -4,7 +4,7 @@
 // fluid_trends / consumable_trends / component_wear_trends are jsonb blobs
 // mirroring the WindowedTelemetry proto (slope + latest + r_squared per
 // signal). Used by per-asset trend charts.
-import { num, useTableShape, sqlLiteral, type ShapeResult } from './electric';
+import { num, useTableShape, sqlLiteral, type ShapeResult, type ShapeRow } from './electric';
 import type { Condition } from '../lib/condition';
 
 /** Asset-level rollup of the per-element snapshot, derived at the owning
@@ -33,9 +33,9 @@ export interface TelemetryWindows {
   region_id: string | null;
   platform_variant: string | null;
   /** map<string, ScalarTrend> — keyed by fluid name (e.g. fuel_remaining). */
-  fluid_trends: Record<string, any>;
-  consumable_trends: any[];
-  component_wear_trends: any[];
+  fluid_trends: Record<string, unknown>;
+  consumable_trends: unknown[];
+  component_wear_trends: unknown[];
   window_duration_seconds: number | null;
   sample_count: number | null;
   computed_at: string | null;
@@ -47,7 +47,7 @@ function nullableNum(v: unknown): number | null {
   return v === null || v === undefined || v === '' ? null : num(v);
 }
 
-function mapWindows(row: Record<string, any>): TelemetryWindows {
+export function mapWindows(row: ShapeRow<TelemetryWindows, 'asset_id'>): TelemetryWindows {
   return {
     asset_id: row.asset_id,
     edge_id: row.edge_id ?? null,

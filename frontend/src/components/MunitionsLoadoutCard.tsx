@@ -44,8 +44,9 @@ import {
   type MunitionsLedger,
 } from '../lib/munitionsLedger';
 import {
-  LedgerBadge, absentReason, remainingClass, valueAttrs, clockZ,
+  LedgerBadge,
 } from './munitionsLedgerParts';
+import { absentReason, remainingClass, valueAttrs, clockZ } from './munitionsLedgerValues';
 
 type SecondSourceEntry = ReturnType<typeof stockpileForLauncher>[number];
 

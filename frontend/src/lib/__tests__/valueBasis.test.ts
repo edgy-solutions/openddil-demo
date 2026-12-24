@@ -118,7 +118,7 @@ describe('advisoryBadge', () => {
   it('does not treat a string enum name as a basis', () => {
     // Guards the asymmetry: ConstrainingFactor carries string origins,
     // discrepancies carry integer bases. Confusing them fails silently.
-    expect(advisoryBadge({ basis: 'ADVISORY_BASIS_RULE' as any })).toBeNull();
+    expect(advisoryBadge({ basis: 'ADVISORY_BASIS_RULE' as unknown as number })).toBeNull();
   });
 });
 

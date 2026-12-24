@@ -7,7 +7,7 @@
 // Empty under cold start — faust-regional skips emit when no factors
 // observed; the UI cold-state renders "Awaiting first emission — no
 // factors observed yet" (locked in pre-§A as the cold-start disposition).
-import { num, useTableShape, type ShapeResult } from './electric';
+import { num, useTableShape, type ShapeResult, type ShapeRow } from './electric';
 
 export interface RegionFactor {
   factor_id: string;
@@ -27,12 +27,14 @@ export interface RegionTopFactors {
   partial_count: number;
 }
 
-function mapRow(row: Record<string, any>): RegionTopFactors {
-  const raw = (row.factors ?? []) as Array<Record<string, any>>;
+type RawRow = Omit<RegionTopFactors, 'factors'> & { factors?: Array<Record<string, unknown>> };
+
+export function mapRow(row: ShapeRow<RawRow, 'region_id'>): RegionTopFactors {
+  const raw = row.factors ?? [];
   return {
     region_id: row.region_id,
     factors: raw.map((f) => ({
-      factor_id: f.factor_id ?? f.factorId ?? '',
+      factor_id: (f.factor_id ?? f.factorId ?? '') as string,
       count: num(f.count),
       severity_breakdown: (f.severity_breakdown ?? f.severityBreakdown ?? {}) as Record<string, number>,
     })),
@@ -57,7 +59,7 @@ function mapRow(row: Record<string, any>): RegionTopFactors {
  * keeps recording under a different name each time.
  */
 export function useRegionTopFactors(): ShapeResult<RegionTopFactors> {
-  const raw = useTableShape<RegionTopFactors>('region_top_factors', mapRow);
+  const raw = useTableShape<RegionTopFactors, ShapeRow<RawRow, 'region_id'>>('region_top_factors', mapRow);
 
   const byRegion = new Map<string, RegionTopFactors>();
   for (const p of raw.data) {

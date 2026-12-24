@@ -42,8 +42,10 @@ import { displayMunitionType } from '../../lib/munitionType';
 import { usePostureClock } from '../../lib/posture';
 import { isAbsent } from '../../lib/movePanel';
 import {
-  LedgerBadge, absentReason, numOrDash, remainingClass, valueAttrs, clockZ,
+  LedgerBadge,
 } from '../munitionsLedgerParts';
+import { numOrDash } from '../munitionsLedgerNumber';
+import { absentReason, remainingClass, valueAttrs, clockZ } from '../munitionsLedgerValues';
 import {
   buildMunitionsLedger,
   type LauncherLedgerRow,

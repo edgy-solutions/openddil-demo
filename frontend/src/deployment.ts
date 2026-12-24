@@ -583,7 +583,6 @@ export function parseTier(raw: unknown): TierConfig | undefined {
   if (raw === undefined || raw === null) return undefined;
   const t = raw as Partial<TierConfig>;
   const bad = (why: string): undefined => {
-    // eslint-disable-next-line no-console
     console.error(
       `[deployment] tier config rejected (${why}). This instance will render ` +
       'a CONFIGURATION ERROR and no fleet data at all — not a tier instance, ' +

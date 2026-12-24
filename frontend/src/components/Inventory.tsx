@@ -61,10 +61,18 @@ function SynthesizedBadge() {
   );
 }
 
-function InventoryTable({ rows }: { rows: any[] }) {
+/** The inventory_items columns this table reads; counts arrive as strings. */
+interface InventoryItem {
+  id: string;
+  name: string;
+  available_count: unknown;
+  allocated_count: unknown;
+}
+
+function InventoryTable({ rows }: { rows: InventoryItem[] }) {
   return (
     <div className="space-y-3 mt-3">
-        {rows.map((item: any) => {
+        {rows.map((item) => {
            // Electric returns numeric columns as STRINGS (precision-
            // conservative) — coerce before any arithmetic, or "12" + "4"
            // silently becomes "124" and "0" === 0 is false.
@@ -151,7 +159,7 @@ export default function Inventory({ assetId }: { assetId?: string }) {
         </div>
       )}
 
-      {hasCachedData ? <InventoryTable rows={data} /> : <InventoryEmptyState scoped={!!assetId} />}
+      {hasCachedData ? <InventoryTable rows={data as unknown as InventoryItem[]} /> : <InventoryEmptyState scoped={!!assetId} />}
     </div>
   );
 }
