@@ -226,3 +226,12 @@ def test_the_tuple_form_never_reaches_the_check(tmp_path, monkeypatch):
     schema = _with_property(FIXTURE, "pair", {"type": "array", "items": [{"type": "object"}]})
     with pytest.raises(ValueError, match="not a valid Draft 2020-12 schema"):
         _start(tmp_path, monkeypatch, schema)
+
+
+def test_an_open_answered_kind_does_not_stop_the_start(tmp_path, monkeypatch, caplog):
+    # Pins a known gap: the kind an entry answers is not checked, so an open
+    # answered kind lets the start go on. Its fields are another service's.
+    from kinds import open_objects
+    assert open_objects(ANSWERED) == ["/", "/properties/audience"]
+    assert _start(tmp_path, monkeypatch, FIXTURE) == -1
+    assert "FATAL" not in caplog.text
