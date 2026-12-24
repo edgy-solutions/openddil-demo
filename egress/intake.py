@@ -37,7 +37,8 @@ After step 6 and before the admit, an entry that carries an `interlock`
 block (and only such an entry) also has the asset's stored state compared
 with per-variant rules (`interlock.py`, ADR-0052 section 2; the rule files
 are read at startup from the folder named by
-`OPENDDIL_EGRESS_INTERLOCKS_DIR`): a declared
+`OPENDDIL_EGRESS_INTERLOCKS_DIR`, and a folder that is named but holds no
+rule file stops the start): a declared
 conflict is refused `interlock_conflict`, a state that cannot be read is
 refused `interlock_state_unknown`, and a declared task class with no rule on
 the asset's variant is refused `interlock_no_rule`. There is no generic

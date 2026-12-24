@@ -76,14 +76,53 @@ def test_chart_shaped_file(tmp_path):
     assert load_rules(tmp_path) == {"variant-a": CHART_RULES}
 
 
-def test_two_files_sorted_empty_rules_and_empty_folder(tmp_path):
-    assert load_rules(tmp_path) == {}
+def test_two_files_sorted_and_empty_rules(tmp_path):
     write(tmp_path, "variant-b.yaml", "rules: []\nvariant: variant-b\n")
     write(tmp_path, "variant-a.yaml", CHART)
     got = load_rules(tmp_path)
     assert list(got) == ["variant-a", "variant-b"]
     assert got["variant-b"] == ()
     assert isinstance(got["variant-a"], tuple)
+
+
+def _folder_with_nothing(tmp_path):
+    return tmp_path
+
+
+def _folder_with_only_a_hidden_file(tmp_path):
+    write(tmp_path, ".hidden-note", MARK)
+    return tmp_path
+
+
+def _folder_with_only_the_dot_entries_of_an_empty_mount(tmp_path):
+    # What a mounted config map with no keys looks like: a dated folder and a
+    # link to it, both with dotted names, and nothing else.
+    (tmp_path / "..2026_01_01_00_00_00.1").mkdir()
+    (tmp_path / "..data").symlink_to("..2026_01_01_00_00_00.1")
+    return tmp_path
+
+
+NO_RULE_FILE = [_folder_with_nothing, _folder_with_only_a_hidden_file,
+                _folder_with_only_the_dot_entries_of_an_empty_mount]
+
+
+@pytest.mark.parametrize("make", NO_RULE_FILE, ids=lambda f: f.__name__.lstrip("_"))
+def test_a_folder_that_holds_no_rule_file_is_refused(tmp_path, make):
+    # A folder was named, so rules were meant to be in it. One that holds none
+    # is a mount that failed or a wrong path, not a choice to run with no rules.
+    folder = make(tmp_path)
+    with pytest.raises(RulesError) as caught:
+        load_rules(folder)
+    assert str(caught.value) == (
+        f"interlock rules folder {folder} holds no rule file (expected <variant>.yaml)")
+    assert MARK not in str(caught.value)
+
+
+def test_a_file_of_empty_rules_is_a_rule_file(tmp_path):
+    # The choice to run a variant with no rules is written down: a file that
+    # says `rules: []`. That is not the empty folder.
+    write(tmp_path, "variant-b.yaml", "rules: []\nvariant: variant-b\n")
+    assert load_rules(tmp_path) == {"variant-b": ()}
 
 
 def _state(**over):
@@ -492,20 +531,34 @@ def test_startup_unreadable_file_stops_the_start(tmp_path, caplog):
     assert not _records(caplog, logging.INFO)
 
 
-def test_startup_empty_folder_loads_no_rules_and_warns(tmp_path, caplog):
-    # An empty folder is not a load failure: the start goes on with no rules,
-    # and every release on an entry with an interlock is refused as unknown.
+@pytest.mark.parametrize("make", NO_RULE_FILE, ids=lambda f: f.__name__.lstrip("_"))
+def test_startup_refuses_a_folder_that_holds_no_rule_file(tmp_path, caplog, make):
+    # A folder that is set but holds no rule file is a load failure: the start
+    # does not go on with no rules.
     caplog.set_level(logging.DEBUG, logger="egress.intake")
+    folder = make(tmp_path)
+    got = intake.startup_interlock_rules(str(folder), [make_entry(), make_entry(interlock=None)])
+    assert got is None
+    assert [r.getMessage() for r in _records(caplog, logging.ERROR)] == [
+        f"FATAL: interlock rules failed to load: interlock rules folder {folder} holds no "
+        "rule file (expected <variant>.yaml); check the folder before the next start "
+        "with: python interlock.py <folder>"]
+    assert MARK not in caplog.text
+    assert not _records(caplog, logging.INFO)
+    assert not _records(caplog, logging.WARNING)
+
+
+def test_startup_with_a_file_of_empty_rules_loads(tmp_path, caplog):
+    # A variant written down with no rules is not a load failure: the start
+    # goes on. Rules are loaded, so the no-rules warning is not given.
+    caplog.set_level(logging.DEBUG, logger="egress.intake")
+    write(tmp_path, "variant-b.yaml", "rules: []\nvariant: variant-b\n")
     got = intake.startup_interlock_rules(str(tmp_path), [make_entry(), make_entry(interlock=None)])
-    assert got == {}
+    assert got == {"variant-b": ()}
     assert [r.getMessage() for r in _records(caplog, logging.INFO)] == [
-        "interlock rules loaded: 0 variant(s), 0 rule(s)"]
-    warnings = _records(caplog, logging.WARNING)
-    assert len(warnings) == 1
-    assert "refused interlock_state_unknown" in warnings[0].getMessage()
-    result = interlock.check(got, _state(emitting=True), "asset-1", ["task-x"], now=NOW)
-    assert result.reason == interlock.REASON_INTERLOCK_STATE_UNKNOWN
-    assert result.record["unknown_because"] == "no_rules"
+        "interlock rules loaded: 1 variant(s), 0 rule(s)"]
+    assert not _records(caplog, logging.ERROR)
+    assert not _records(caplog, logging.WARNING)
 
 
 def test_main_wiring_shape():
@@ -630,6 +683,33 @@ def test_the_start_goes_on_with_a_folder_of_rule_files(tmp_path, monkeypatch):
     assert _run_the_start(tmp_path, monkeypatch, rules) == -1
 
 
+@pytest.mark.parametrize("make", NO_RULE_FILE, ids=lambda f: f.__name__.lstrip("_"))
+def test_the_start_stops_on_a_folder_that_holds_no_rule_file(tmp_path, monkeypatch, caplog, make):
+    caplog.set_level(logging.DEBUG, logger="egress.intake")
+    rules = tmp_path / "rules"
+    rules.mkdir()
+    make(rules)
+    assert _run_the_start(tmp_path, monkeypatch, rules) == 2
+    errors = [r.getMessage() for r in _records(caplog, logging.ERROR)]
+    assert errors == [
+        f"FATAL: interlock rules failed to load: interlock rules folder {rules} holds no "
+        "rule file (expected <variant>.yaml); check the folder before the next start "
+        "with: python interlock.py <folder>"]
+    assert MARK not in caplog.text
+
+
+@pytest.mark.parametrize("unset", [None, ""])
+def test_startup_with_no_folder_set_goes_on_with_no_rules(caplog, unset):
+    # No folder named is the one way to run with no rule file at all, and the
+    # warning for each entry with an interlock says what that means.
+    caplog.set_level(logging.DEBUG, logger="egress.intake")
+    assert intake.startup_interlock_rules(unset, [make_entry(), make_entry(interlock=None)]) == {}
+    assert not _records(caplog, logging.ERROR)
+    warnings = _records(caplog, logging.WARNING)
+    assert len(warnings) == 1
+    assert "refused interlock_state_unknown" in warnings[0].getMessage()
+
+
 @pytest.mark.parametrize("name", ["notes.txt", "variant-a.yaml.bak", "variant-a.yaml~", "README"])
 def test_the_start_stops_on_a_stray_visible_file(tmp_path, monkeypatch, caplog, name):
     caplog.set_level(logging.DEBUG, logger="egress.intake")
@@ -655,12 +735,14 @@ def test_the_check_command_refuses_a_repeated_task_class_without_its_name(tmp_pa
         1, "interlock rules refused: variant-a.yaml: rule 1: 'task_ref' repeats rule 0's\n", "")
 
 
-def test_the_check_command_says_what_an_empty_folder_means(tmp_path):
-    done = _check(str(tmp_path))
-    assert done.returncode == 0 and done.stderr == ""
-    assert done.stdout == (
-        "interlock rules ok: 0 variant(s), 0 rule(s); with no rules, every release on an "
-        "entry with an interlock block is refused interlock_state_unknown\n")
+@pytest.mark.parametrize("make", NO_RULE_FILE, ids=lambda f: f.__name__.lstrip("_"))
+def test_the_check_command_refuses_a_folder_that_holds_no_rule_file(tmp_path, make):
+    folder = make(tmp_path)
+    done = _check(str(folder))
+    assert (done.returncode, done.stdout, done.stderr) == (
+        1, f"interlock rules refused: interlock rules folder {folder} holds no rule file "
+           "(expected <variant>.yaml)\n", "")
+    assert MARK not in done.stdout
 
 
 @pytest.mark.parametrize("argv", [(), ("",), ("a", "b")])

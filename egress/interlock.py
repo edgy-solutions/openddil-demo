@@ -466,7 +466,8 @@ def _load_file(directory: str | os.PathLike, name: str) -> tuple[str, tuple[Rule
 
 
 def load_rules(directory: str | os.PathLike) -> dict[str, tuple[Rule, ...]]:
-    """Read every `<variant>.yaml` in the folder. All files load or none do."""
+    """Read every `<variant>.yaml` in the folder. All files load or none do. A folder that
+    holds no rule file is refused: a folder was named, so rules were meant to be in it."""
     if not os.path.isdir(directory):
         raise RulesError("interlock rules folder is not a directory")
     try:
@@ -483,6 +484,10 @@ def load_rules(directory: str | os.PathLike) -> dict[str, tuple[Rule, ...]]:
             raise RulesError(f"{name}: not a rule file (expected <variant>.yaml)")
         variant, rules = _load_file(directory, name)
         loaded[variant] = rules
+    if not loaded:
+        raise RulesError(
+            f"interlock rules folder {os.fspath(directory)} holds no rule file "
+            "(expected <variant>.yaml)")
     return loaded
 
 
@@ -505,12 +510,8 @@ def check_folder(argv: Sequence[str]) -> tuple[int, str]:
         rules = load_rules(argv[0])
     except RulesError as exc:
         return 1, f"interlock rules refused: {exc}"
-    line = (f"interlock rules ok: {len(rules)} variant(s), "
-            f"{sum(len(v) for v in rules.values())} rule(s)")
-    if not rules:
-        line += ("; with no rules, every release on an entry with an interlock block is "
-                 "refused interlock_state_unknown")
-    return 0, line
+    return 0, (f"interlock rules ok: {len(rules)} variant(s), "
+               f"{sum(len(v) for v in rules.values())} rule(s)")
 
 
 if __name__ == "__main__":
