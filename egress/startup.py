@@ -151,9 +151,11 @@ async def require_columns(
     *,
     connect: Callable[[str | None], Awaitable[Any]] | None = None,
 ) -> None:
-    """Refuse to start if any named column is missing from its table in the
-    connection's current schema. Same connect injection, exit code and log
-    style as `require_tables`; an empty mapping returns at once."""
+    """Refuse to start if any named column is missing from its table. The
+    table is resolved with `to_regclass`, exactly as `require_tables` resolves
+    it, so the two checks cannot disagree about which relation a name means.
+    Same connect injection, exit code and log style as `require_tables`; an
+    empty mapping returns at once."""
     wanted = {table: list(cols) for table, cols in columns.items()}
     if not wanted:
         return
@@ -169,8 +171,8 @@ async def require_columns(
         missing: list[tuple[str, list[str]]] = []
         for table, cols in wanted.items():
             rows = await conn.fetch(
-                "SELECT column_name FROM information_schema.columns"
-                " WHERE table_schema = current_schema() AND table_name = $1",
+                "SELECT attname AS column_name FROM pg_attribute"
+                " WHERE attrelid = to_regclass($1) AND attnum > 0 AND NOT attisdropped",
                 table,
             )
             present = {r["column_name"] for r in rows}

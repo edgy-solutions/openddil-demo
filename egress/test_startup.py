@@ -161,20 +161,23 @@ def test_require_tables_empty_list_proceeds():
 
 
 class _ColumnsConn:
-    def __init__(self, columns: dict[str, set[str]]) -> None:
+    def __init__(self, columns: dict[str, set[str]], queries: list[str] | None = None) -> None:
         self._columns = columns
+        self._queries = queries
         self.closed = False
 
     async def fetch(self, query: str, table: str) -> list[dict]:
+        if self._queries is not None:
+            self._queries.append(query)
         return [{"column_name": c} for c in sorted(self._columns.get(table, set()))]
 
     async def close(self) -> None:
         self.closed = True
 
 
-def _columns_connect(columns: dict[str, set[str]]):
+def _columns_connect(columns: dict[str, set[str]], queries: list[str] | None = None):
     async def connect(dsn: str) -> _ColumnsConn:
-        return _ColumnsConn(columns)
+        return _ColumnsConn(columns, queries)
     return connect
 
 
@@ -202,6 +205,22 @@ def test_require_columns_missing_table_counts_as_missing_columns():
             "postgres://stand-in", {"ghost": ["c1"]}, connect=_columns_connect({}),
         ))
     assert exc_info.value.code == 3
+
+
+def test_require_columns_resolves_the_table_as_require_tables_does():
+    # A stand-in cannot run SQL, so this only holds the statement's shape: the
+    # table is resolved by `to_regclass`, the way `require_tables` resolves it,
+    # and never by a schema name the search path may not put first.
+    queries: list[str] = []
+    asyncio.run(require_columns(
+        "postgres://stand-in", {"table_a": ["c1"], "table_b": ["c2"]},
+        connect=_columns_connect({"table_a": {"c1"}, "table_b": {"c2"}}, queries),
+    ))
+    assert len(queries) == 2
+    for query in queries:
+        assert "to_regclass($1)" in query
+        assert "current_schema" not in query
+        assert query.lstrip().upper().startswith("SELECT")
 
 
 def test_require_columns_empty_mapping_makes_no_connection():
