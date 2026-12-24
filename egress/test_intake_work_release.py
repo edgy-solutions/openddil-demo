@@ -442,14 +442,29 @@ def guarded_files(root: Path) -> list[str]:
 
 
 def files_naming_the_kind(root: Path) -> list[str]:
+    names = guarded_files(root)
+    # A guard that read nothing would pass for nothing.
+    assert names, f"the name guard read no file under {root}"
     return [
-        name for name in guarded_files(root)
+        name for name in names
         if "WorkRelease" in (root / name).read_text(encoding="utf-8")
     ]
 
 
 def test_no_non_test_code_names_the_kind():
-    assert files_naming_the_kind(Path(__file__).parent) == []
+    root = Path(__file__).parent
+    assert "intake.py" in guarded_files(root)
+    assert files_naming_the_kind(root) == []
+
+
+def test_the_name_guard_refuses_a_folder_it_reads_nothing_from(tmp_path):
+    with pytest.raises(AssertionError, match="read no file"):
+        files_naming_the_kind(tmp_path)
+    _write_tree(tmp_path, {"test_only.py": "x = 1\n", "notes.txt": "WorkRelease\n"})
+    with pytest.raises(AssertionError, match="read no file"):
+        files_naming_the_kind(tmp_path)
+    _write_tree(tmp_path, {"one.py": "x = 1\n"})
+    assert files_naming_the_kind(tmp_path) == []
 
 
 def _write_tree(root: Path, files: dict[str, str]) -> None:
