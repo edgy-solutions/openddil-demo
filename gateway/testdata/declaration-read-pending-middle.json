@@ -1,0 +1,53 @@
+{
+  "policy": {
+    "id": "urn:oid:1.3.6.1.4.1.32473.24",
+    "policy_identifier": "pending-middle",
+    "exports_4774": false,
+    "review_period": null,
+    "supersedes": null,
+    "declared_by": "nation-steward",
+    "declared_at": "2026-12-14T00:00:00Z",
+    "reason": "a pending policy that is neither the active one nor the newest",
+    "dimensions": [
+      {
+        "name": "nation",
+        "type": "permissive",
+        "author": true,
+        "vocabulary": [
+          "ATL",
+          "BDR",
+          "CRD"
+        ],
+        "owner": "nation-steward",
+        "widen_roles": []
+      },
+      {
+        "name": "data_rights_holder",
+        "type": "restrictive",
+        "author": false,
+        "vocabulary": [
+          "H1",
+          "H2"
+        ],
+        "owner": "rights-steward",
+        "widen_roles": [
+          "supervisor",
+          "auditor"
+        ]
+      },
+      {
+        "name": "handling_caveat",
+        "type": "restrictive",
+        "author": false,
+        "vocabulary": [
+          "C1",
+          "C2"
+        ],
+        "owner": "caveat-steward",
+        "widen_roles": [
+          "auditor"
+        ]
+      }
+    ]
+  }
+}

@@ -240,6 +240,23 @@ def test_get_removes_correlated_serial_and_declared_id(pep_url):
     assert body["undeclared"] == []
 
 
+def test_listing_is_outside_the_existence_switch_today(pep_url, env, monkeypatch):
+    """Pins today's behaviour, not a ruling on it: with hiding on, an account
+    that holds no declaration at the edge is still served the listing, and an
+    asset another account declared is left out of its undeclared list, so the
+    asker can tell that a declaration exists. The declaration read carries no
+    declarer filter."""
+    pep, _base, _intake = env
+    monkeypatch.setattr(pep, "ASSET_EXISTENCE_HIDDEN", True)
+    state["telemetry"] = [dict(OBSERVED), dict(OBSERVED, asset_id="dis:1:1:8")]
+    state["declared"] = [{"asset_id": "dis:1:1:8", "declared_by": "op-bdr"}]
+    status, body = _req(pep_url + "/arrivals?edge_id=edge-a", "op-atl")
+    assert status == 200
+    assert [u["asset_id"] for u in body["undeclared"]] == ["dis:1:1:7"]
+    (where,) = [w for t, w, _c in state["shape_reads"] if t == "asset_declaration"]
+    assert "declared_by" not in where
+
+
 def test_default_labelled_asset_is_listed_and_declarable(pep_url):
     state["telemetry"] = [dict(OBSERVED, originator_nation="ATL")]  # default-stamped
     _s, body = _req(pep_url + "/arrivals?edge_id=edge-a", "op-atl")

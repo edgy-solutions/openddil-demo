@@ -27,7 +27,13 @@ export interface DeclaredRecord {
   baseline_id: string | null;
   as_of: string | null;
   manual_discrepancies: Discrepancy[];
-  declaration: { declared_by: string | null; declared_at: string | null } | null;
+  /** The full form for the declaring account and a central role; the
+   *  withheld form when the gateway says the part exists but is not readable
+   *  here; null when there is none or the gateway hides it. */
+  declaration:
+    | { declared_by: string | null; declared_at: string | null }
+    | { withheld: true; reference?: string }
+    | null;
 }
 
 export interface DerivedRecord {
