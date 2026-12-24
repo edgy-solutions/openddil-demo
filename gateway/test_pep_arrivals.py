@@ -25,6 +25,7 @@ ENT = {
     "op-bdr": (["BDR"], "edge-operator"),
     "obs-atl": (["ATL"], "observer"),
     "sup": (["ATL", "BDR"], "supervisor"),
+    "aud": (["ATL"], "auditor"),
 }
 state: dict = {}
 
@@ -327,6 +328,49 @@ def test_hiding_serves_a_central_role_with_no_declaration(pep_url, env, monkeypa
     assert _tables().count("asset_declaration") == 1  # the listing's own read only
     assert all("declared_by" not in w for t, w, _c in state["shape_reads"]
                if t == "asset_declaration")
+
+
+def _two_dimensions(env, monkeypatch):
+    pep = env[0]
+    ps = pep._load_label_policy_set(str(Path(__file__).resolve().parent / "testdata"
+                                        / "declaration-read-set-two-dimensions.json"))
+    monkeypatch.setattr(pep, "DOOR_POLICIES", ps)
+    # the auditor is not a declare role by default: let it reach the listing so the
+    # refusal under test is the hiding rule and not the role gate
+    monkeypatch.setattr(pep, "ARRIVALS_DECLARE_ROLES",
+                        frozenset(pep.ARRIVALS_DECLARE_ROLES) | {"auditor"})
+    return pep
+
+
+def test_hiding_refuses_a_role_central_for_only_some_dimensions(pep_url, env, monkeypatch,
+                                                                caplog):
+    pep = env[0]
+    _hidden(env, monkeypatch)
+    _two_dimensions(env, monkeypatch)
+    # the partly-central case: central for the second dimension only
+    assert pep._central_dimensions("auditor") == ("handling_caveat",)
+    assert pep._declaration_central("auditor") is False
+    state["telemetry"] = [dict(OBSERVED), dict(OBSERVED, asset_id="dis:1:1:8")]
+    state["declared"] = [OTHER]
+    status, body = _req(pep_url + URL, "aud")
+    assert status == 403
+    assert "dis:1:1:" not in json.dumps(body) and "op-bdr" not in json.dumps(body)
+    lines = [r.getMessage() for r in caplog.records if "ARRIVALS REFUSED subject=" in r.getMessage()]
+    assert len(lines) == 1 and REASON in lines[0]
+    assert "dis:1:1:" not in lines[0] and "op-bdr" not in lines[0]
+    assert set(_tables()) == {"asset_declaration"}
+
+
+def test_hiding_serves_a_role_central_for_every_dimension_with_no_declaration(
+        pep_url, env, monkeypatch):
+    pep = env[0]
+    _hidden(env, monkeypatch)
+    _two_dimensions(env, monkeypatch)
+    assert pep._declaration_central("supervisor") is True
+    state["declared"] = [OTHER]
+    status, body = _req(pep_url + URL, "sup")
+    assert status == 200
+    assert [u["asset_id"] for u in body["undeclared"]] == ["dis:1:1:7"]
 
 
 def test_hiding_off_serves_an_account_with_no_declaration(pep_url, env, monkeypatch):

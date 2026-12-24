@@ -805,6 +805,48 @@ def test_probe_05_arrivals_undeclared_list_follows_the_label_rule(rig, monkeypat
     assert status == 200, raw
     for kind in ("ATL", "UNL", "BDR"):
         assert CANARIES[kind].encode() in raw, (kind, raw[:400])
+
+def _declare_viewers(*views):
+    S.rows["asset_declaration"] = [
+        {"asset_id": "ast-own-" + v, "edge_id": EDGE,
+         "declared_by": VIEWERS[v]["subject"]} for v in views]
+
+
+@viewer_param
+def test_probe_05_arrivals_fielding_with_hiding_on(rig, viewer, monkeypatch):
+    """Hiding on: the viewer holds a declaration of its own at EDGE, so the listing is served; the expected list still composes policy_predicate."""
+    monkeypatch.setattr(sys.modules["pep"], "ASSET_EXISTENCE_HIDDEN", True)
+    _declare_viewers(viewer)
+    _seed_fielding()
+    status, raw = call(viewer, "GET", f"/arrivals?edge_id={EDGE}")
+    assert status == 200, raw
+    assert_positive(raw, "/arrivals expected")
+    assert_no_leak(raw, viewer, "/arrivals expected (hiding on)")
+    S.rows["asset_declaration"] = []
+    status, raw = call(viewer, "GET", f"/arrivals?edge_id={EDGE}")
+    assert status == 403, raw
+    assert_no_leak(raw, viewer, "/arrivals refusal")
+
+
+def test_probe_05_arrivals_undeclared_list_follows_the_label_rule_with_hiding_on(
+        rig, monkeypatch):
+    """Hiding on: both viewers hold a declaration of their own at EDGE; the undeclared list follows the same label rule as with hiding off."""
+    monkeypatch.setattr(sys.modules["pep"], "ASSET_EXISTENCE_HIDDEN", True)
+    _declare_viewers("atl", "all")
+    trio("telemetry_latest_state", lambda k, c: {
+        "asset_id": "ast-" + c, "edge_id": EDGE, "platform_variant": "VAR-1",
+        "last_sample_at": "2026-01-01T00:00:00Z", "kinematics": None})
+    status, raw = call("atl", "GET", f"/arrivals?edge_id={EDGE}")
+    assert status == 200, raw
+    assert_positive(raw, "/arrivals undeclared")
+    assert CANARY_UNLABELLED.encode() in raw, raw[:400]
+    assert CANARY_BDR.encode() not in raw, raw[:400]
+    status, raw = call("all", "GET", f"/arrivals?edge_id={EDGE}")
+    assert status == 200, raw
+    for kind in ("ATL", "UNL", "BDR"):
+        assert CANARIES[kind].encode() in raw, (kind, raw[:400])
+
+
 def _summary_counts(viewer):
     status, raw = call(viewer, "GET", "/arrivals/summary")
     assert status == 200, raw
