@@ -243,12 +243,100 @@ def test_singular_task_ref_is_schema_invalid(validate, decl):
     assert outcome.decision.reason == REASON_SCHEMA_INVALID
 
 
+# --- a field the schema does not name ---------------------------------------
+# A release lets work start, so a field the gate does not read must not ride
+# along unseen. The schema names every field a release may carry, at the top
+# and in an approval chain entry, and refuses any other.
+
+def _schema() -> dict:
+    return json.loads((TESTDATA / "WorkRelease.schema.json").read_text(encoding="utf-8"))
+
+
+UNNAMED_VALUE = "value-that-must-not-be-echoed"
+
+UNNAMED_TOP_FIELDS = [
+    "note",
+    "task_ref",          # the singular, beside a good `task_refs`
+    "taskRefs",
+    "interlock",
+    "override",
+    "x-anything",
+    "Release_Id",        # names are matched as written
+    "",
+]
+
+
+@pytest.mark.parametrize("field", UNNAMED_TOP_FIELDS)
+def test_a_release_with_a_field_the_schema_does_not_name_is_refused(validate, decl, field):
+    outcome = decide(validate, decl, release(**{field: UNNAMED_VALUE}))
+    assert outcome.decision.allowed is False
+    assert outcome.decision.reason == REASON_SCHEMA_INVALID
+    # The detail says which field was not expected and never carries its value.
+    assert repr(field) in outcome.decision.detail
+    assert UNNAMED_VALUE not in outcome.decision.detail
+
+
+@pytest.mark.parametrize("value", [None, 0, False, "", [], {}])
+def test_an_unnamed_field_is_refused_whatever_it_holds(validate, decl, value):
+    outcome = decide(validate, decl, release(note=value))
+    assert outcome.decision.allowed is False
+    assert outcome.decision.reason == REASON_SCHEMA_INVALID
+
+
+@pytest.mark.parametrize("field", ["role", "signature", "Subject", "on_behalf_of"])
+def test_an_approval_chain_entry_with_an_unnamed_field_is_refused(validate, decl, field):
+    chain = [{"subject": "system:approver-a"},
+             {"subject": "system:approver-b", field: UNNAMED_VALUE}]
+    outcome = decide(validate, decl, release(approval_chain=chain))
+    assert outcome.decision.allowed is False
+    assert outcome.decision.reason == REASON_SCHEMA_INVALID
+    assert UNNAMED_VALUE not in outcome.decision.detail
+
+
+def test_every_field_the_schema_names_still_passes_the_schema_together(validate, decl):
+    artifact = release(task="replace the feed horn", on_behalf_of="system:planner-a")
+    assert set(artifact) == set(_schema()["properties"])
+    assert validate(artifact) is None
+    # Whether this source may speak for another is a later step's question,
+    # so the gate is asked without that one field.
+    del artifact["on_behalf_of"]
+    outcome = decide(validate, decl, artifact)
+    assert outcome.decision.allowed is True
+    assert outcome.decision.reason == ADMIT
+
+
+def test_the_label_may_carry_properties_the_schema_does_not_list(validate, decl):
+    # The label is the one object left open: its properties belong to the
+    # label, and the gate compares the whole of it with the answered record's.
+    assert "additionalProperties" not in _schema()["properties"]["label"]
+    label = {"originator_nation": "ATL", "releasable_to": ["ATL", "BRV"]}
+    outcome = decide(validate, decl, release(label=label))
+    assert outcome.decision.allowed is True
+
+
+def test_the_schema_closes_the_release_and_the_chain_entry_and_nothing_else():
+    schema = _schema()
+    closed = []
+
+    def walk(node, where):
+        if isinstance(node, dict):
+            if node.get("additionalProperties") is False:
+                closed.append(where)
+            for key, child in node.items():
+                walk(child, f"{where}/{key}")
+        elif isinstance(node, list):
+            for i, child in enumerate(node):
+                walk(child, f"{where}/{i}")
+
+    walk(schema, "")
+    assert closed == ["", "/properties/approval_chain/items"]
+
+
 # --- schema accepts ---------------------------------------------------------
 
 @pytest.mark.parametrize("artifact", [
     pytest.param(release(task="replace the feed horn"), id="free-text-task"),
     pytest.param(release(task_refs=["task-class-a", "task-class-b"]), id="two-task_refs"),
-    pytest.param(release(note="x"), id="unknown-extra-field"),
     pytest.param(release(on_behalf_of=""), id="empty-on_behalf_of"),
 ])
 def test_schema_valid_release_is_admitted(validate, decl, artifact):
