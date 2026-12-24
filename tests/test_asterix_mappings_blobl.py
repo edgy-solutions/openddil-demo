@@ -261,8 +261,6 @@ CAT034_CASES = [
     ("tsv_degraded", _items(0, 0, 0, 1), D, None),
     ("ovl_rdp_only_key_present", _items(0, rdp=1), D, None),
     ("tsv_only_key_present", _items(0, tsv=1), D, None),
-    ("nogo_2_health_unset", _items(2, 1, 1, 1, 1), None, SCAN),
-    ("nogo_2_no_mode", _items(2), None, None),
     ("msgtyp_1_scan", _items(0, msgtyp=1), N, SCAN),
     ("msgtyp_2_scan", _items(0, msgtyp=2), N, SCAN),
     ("msgtyp_3_unset", _items(0, msgtyp=3), N, None),
@@ -299,6 +297,7 @@ def _drop034(items):
 
 NO_STATUS = "no_status"
 BAD_STATUS = "status_not_integer"
+OUT_OF_RANGE = "status_out_of_range"
 
 
 def _nogo(value):
@@ -347,6 +346,10 @@ CAT034_DROPS = [
     ("nogo_bool_false", _nogo(False), BAD_STATUS),
     ("nogo_object", _nogo({"v": 1}), BAD_STATUS),
     ("nogo_list", _nogo([1]), BAD_STATUS),
+    ("nogo_int_2", _nogo(2), OUT_OF_RANGE),
+    ("nogo_int_minus_1", _nogo(-1), OUT_OF_RANGE),
+    ("nogo_int_255", _nogo(255), OUT_OF_RANGE),
+    ("nogo_2_with_overload_flags", _items(2, 1, 1, 1, 1), OUT_OF_RANGE),
     ("both_missing_counts_as_source", {"050": {}}, NO_SRC),
 ]
 
@@ -394,28 +397,36 @@ def test_cat034_boolean_nogo_is_not_read_as_a_number(blobl, nogo):
     assert run.drop_logs == [f"asterix_cat034_mapping dropped category=34 reason={BAD_STATUS}"]
 
 
-@pytest.mark.parametrize("nogo,health", [(0, "HEALTH_STATE_NOMINAL"), (1, "HEALTH_STATE_FAULT"), (2, None)],
-                         ids=["int_0", "int_1", "int_2"])
+@pytest.mark.parametrize("nogo,health", [(0, "HEALTH_STATE_NOMINAL"), (1, "HEALTH_STATE_FAULT")],
+                         ids=["int_0", "int_1"])
 def test_cat034_integer_nogo_is_still_mapped(blobl, nogo, health):
-    # The new drop arm lets every integer through; 2 stays not understood,
-    # so its health is unset, as before.
     run = run_resource(blobl, CAT034_FILE, CAT034_LABEL, [env(34, _nogo(nogo))])
     assert run.counters == [] and run.drop_logs == []
     (out,) = run.records
-    expected = {"functional_mode": SCAN}
-    if health:
-        expected["health_state"] = health
-    assert out["operational_state"] == expected
+    assert out["operational_state"] == {"functional_mode": SCAN, "health_state": health}
+
+
+@pytest.mark.parametrize("nogo", [2, -1, 255], ids=["int_2", "int_minus_1", "int_255"])
+def test_cat034_integer_nogo_out_of_range_drops_the_whole_record(blobl, nogo):
+    # An integer the item does not define is dropped whole under its own
+    # reason, not kept with its health unset. Nothing from it is mapped, not
+    # even the functional mode.
+    run = run_resource(blobl, CAT034_FILE, CAT034_LABEL, [env(34, _nogo(nogo))])
+    assert run.records == []
+    assert run.counters == [1]
+    assert run.drop_logs == [f"asterix_cat034_mapping dropped category=34 reason={OUT_OF_RANGE}"]
 
 
 def test_cat034_counts_each_reason_apart(blobl):
-    envs = [env(34, _nogo("1"))] * 3 + [env(34, _no_nogo())] * 2 + [env(34, _items(0))]
+    envs = ([env(34, _nogo("1"))] * 3 + [env(34, _no_nogo())] * 2 + [env(34, _nogo(2))]
+            + [env(34, _items(0))])
     run = run_resource(blobl, CAT034_FILE, CAT034_LABEL, envs)
     assert len(run.records) == 1
-    assert sorted(run.counters) == [2, 3]
+    assert sorted(run.counters) == [1, 2, 3]
     assert sorted(run.drop_logs) == sorted(
         [f"asterix_cat034_mapping dropped category=34 reason={BAD_STATUS}"] * 3
-        + [f"asterix_cat034_mapping dropped category=34 reason={NO_STATUS}"] * 2)
+        + [f"asterix_cat034_mapping dropped category=34 reason={NO_STATUS}"] * 2
+        + [f"asterix_cat034_mapping dropped category=34 reason={OUT_OF_RANGE}"])
 
 
 @pytest.mark.parametrize("nogo", [True, False], ids=["bool_true", "bool_false"])
@@ -431,7 +442,7 @@ def test_cat034_boolean_nogo_gives_the_same_result_as_a_string(blobl, nogo):
 # DEBUG line naming the same category and reason, and a mapping arm that does
 # not repeat a drop condition.
 
-REASONS = {"48": {NO_SRC, NO_TN}, "34": {NO_SRC, NO_STATUS, BAD_STATUS}}
+REASONS = {"48": {NO_SRC, NO_TN}, "34": {NO_SRC, NO_STATUS, BAD_STATUS, OUT_OF_RANGE}}
 
 
 def _arms(filename, label):

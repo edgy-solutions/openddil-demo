@@ -10,6 +10,8 @@
 #   status_not_integer  I034/050 NOGO is present but not an integer (a string,
 #                 a boolean, a fraction, an object or a list): the whole record
 #                 is dropped, nothing from it is mapped
+#   status_out_of_range  I034/050 NOGO is an integer other than 0 or 1: the
+#                 whole record is dropped, nothing from it is mapped
 # No label takes a value from the record. The counter exists once this resource
 # is loaded and has dropped something; no config loads it today, and what
 # scrapes the Connect metrics endpoint is not stated here. A series that is
@@ -70,8 +72,24 @@ processor_resources:
               message: 'asterix_cat034_mapping dropped category=34 reason=status_not_integer'
           - mapping: 'root = deleted()'
 
+      # An integer NOGO other than 0 or 1 is not a status the item defines: the
+      # record is dropped whole under its own reason, not kept with its health
+      # unset. A boolean cannot reach here; the arm above has dropped it.
+      - check: 'this.items."050".NOGO != 0 && this.items."050".NOGO != 1'
+        processors:
+          - metric:
+              type: counter
+              name: asterix_ingress_dropped
+              labels:
+                category: "34"
+                reason: status_out_of_range
+          - log:
+              level: DEBUG
+              message: 'asterix_cat034_mapping dropped category=34 reason=status_out_of_range'
+          - mapping: 'root = deleted()'
+
       # Mapping arm: no check, so it takes whatever the drop arms let through.
-      # Source id and an integer NOGO are therefore known to be present here.
+      # Source id and a NOGO of 0 or 1 are therefore known to be present here.
       - processors:
           - mapping: |
               # =========================================================================
@@ -104,9 +122,9 @@ processor_resources:
               # NOGO = 1 is the source saying it is not fit to use: FAULT. Otherwise an
               # overload (radar data processor, transmitter) or a time-source problem
               # is impaired-but-working: DEGRADED. Only an explicit NOGO of 0 with no
-              # such flag is NOMINAL. The drop arms let only an integer NOGO reach
-              # here; an integer other than 0 or 1 is not understood, and an
-              # unrecognised value must never read as NOMINAL, so the field is unset.
+              # such flag is NOMINAL. The drop arms let only a NOGO of 0 or 1 reach
+              # here. The last case is a guard: an unrecognised value must never
+              # read as NOMINAL, so were one to arrive the field would be unset.
               # A missing overload or TSV key counts as 0.
               #
               # RDPC, RDPR and MSC are not used. Chain selection (RDPC) and a restart
