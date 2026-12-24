@@ -17,7 +17,8 @@
     "label": {
       "description": "The label's own properties are not listed here: the gate compares the whole label with the answered record's.",
       "type": "object",
-      "minProperties": 1
+      "minProperties": 1,
+      "additionalProperties": true
     },
     "on_behalf_of": {"type": "string"},
     "approval_chain": {

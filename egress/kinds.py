@@ -59,6 +59,70 @@ def load_kinds(directory: str | Path) -> dict[str, Callable[[Mapping], str | Non
     return validators
 
 
+# --- closed artifact kinds ----------------------------------------------------
+# A field the schema does not name is refused only where the schema closes
+# the object it sits in. The kind schemas come from a folder supplied at
+# deploy time, so the start checks that every object of an artifact kind
+# either closes its fields or says, in writing, that it is open.
+
+_SUBSCHEMA_MAPS = ("properties", "patternProperties", "$defs", "definitions",
+                   "dependentSchemas")
+_SUBSCHEMA_ONE = ("additionalProperties", "unevaluatedProperties", "items",
+                  "contains", "not", "if", "then", "else", "unevaluatedItems",
+                  "propertyNames")
+_SUBSCHEMA_LISTS = ("allOf", "anyOf", "oneOf", "prefixItems")
+
+
+def _escape(name: str) -> str:
+    return name.replace("~", "~0").replace("/", "~1")
+
+
+def _is_object_schema(node: Mapping) -> bool:
+    kind = node.get("type")
+    return (kind == "object" or (isinstance(kind, list) and "object" in kind)
+            or "properties" in node or "required" in node)
+
+
+def open_objects(schema: object) -> list[str]:
+    """The JSON pointers, inside `schema`, of each object schema that leaves
+    its fields open: it sets neither `additionalProperties` nor
+    `unevaluatedProperties` to false, and does not write
+    `"additionalProperties": true` to say it is open on purpose."""
+    found: list[str] = []
+
+    def walk(node: object, where: str) -> None:
+        if not isinstance(node, Mapping):
+            return
+        if _is_object_schema(node):
+            closed = (node.get("additionalProperties") is False
+                      or node.get("unevaluatedProperties") is False)
+            declared_open = node.get("additionalProperties") is True
+            if not closed and not declared_open:
+                found.append(where or "/")
+        for key in _SUBSCHEMA_MAPS:
+            children = node.get(key)
+            if isinstance(children, Mapping):
+                for name, child in children.items():
+                    walk(child, f"{where}/{key}/{_escape(str(name))}")
+        for key in _SUBSCHEMA_ONE:
+            if key in node:
+                walk(node[key], f"{where}/{key}")
+        for key in _SUBSCHEMA_LISTS:
+            children = node.get(key)
+            if isinstance(children, list):
+                for i, child in enumerate(children):
+                    walk(child, f"{where}/{key}/{i}")
+
+    walk(schema, "")
+    return found
+
+
+def open_objects_in_kind(directory: str | Path, kind: str) -> list[str]:
+    """`open_objects` of `<kind>.schema.json` in `directory`."""
+    path = Path(directory) / f"{kind}{SCHEMA_SUFFIX}"
+    return open_objects(json.loads(path.read_text(encoding="utf-8")))
+
+
 # --- declarations (ADR-0046, the assembler pass) -----------------------------
 # A kind's schema says what shape a record must be; its `x-openddil` block
 # says WHERE each field the assembler and the gate care about actually sits

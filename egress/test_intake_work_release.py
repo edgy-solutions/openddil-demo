@@ -306,9 +306,10 @@ def test_every_field_the_schema_names_still_passes_the_schema_together(validate,
 
 
 def test_the_label_may_carry_properties_the_schema_does_not_list(validate, decl):
-    # The label is the one object left open: its properties belong to the
-    # label, and the gate compares the whole of it with the answered record's.
-    assert "additionalProperties" not in _schema()["properties"]["label"]
+    # The label is the one object left open, and its schema says so: its
+    # properties belong to the label, and the gate compares the whole of it
+    # with the answered record's.
+    assert _schema()["properties"]["label"]["additionalProperties"] is True
     label = {"originator_nation": "ATL", "releasable_to": ["ATL", "BRV"]}
     outcome = decide(validate, decl, release(label=label))
     assert outcome.decision.allowed is True
