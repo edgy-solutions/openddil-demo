@@ -566,6 +566,79 @@ def test_the_check_command_names_a_stray_visible_file(tmp_path, name):
     assert str(info.value) in done.stdout
 
 
+
+class _ReachedTheBroker(Exception):
+    pass
+
+
+def _run_the_start(tmp_path, monkeypatch, rules_folder: Path) -> int:
+    """The intake's start, from its entry point, with one entry and the given
+    rules folder. It returns the start's exit code, or -1 once the start has
+    passed every check and makes its first broker call, which a stand-in
+    stops. No container and no port."""
+    import asyncio  # noqa: PLC0415
+    import json  # noqa: PLC0415
+
+    kinds = tmp_path / "kinds"
+    kinds.mkdir()
+    (kinds / "WorkRelease.schema.json").write_bytes(
+        (Path(intake.__file__).parent / "testdata" / "WorkRelease.schema.json").read_bytes())
+    (kinds / "EventR.schema.json").write_text(json.dumps({
+        "type": "object",
+        "x-openddil": {"key": "/ident", "label": "/audience"},
+        "properties": {"ident": {"type": "string"}, "audience": {"type": "object"}},
+    }), encoding="utf-8")
+    config = tmp_path / "intake.json"
+    config.write_text(json.dumps([{
+        "name": "releases",
+        "source_destination": "system:relay-a",
+        "kind": "WorkRelease",
+        "poll": {"url": "http://stand-in/artifacts", "interval_s": 5.0, "items_pointer": "/items"},
+        "answers": {"topic": "answers-topic", "kind": "EventR",
+                    "ref_pointer": "/answers_event", "id_pointer": "/ident"},
+        "approvers": {"array_pointer": "/approval_chain", "subject_field": "subject"},
+        "onward_topic": "work-releases",
+        "on_behalf_of_pointer": "/on_behalf_of",
+    }]), encoding="utf-8")
+    monkeypatch.setattr(intake, "CONFIG_PATH", str(config))
+    monkeypatch.setattr(intake, "KINDS_DIR", kinds)
+    monkeypatch.setattr(intake, "INTERLOCKS_DIR", str(rules_folder))
+    monkeypatch.setenv("POSTGRES_DSN", "postgres://stand-in/none")
+
+    def _no_broker(*_a, **_k):
+        raise _ReachedTheBroker
+
+    monkeypatch.setattr(intake, "require_topics", _no_broker)
+    try:
+        return asyncio.run(intake._main_async())
+    except _ReachedTheBroker:
+        return -1
+
+
+def test_the_start_goes_on_with_a_folder_of_rule_files(tmp_path, monkeypatch):
+    rules = tmp_path / "rules"
+    rules.mkdir()
+    write(rules, "variant-a.yaml", CHART)
+    write(rules, ".hidden-note", MARK)
+    assert _run_the_start(tmp_path, monkeypatch, rules) == -1
+
+
+@pytest.mark.parametrize("name", ["notes.txt", "variant-a.yaml.bak", "variant-a.yaml~", "README"])
+def test_the_start_stops_on_a_stray_visible_file(tmp_path, monkeypatch, caplog, name):
+    caplog.set_level(logging.DEBUG, logger="egress.intake")
+    rules = tmp_path / "rules"
+    rules.mkdir()
+    write(rules, "variant-a.yaml", CHART)
+    write(rules, name, MARK)
+    assert _run_the_start(tmp_path, monkeypatch, rules) == 2
+    errors = [r.getMessage() for r in _records(caplog, logging.ERROR)]
+    assert errors == [
+        f"FATAL: interlock rules failed to load: {name}: not a rule file (expected "
+        "<variant>.yaml); check the folder before the next start with: "
+        "python interlock.py <folder>"]
+    assert MARK not in caplog.text
+
+
 def test_the_check_command_refuses_a_repeated_task_class_without_its_name(tmp_path):
     write(tmp_path, "variant-a.yaml", one_rule(
         f"- task_ref: {MARK}\n  refuse_while: [emitting]\n"
