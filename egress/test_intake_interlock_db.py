@@ -1,10 +1,14 @@
 """Database test of `IntakeStore.read_asset_state`: its four statements run
 against a real Postgres, started here in a container and removed afterwards.
 
-Run: `python -m pytest egress/test_intake_interlock_db.py -q` from
-openddil-demo/. Skipped cleanly when docker (or asyncpg) is absent. With
-EGRESS_TEST_PG_DSN set, no container is started: that server is used, and the
-role must be allowed to create and drop a database.
+This file runs only when asked for by name, so a plain run of the egress
+tests never starts a container: it is skipped unless EGRESS_TEST_DB=1 or
+EGRESS_TEST_PG_DSN is set.
+
+Run: `EGRESS_TEST_DB=1 python -m pytest egress/test_intake_interlock_db.py -q`
+from openddil-demo/. With the switch on, it is skipped cleanly when docker (or
+asyncpg) is absent. With EGRESS_TEST_PG_DSN set, no container is started: that
+server is used, and the role must be allowed to create and drop a database.
 
 Every case runs on two sets of tables, each in a database of its own:
 
@@ -37,6 +41,12 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
+
+# Asked for by name, or not run: nothing below may start a container unless
+# one of these is set.
+if os.environ.get("EGRESS_TEST_DB") != "1" and not os.environ.get("EGRESS_TEST_PG_DSN"):
+    pytest.skip("the database test starts a Postgres container; set "
+                "EGRESS_TEST_DB=1 to run it", allow_module_level=True)
 
 asyncpg = pytest.importorskip("asyncpg")
 
