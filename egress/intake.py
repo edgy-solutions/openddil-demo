@@ -1526,7 +1526,9 @@ def startup_interlock_rules(
     try:
         rules = rules_from_env(directory)
     except RulesError as exc:
-        log.error("FATAL: interlock rules failed to load: %s", exc)
+        log.error(
+            "FATAL: interlock rules failed to load: %s; check the folder before the next "
+            "start with: python interlock.py <folder>", exc)
         return None
     if directory:
         log.info(

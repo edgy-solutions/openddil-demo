@@ -97,30 +97,66 @@ def _state(**over):
     return AssetState(**base)
 
 
-def test_same_task_ref_twice_keeps_both_rules_and_checks_their_union(tmp_path):
+def test_same_task_ref_twice_on_one_variant_is_refused(tmp_path):
+    # A class written twice is most likely a mistake: it is refused, never
+    # joined. The message gives both positions and not the class's name.
     write(tmp_path, "variant-a.yaml", one_rule(
-        "- task_ref: t\n  refuse_while: [launcher_raised]\n"
+        f"- task_ref: {MARK}\n  refuse_while: [launcher_raised]\n"
         "- task_ref: u\n  refuse_while: [round_in_flight]\n"
+        f"- task_ref: {MARK}\n  refuse_while: [emitting]\n"))
+    with pytest.raises(RulesError) as info:
+        load_rules(tmp_path)
+    assert str(info.value) == "variant-a.yaml: rule 2: 'task_ref' repeats rule 0's"
+    assert MARK not in str(info.value)
+
+
+def test_same_task_ref_with_the_same_states_twice_is_refused_too(tmp_path):
+    write(tmp_path, "variant-a.yaml", one_rule(
+        "- task_ref: t\n  refuse_while: [emitting]\n"
         "- task_ref: t\n  refuse_while: [emitting]\n"))
-    rules = load_rules(tmp_path)
-    # Both rules for the one task class are kept, in file order, each whole.
-    assert rules == {"variant-a": (
-        Rule("t", ("launcher_raised",)),
-        Rule("u", ("round_in_flight",)),
-        Rule("t", ("emitting",)))}
-    # Either rule's state refuses the task class; the other class's does not.
-    quiet = interlock.check(rules, _state(), "asset-1", ["t"], now=NOW)
-    assert quiet.reason is None
-    assert [c["state"] for c in quiet.record["checked_states"]] == ["emitting", "launcher_raised"]
-    first = interlock.check(rules, _state(launcher_raised=True), "asset-1", ["t"], now=NOW)
-    assert first.reason == interlock.REASON_INTERLOCK_CONFLICT
-    assert "launcher_raised=true" in first.detail and "emitting=true" not in first.detail
-    last = interlock.check(rules, _state(emitting=True), "asset-1", ["t"], now=NOW)
-    assert last.reason == interlock.REASON_INTERLOCK_CONFLICT
-    assert "emitting=true" in last.detail
-    other = interlock.check(
-        rules, _state(launches_in_flight=1, launches_in_flight_at=T1), "asset-1", ["t"], now=NOW)
-    assert other.reason is None
+    with pytest.raises(RulesError) as info:
+        load_rules(tmp_path)
+    assert str(info.value) == "variant-a.yaml: rule 1: 'task_ref' repeats rule 0's"
+
+
+def test_a_third_copy_is_named_against_the_first(tmp_path):
+    write(tmp_path, "variant-a.yaml", one_rule(
+        "- task_ref: s\n  refuse_while: [emitting]\n"
+        "- task_ref: t\n  refuse_while: [emitting]\n"
+        "- task_ref: u\n  refuse_while: [emitting]\n"
+        "- task_ref: t\n  refuse_while: [launcher_raised]\n"))
+    with pytest.raises(RulesError) as info:
+        load_rules(tmp_path)
+    assert str(info.value) == "variant-a.yaml: rule 3: 'task_ref' repeats rule 1's"
+
+
+def test_same_task_ref_on_two_variants_loads(tmp_path):
+    write(tmp_path, "variant-a.yaml", one_rule("- task_ref: t\n  refuse_while: [emitting]\n"))
+    write(tmp_path, "variant-b.yaml", one_rule(
+        "- task_ref: t\n  refuse_while: [launcher_raised]\n", "variant-b"))
+    assert load_rules(tmp_path) == {
+        "variant-a": (Rule("t", ("emitting",)),),
+        "variant-b": (Rule("t", ("launcher_raised",)),)}
+
+
+def test_task_refs_that_differ_only_in_case_or_spaces_are_two_classes(tmp_path):
+    # The loader compares the text as written, the way the check matches it.
+    write(tmp_path, "variant-a.yaml", one_rule(
+        "- task_ref: t\n  refuse_while: [emitting]\n"
+        "- task_ref: T\n  refuse_while: [emitting]\n"
+        "- task_ref: 't '\n  refuse_while: [emitting]\n"))
+    assert [r.task_ref for r in load_rules(tmp_path)["variant-a"]] == ["t", "T", "t "]
+
+
+def test_a_repeat_in_one_file_loads_nothing_from_the_others(tmp_path):
+    write(tmp_path, "variant-a.yaml", CHART)
+    write(tmp_path, "variant-b.yaml", one_rule(
+        "- task_ref: t\n  refuse_while: [emitting]\n"
+        "- task_ref: t\n  refuse_while: [round_unresolved]\n", "variant-b"))
+    with pytest.raises(RulesError) as info:
+        load_rules(tmp_path)
+    assert str(info.value) == "variant-b.yaml: rule 1: 'task_ref' repeats rule 0's"
+    assert intake.startup_interlock_rules(str(tmp_path), [make_entry()]) is None
 
 
 QUOTED = """\
@@ -275,6 +311,10 @@ REFUSALS = [
      R + f"refuse_while[0] is not one of {STATE_LIST}", False),
     ("repeated state", _rule("- task_ref: t\n  refuse_while: [emitting, emitting]\n"),
      R + "refuse_while[1] repeats an earlier entry", False),
+    ("repeated task_ref",
+     _rule(f"- task_ref: {MARK}\n  refuse_while: [emitting]\n"
+           f"- task_ref: {MARK}\n  refuse_while: [launcher_raised]\n"),
+     V + "rule 1: 'task_ref' repeats rule 0's", True),
 ]
 
 
@@ -370,7 +410,9 @@ def test_startup_bad_folder(tmp_path, caplog):
     assert intake.startup_interlock_rules(str(tmp_path), [make_entry()]) is None
     errors = _records(caplog, logging.ERROR)
     assert len(errors) == 1
-    assert errors[0].getMessage().startswith("FATAL: interlock rules failed to load: ")
+    assert errors[0].getMessage() == (
+        "FATAL: interlock rules failed to load: variant-a.yaml: 'rules' is missing; "
+        "check the folder before the next start with: python interlock.py <folder>")
 
 
 def _unreadable(path: Path) -> None:
@@ -419,7 +461,8 @@ def test_startup_unreadable_file_stops_the_start(tmp_path, caplog):
     assert got is None
     assert [r.getMessage() for r in _records(caplog, logging.ERROR)] == [
         "FATAL: interlock rules failed to load: "
-        "variant-b.yaml: cannot be read (PermissionError)"]
+        "variant-b.yaml: cannot be read (PermissionError); "
+        "check the folder before the next start with: python interlock.py <folder>"]
     assert MARK not in caplog.text
     assert not _records(caplog, logging.INFO)
 
@@ -466,3 +509,78 @@ def test_the_folder_comes_from_its_own_environment_variable(tmp_path):
         capture_output=True, text=True, timeout=60)
     assert given.returncode == 0, given.stderr[-300:]
     assert given.stdout.strip() == repr(str(tmp_path))
+
+
+
+# ---------------------------------------------------------------------------
+# The folder check an operator runs before a start.
+
+def _check(*argv: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [sys.executable, "-B", str(Path(__file__).parent / "interlock.py"), *argv],
+        capture_output=True, text=True, timeout=60, env={"PATH": os.environ.get("PATH", "")})
+
+
+def test_the_check_command_passes_a_folder_the_start_would_load(tmp_path):
+    write(tmp_path, "variant-a.yaml", CHART)
+    write(tmp_path, "variant-b.yaml", one_rule(
+        "- task_ref: task-x\n  refuse_while: [emitting]\n"
+        "- task_ref: task-z\n  refuse_while: [launcher_raised]\n", "variant-b"))
+    write(tmp_path, "variant-c.yaml", "variant: variant-c\nrules: []\n")
+    write(tmp_path, ".notes", "skipped")
+    before = sorted((p.name, p.read_bytes()) for p in tmp_path.iterdir())
+    done = _check(str(tmp_path))
+    assert (done.returncode, done.stdout, done.stderr) == (
+        0, "interlock rules ok: 3 variant(s), 4 rule(s)\n", "")
+    assert sorted((p.name, p.read_bytes()) for p in tmp_path.iterdir()) == before
+
+
+@pytest.mark.parametrize("name", ["notes.txt", "variant-a.yaml.bak", "variant-a.yaml~", "README"])
+def test_the_check_command_names_a_stray_visible_file(tmp_path, name):
+    write(tmp_path, "variant-a.yaml", CHART)
+    write(tmp_path, name, MARK)
+    done = _check(str(tmp_path))
+    assert (done.returncode, done.stdout, done.stderr) == (
+        1, f"interlock rules refused: {name}: not a rule file (expected <variant>.yaml)\n", "")
+    # The start stops on the same folder, with the same words.
+    with pytest.raises(RulesError) as info:
+        load_rules(tmp_path)
+    assert str(info.value) in done.stdout
+
+
+def test_the_check_command_refuses_a_repeated_task_class_without_its_name(tmp_path):
+    write(tmp_path, "variant-a.yaml", one_rule(
+        f"- task_ref: {MARK}\n  refuse_while: [emitting]\n"
+        f"- task_ref: {MARK}\n  refuse_while: [launcher_raised]\n"))
+    done = _check(str(tmp_path))
+    assert (done.returncode, done.stdout, done.stderr) == (
+        1, "interlock rules refused: variant-a.yaml: rule 1: 'task_ref' repeats rule 0's\n", "")
+
+
+def test_the_check_command_says_what_an_empty_folder_means(tmp_path):
+    done = _check(str(tmp_path))
+    assert done.returncode == 0 and done.stderr == ""
+    assert done.stdout == (
+        "interlock rules ok: 0 variant(s), 0 rule(s); with no rules, every release on an "
+        "entry with an interlock block is refused interlock_state_unknown\n")
+
+
+@pytest.mark.parametrize("argv", [(), ("",), ("a", "b")])
+def test_the_check_command_with_no_single_folder_prints_its_usage(argv):
+    done = _check(*argv)
+    assert (done.returncode, done.stdout, done.stderr) == (
+        2, "usage: python interlock.py <folder>\n", "")
+
+
+@pytest.mark.parametrize("make,message,plantable",
+                         [r[1:] for r in REFUSALS], ids=[r[0] for r in REFUSALS])
+def test_the_check_gives_every_refusal_the_start_gives(tmp_path, make, message, plantable):
+    folder = make(tmp_path)
+    assert interlock.check_folder([folder]) == (1, f"interlock rules refused: {message}")
+
+
+def test_the_check_and_the_start_call_one_loader():
+    # Neither has a second reading of the folder that could disagree with the other.
+    assert "load_rules(argv[0])" in inspect.getsource(interlock.check_folder)
+    assert "load_rules(value)" in inspect.getsource(interlock.rules_from_env)
+    assert "rules_from_env(directory)" in inspect.getsource(intake.startup_interlock_rules)

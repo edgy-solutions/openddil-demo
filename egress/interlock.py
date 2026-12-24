@@ -6,6 +6,8 @@ state declares a conflict with the work. The per-variant rules are an
 injected mapping. `check` reads no file and no database; the loader at the
 end of this module (`load_rules`, `rules_from_env`) is the only code here that
 touches the file system, and it reads the per-variant rule files only.
+`python interlock.py <folder>` runs that loader on a folder and says whether
+a start would load it.
 
 A release is checked only when every task class it declares has a rule on the
 asset's variant. One declared class with no rule refuses the whole release
@@ -325,6 +327,25 @@ def check(
 # ---------------------------------------------------------------------------
 # The rule loader. One file per variant, `<variant>.yaml`, in a folder named
 # by the deployment. No error message carries a value read from a file.
+#
+# For whoever keeps the folder:
+#
+#   - The folder is read once, when the intake starts. All files load or the
+#     intake does not start.
+#   - Every visible name in it must be a rule file, `<variant>.yaml`, whose
+#     `variant` equals the file's name. One stray visible file or folder (a
+#     note, an editor's backup, a copy named `variant-a.yaml.bak`) stops the
+#     start. Names that begin with a dot are skipped.
+#   - A task class may be written once per variant. A second rule for the same
+#     `task_ref` in one file is refused, not joined to the first.
+#   - Check the folder before a start, with the intake's own image and from the
+#     folder this module is in:
+#
+#         python interlock.py <folder>
+#
+#     It reads the folder exactly as the start does, changes nothing, prints
+#     one line, and exits 0 when the start would load the folder and 1 when
+#     the start would stop, naming the file and what is wrong with it.
 
 VARIANT_NAME = re.compile(r"^[A-Za-z0-9][-._A-Za-z0-9]*$")
 
@@ -430,7 +451,14 @@ def _load_file(directory: str | os.PathLike, name: str) -> tuple[str, tuple[Rule
     rules = doc["rules"]
     if not isinstance(rules, list):
         raise RulesError(f"{name}: 'rules' is a {_type(rules)}, not a list")
-    return stem, tuple(_parse_rule(name, i, raw) for i, raw in enumerate(rules))
+    parsed = tuple(_parse_rule(name, i, raw) for i, raw in enumerate(rules))
+    first: dict[str, int] = {}
+    for i, rule in enumerate(parsed):
+        if rule.task_ref in first:
+            raise RulesError(
+                f"{name}: rule {i}: 'task_ref' repeats rule {first[rule.task_ref]}'s")
+        first[rule.task_ref] = i
+    return stem, parsed
 
 
 def load_rules(directory: str | os.PathLike) -> dict[str, tuple[Rule, ...]]:
@@ -459,3 +487,30 @@ def rules_from_env(value: str | None) -> dict[str, tuple[Rule, ...]]:
     if value is None or value == "":
         return {}
     return load_rules(value)
+
+
+CHECK_USAGE = "usage: python interlock.py <folder>"
+
+
+def check_folder(argv: Sequence[str]) -> tuple[int, str]:
+    """The folder check an operator runs before a start: the exit status and the one line to
+    print. It calls the loader the start calls and nothing else."""
+    if len(argv) != 1 or not argv[0]:
+        return 2, CHECK_USAGE
+    try:
+        rules = load_rules(argv[0])
+    except RulesError as exc:
+        return 1, f"interlock rules refused: {exc}"
+    line = (f"interlock rules ok: {len(rules)} variant(s), "
+            f"{sum(len(v) for v in rules.values())} rule(s)")
+    if not rules:
+        line += ("; with no rules, every release on an entry with an interlock block is "
+                 "refused interlock_state_unknown")
+    return 0, line
+
+
+if __name__ == "__main__":
+    import sys
+    _status, _line = check_folder(sys.argv[1:])
+    print(_line)
+    raise SystemExit(_status)
