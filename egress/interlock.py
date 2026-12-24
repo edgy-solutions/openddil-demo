@@ -10,6 +10,12 @@ asset's variant. One declared class with no rule refuses the whole release
 with `interlock_no_rule`, whatever the stored state says: a class nobody
 wrote a rule for is not a class with nothing to check.
 
+What the check does not cover: a launch that was never recorded. The two
+round states are counts of stored rows, so a count of zero reads as "no
+round in flight" and "no round unresolved" although a round nobody recorded
+would look the same. Every record that evaluated a round state says so in
+`not_covered`.
+
 The interlock is a software permissive that reports declared conflicts with
 stored state; it is not a hazard control and must not be credited as one.
 A pass is not a statement that the work is safe. A record that is missing,
@@ -35,6 +41,12 @@ NOT_READ_DETAIL = "interlock_state_unknown: the asset's state was not read"
 _TELEMETRY = "telemetry_latest_state"
 _LAUNCH_SRC = "effector_launch.terminal_state"
 _MUNITION_SRC = "munition_track.terminal_state"
+
+ROUND_STATES = ("round_in_flight", "round_unresolved")
+GAP_UNRECORDED_LAUNCH = "unrecorded_launch"
+GAP_UNRECORDED_LAUNCH_MEANS = (
+    "a launch that was never recorded cannot be seen: a count of zero stored rows "
+    "reads as no round, and is not evidence that none was launched")
 
 
 @dataclass(frozen=True)
@@ -99,6 +111,9 @@ def _record(
     unknown_because: str | None, task_refs: list[str],
     unmatched: list[str] | None = None, checked: list[dict] | None = None,
 ) -> dict:
+    rounds = [c["state"] for c in checked or [] if c["state"] in ROUND_STATES]
+    not_covered = [{"gap": GAP_UNRECORDED_LAUNCH, "states": rounds,
+                    "means": GAP_UNRECORDED_LAUNCH_MEANS}] if rounds else []
     return {
         "asset_id": asset_id,
         "variant": (state.platform_variant or None) if state is not None else None,
@@ -108,6 +123,7 @@ def _record(
         "task_refs": task_refs,
         "unmatched_task_refs": unmatched or [],
         "checked_states": checked or [],
+        "not_covered": not_covered,
     }
 
 

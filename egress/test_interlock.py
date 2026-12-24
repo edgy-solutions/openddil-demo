@@ -25,7 +25,7 @@ T2 = datetime(2026, 12, 24, 3, 30, 0, tzinfo=timezone.utc)
 T1S, T2S = "2026-12-24T03:00:00Z", "2026-12-24T03:30:00Z"
 NOWS = "2026-12-24T04:00:00Z"
 RECORD_KEYS = ["asset_id", "variant", "reporting_status", "read_at", "unknown_because",
-               "task_refs", "unmatched_task_refs", "checked_states"]
+               "task_refs", "unmatched_task_refs", "checked_states", "not_covered"]
 
 
 def state(**kw) -> AssetState:
@@ -395,6 +395,55 @@ def test_record_key_order_and_json():
     assert rec["reporting_status"] == "reporting" and rec["read_at"] == NOWS
     assert list(rec["checked_states"][0]) == [
         "state", "value", "source", "observed_at", "result", "why"]
+
+
+# --- what the check does not cover -------------------------------------------
+
+UNRECORDED = "unrecorded_launch"
+
+
+def test_a_count_of_zero_reads_as_no_round_and_the_record_names_the_gap():
+    """Pins a known gap, not a guarantee: with no stored launch row the two
+    round states read clear and the release is admitted. A launch nobody
+    recorded would look the same, and the record says so."""
+    rules = rules_for(("task-1", ("round_in_flight", "round_unresolved")))
+    res = run(rules, state(launches_in_flight=0, munitions_in_flight=0, launches_unresolved=0))
+    assert res.reason is None
+    assert [(c["state"], c["value"], c["result"]) for c in res.record["checked_states"]] == [
+        ("round_in_flight", False, "clear"), ("round_unresolved", False, "clear")]
+    assert res.record["not_covered"] == [{
+        "gap": UNRECORDED, "states": ["round_in_flight", "round_unresolved"],
+        "means": interlock.GAP_UNRECORDED_LAUNCH_MEANS}]
+    assert "never recorded cannot be seen" in interlock.GAP_UNRECORDED_LAUNCH_MEANS
+    assert "not evidence" in interlock.GAP_UNRECORDED_LAUNCH_MEANS
+
+
+@pytest.mark.parametrize("named,kw", [
+    (("round_in_flight",), {}),
+    (("round_unresolved",), {}),
+    (("emitting", "round_in_flight"), {"launches_in_flight": 2, "launches_in_flight_at": T1}),
+    (("round_unresolved",), {"launches_unresolved": None}),
+])
+def test_the_gap_is_named_whenever_a_round_state_was_evaluated(named, kw):
+    """Clear, conflict or unknown: the gap goes with the round states that
+    were read, and names exactly those."""
+    res = run(rules_for(("task-1", named)), state(**kw))
+    gaps = res.record["not_covered"]
+    assert [g["gap"] for g in gaps] == [UNRECORDED]
+    assert gaps[0]["states"] == [n for n in named if n.startswith("round_")]
+
+
+def test_no_gap_is_named_when_no_round_state_was_evaluated():
+    for res in (run(rules_for(("task-1", ("emitting", "launcher_raised"))), state()),
+                run(ALL, None), run(ALL, state(reporting_status="stale")),
+                run(rules_for(("task-1", ("emitting",))), state(), refs=("task-9",))):
+        assert res.record["not_covered"] == []
+    assert not_read_record("asset-1", NOW)["not_covered"] == []
+
+
+def test_module_doc_names_the_gap():
+    assert "never recorded" in interlock.__doc__
+    assert "not_covered" in interlock.__doc__
 
 
 def test_not_read_record():
