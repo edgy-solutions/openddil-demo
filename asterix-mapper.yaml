@@ -1,0 +1,83 @@
+logger:
+  level: INFO
+  format: logfmt
+  add_timestamp: true
+
+http:
+  enabled: true
+  address: 0.0.0.0:4196
+
+# =============================================================================
+# ASTERIX Bronze -> Silver mapper (ADR-0030, stage 2)
+# =============================================================================
+# Stage 1 is asterix_ingestor.py in openddil-sensor-ingest: it decodes UDP
+# datagrams and writes one JSON record per ASTERIX record to
+# ingress-asterix-raw. This pipeline is stage 2: it reads that topic, picks the
+# mapping for the record's category, and writes the mapped record to the same
+# Silver topic as the DIS mapper (openddil-base-connect.yaml), raw-sensor-stream.
+#
+# A separate pipeline, not a case inside the DIS mapper, so a deployment that
+# runs no ASTERIX decoder runs no ASTERIX mapper, and the DIS mapper's consumer
+# group and lag stay its own.
+#
+# Only CAT062 has a mapping here. Any other category goes to ingress-dlq with
+# its category in the reason, so an unmapped category is seen, not dropped.
+# =============================================================================
+
+input:
+  kafka_franz:
+    seed_brokers: [ "${REDPANDA_BROKER:redpanda-edge-01:9092}" ]
+    topics: [ "ingress-asterix-raw" ]
+    consumer_group: "asterix-mapper"
+    start_from_oldest: true
+
+pipeline:
+  threads: 2
+  processors:
+    - try:
+      # The decoder publishes JSON bytes.
+      - mapping: |
+          root = if this.type() == "string" || this.type() == "bytes" {
+            this.parse_json()
+          } else {
+            this
+          }
+      - switch:
+          - check: 'this.asterix_category.or(-1) == 62'
+            processors:
+              - resource: "asterix_cat062_mapping"
+              - mapping: |
+                  meta asset_id = this.asset.asset_id
+              - protobuf:
+                  operator: from_json
+                  message: openddil.telemetry.v1.EntityTelemetryEvent
+                  import_paths: [ "/proto" ]
+
+          - check: ""
+            processors:
+              - mapping: |
+                  root = throw("no mapping for ASTERIX category %v".format(this.asterix_category.or("missing")))
+
+    - catch:
+      - log:
+          level: WARN
+          message: "ASTERIX mapping failure: ${! error() }"
+      - mapping: |
+          meta dlq_reason = error()
+          meta dlq_stage = "asterix_mapping_or_protobuf_encode"
+          meta is_dlq = "true"
+
+output:
+  switch:
+    cases:
+      - check: meta("is_dlq") == "true"
+        output:
+          kafka_franz:
+            topic: "ingress-dlq"
+            seed_brokers: [ "${REDPANDA_BROKER:redpanda-edge-01:9092}" ]
+      - output:
+          kafka_franz:
+            seed_brokers: [ "${REDPANDA_BROKER:redpanda-edge-01:9092}" ]
+            topic: "raw-sensor-stream"
+            key: '${! meta("asset_id") }'
+            max_in_flight: 64

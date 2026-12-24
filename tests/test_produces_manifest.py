@@ -11,8 +11,8 @@ Two kinds of producer ship from this repo to the chart.
    lists the chart passes (route `sink_topic`, assembler `output_topic`, intake `onward_topic`), so those sites
    read an attribute and carry `# produces: <manifest entry>` (entries separated by ';'). The second half of this
    file holds each annotation to the real config loader.
-2. Three Bento pipelines the chart mounts (image warpstreamlabs/bento): openddil-base-connect.yaml,
-   cm-intake.yaml, declaration-intake.yaml. They are config, so they are parsed: every output kafka /
+2. Four Bento pipelines the chart mounts (image warpstreamlabs/bento): openddil-base-connect.yaml,
+   asterix-mapper.yaml, cm-intake.yaml, declaration-intake.yaml. They are config, so they are parsed: every output kafka /
    kafka_franz topic, through switch / broker / fallback, must equal the key's topics. The other Bento files in
    this repo (relay*.yaml, relay-ingest.yaml) are compose-only: the chart never mounts
    them, so they are out of scope here.
@@ -270,6 +270,6 @@ def test_connect_pipeline_produces_exactly_its_manifest_key(key, filename):
     assert not msg, "\n".join(msg)
 
 
-def test_connect_keys_are_the_three_mounted_pipelines():
-    assert CONNECT == {"connect-edge": "openddil-base-connect.yaml", "cm-intake": "cm-intake.yaml",
-                       "declaration-intake": "declaration-intake.yaml"}
+def test_connect_keys_are_the_four_mounted_pipelines():
+    assert CONNECT == {"connect-edge": "openddil-base-connect.yaml", "asterix-mapper": "asterix-mapper.yaml",
+                       "cm-intake": "cm-intake.yaml", "declaration-intake": "declaration-intake.yaml"}
