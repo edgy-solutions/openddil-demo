@@ -63,14 +63,19 @@
 ## Rollout sequence
 
 **Standard 3-step deploy (mirror → OSS → overlay) covers everything.**
-No new manual steps for the sim. The pieces below run automatically:
+No new manual steps for the sim. One step is not automatic: the runtime
+bundle carries a migration only after a helm commit moves the stack's
+line in the lock. The pieces:
 
 * `openddil-logistics-sim` push → GHA `docker-build` workflow rebuilds
   and publishes `ghcr.io/edgy-solutions/openddil/logistics-sim:latest`.
 * `openddil-stack` push (this migration is already in the schema/
-  migrations directory) → `repository_dispatch` to openddil-helm →
-  helm rebuilds `runtime-bundle:latest` with the new migration baked
-  in.
+  migrations directory) → nothing rebuilds. The runtime bundle is built
+  from the source commits that openddil-helm's `bundle-sources.lock`
+  names. The migration reaches the bundle when a helm commit moves the
+  `stack` line in that lock to a commit that holds the migration. Then
+  helm's bundle workflow builds a new `runtime-bundle` (and `:latest`,
+  on master).
 * `mirror-to-artifactory.ps1` → captures both new digests into
   `values-pinned.yaml` (the `logisticsSim.image.digest` field plus
   the runtime-bundle digest the schema-init Job reads).
@@ -98,16 +103,17 @@ bash deploy.sh
 
 ### When the manual path IS needed
 
-If you're rolling out before CI has rebuilt the runtime-bundle (e.g.
-schema migration was just pushed and `openddil-helm`'s bundle-rebuild
-workflow hasn't completed yet), the schema-init Job will run against
+If you're rolling out before CI has built a runtime-bundle that carries
+the migration (e.g. the lock in `openddil-helm` doesn't yet name a stack
+commit holding the migration, or the bundle workflow hasn't finished after
+the helm commit that moved it), the schema-init Job will run against
 an old bundle that doesn't have the new migration, and the new table
 won't appear. Either:
 
-* Wait for the openddil-helm bundle-rebuild workflow to finish before
-  mirroring (check `gh run list` on openddil-helm; look for the most
-  recent `Build and publish runtime-bundle image` run to be green
-  AFTER the openddil-stack push that added the migration), or
+* Move the lock, and wait for the openddil-helm bundle workflow to finish
+  before mirroring (check `gh run list` on openddil-helm; look for a
+  `Build and publish runtime-bundle image` run to be green on the helm
+  commit that moved the `stack` line in `bundle-sources.lock`), or
 * Apply the migration manually as a one-shot:
   ```bash
   kubectl -n $NS exec -i sts/openddil-postgres-hq -- \
