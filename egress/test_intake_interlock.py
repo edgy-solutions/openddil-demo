@@ -481,6 +481,28 @@ def test_read_asset_state_statements_only_select_and_bind_the_id():
         assert args == ("asset-1; DROP",)
 
 
+def test_read_asset_state_statements_name_their_table_and_filter():
+    # A stand-in cannot run SQL, so this holds only each statement's shape:
+    # which table it reads and which rows it counts. Whether the statements
+    # run on a server is not shown by any test here.
+    conn = FakeConn([STATE_ROW, {"n": 0, "latest": None}, {"n": 0, "latest": None},
+                     {"n": 0, "latest": None}])
+    asyncio.run(IntakeStore("dsn").read_asset_state("asset-1", connect=_connect_to(conn)))
+    row_sql, launches_sql, munitions_sql, unresolved_sql = (
+        " ".join(sql.split()) for sql, _ in conn.calls)
+    assert row_sql.endswith("FROM telemetry_latest_state WHERE asset_id = $1")
+    for column in ("platform_variant", "reporting_status", "emitting", "emitting_at",
+                   "launcher_raised", "launcher_raised_at"):
+        assert column in row_sql
+    in_flight = "WHERE launcher_asset_id = $1 AND terminal_state IS NULL"
+    assert launches_sql.endswith("FROM effector_launch " + in_flight)
+    assert munitions_sql.endswith("FROM munition_track " + in_flight)
+    assert unresolved_sql.endswith(
+        "FROM effector_launch WHERE launcher_asset_id = $1 AND terminal_state = 'unresolved'")
+    for counted in (launches_sql, munitions_sql, unresolved_sql):
+        assert counted.startswith("SELECT count(*) AS n, max(updated_at) AS latest FROM ")
+
+
 @pytest.mark.parametrize("raise_at", [1, 3])
 def test_read_asset_state_closes_the_connection_when_a_select_raises(raise_at):
     conn = FakeConn([STATE_ROW, {"n": 0, "latest": None}, {"n": 0, "latest": None},
