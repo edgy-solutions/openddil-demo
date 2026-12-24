@@ -201,7 +201,8 @@ ROUTES = {
             "central and to an account with a declaration at the edge",
         ["test_probe_05_arrivals_fielding", "test_probe_05_arrivals_undeclared_list_follows_the_label_rule"]),
     ("GET", "/arrivals/summary"): _r(
-        LF, "counts only; fielding uses policy_predicate (pep.py:3593), telemetry is edge-scoped (pep.py:3589)",
+        LF, "counts only; fielding uses policy_predicate (pep.py:3593), telemetry is edge-scoped (pep.py:3589). "
+            "With hiding on the summary shows central every edge and an account only the edges it declared at",
         ["test_probe_05_arrivals_summary_counts"]),
     ("GET", "/region/fleet-summary"): _r(
         LF, "region_fleet_summary rows read with row_filter(viewer, table) composed into the where "
@@ -811,8 +812,9 @@ def _summary_counts(viewer):
     return edges.get(EDGE, {"undeclared": 0, "expected": 0, "overdue": 0})
 
 
-def test_probe_05_arrivals_summary_counts(rig):
+def test_probe_05_arrivals_summary_counts(rig, monkeypatch):
     """Counts with and without a BDR-only fielding row and undeclared assets; proves fielding counts are label-scoped, a BDR-labelled undeclared asset moves only the all-nations count, and an unlabelled one moves both."""
+    monkeypatch.setattr(sys.modules["pep"], "ASSET_EXISTENCE_HIDDEN", False)  # label filter, not hiding
     S.rows["asset_fielding"] = [
         dict(LABELS["ATL"], serial="SN-" + CANARY_ATL, fielded_to=EDGE,
              due_by="2000-01-01T00:00:00Z")]

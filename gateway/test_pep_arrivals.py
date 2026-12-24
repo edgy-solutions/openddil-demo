@@ -114,7 +114,8 @@ def _fake_shape(table, where, columns, default_key):
                 for r in state["telemetry"]]
     if table == "asset_declaration":
         rows = [r for r in state["declared"]
-                if where == "true" or f"'{r['asset_id']}'" in where or "edge_id" in where]
+                if where == "true" or f"'{r['asset_id']}'" in where or "edge_id" in where
+                or "declared_by" in where]
         m = re.search(r"declared_by = '([^']*)'", where)
         if m:
             rows = [r for r in rows if r.get("declared_by") == m.group(1)]
@@ -737,3 +738,106 @@ def test_load_baselines_reads_every_directory(env, monkeypatch, tmp_path):
     rooted = os.path.splitdrive(d2.as_posix())[1]
     monkeypatch.setattr(pep, "BASELINES_DIRS", f"{d1.as_posix()}:{rooted}")
     assert pep._load_baselines() == {"ALPHA": ["ALPHA-B1"], "BRAVO": ["BRAVO-B1"]}
+
+
+# --- the existence switch on the summary and in the decision record ----------
+SUMMARY = "/arrivals/summary"
+SUMMARY_REASON = "no declaration by this account at any edge"
+
+
+def _records(env, monkeypatch):
+    recs = []
+    monkeypatch.setattr(env[0], "record_decision", lambda **f: recs.append(f))
+    return recs
+
+
+def _central(env, monkeypatch):
+    pep = env[0]
+    # the policy set test_pep_declaration_read.py uses: supervisor is central
+    ps = pep._load_label_policy_set(str(Path(__file__).resolve().parent / "testdata"
+                                        / "policy-set-after.json"))
+    monkeypatch.setattr(pep, "DOOR_POLICIES", ps)
+    assert pep._declaration_central("supervisor")
+
+
+def test_a_listing_refusal_reaches_the_decision_record(pep_url, env, monkeypatch):
+    _hidden(env, monkeypatch)
+    recs = _records(env, monkeypatch)
+    state["declared"] = [OTHER]
+    status, body = _req(pep_url + URL, "op-atl")
+    assert status == 403
+    assert len(recs) == 1
+    rec = recs[0]
+    assert rec["outcome"] == "deny" and rec["cause"] == REASON
+    assert rec["subject"] == "op-atl" and rec["resource"] == "/arrivals"
+    assert body["reference"] == rec["decision_id"]
+    assert "dis:1:1:" not in json.dumps(rec) and "op-bdr" not in json.dumps(rec)
+
+
+def test_hiding_refuses_the_summary_to_an_account_with_no_declaration(
+        pep_url, env, monkeypatch, caplog):
+    _hidden(env, monkeypatch)
+    recs = _records(env, monkeypatch)
+    _summary_state()  # dis:9:9:2 declared at edge-a, by nobody named
+    status, body = _req(pep_url + SUMMARY, "op-atl")
+    assert status == 403
+    assert "edges" not in body and "dis:9:9" not in json.dumps(body)
+    assert len(recs) == 1
+    assert recs[0]["outcome"] == "deny" and recs[0]["cause"] == SUMMARY_REASON
+    assert recs[0]["subject"] == "op-atl" and recs[0]["resource"] == SUMMARY
+    lines = [r.getMessage() for r in caplog.records
+             if "ARRIVALS REFUSED subject=" in r.getMessage()]
+    assert len(lines) == 1 and SUMMARY_REASON in lines[0]
+    # only the account's own declarations were read, nothing counted
+    assert _tables() == ["asset_declaration"]
+    (where,) = [w for t, w, _c in state["shape_reads"]]
+    assert where == "declared_by = 'op-atl'"
+
+
+def test_hiding_shows_the_summary_only_for_the_edges_an_account_declared_at(
+        pep_url, env, monkeypatch):
+    _hidden(env, monkeypatch)
+    _summary_state()
+    state["declared"].append({"asset_id": "dis:9:9:5", "edge_id": "edge-b",
+                              "declared_by": "op-atl"})
+    status, body = _req(pep_url + SUMMARY, "op-atl")
+    assert status == 200
+    assert [e["edge_id"] for e in body["edges"]] == ["edge-b"]
+    # an account with no declaration at edge-b sees nothing there
+    status, _body = _req(pep_url + SUMMARY, "op-bdr")
+    assert status == 403
+
+
+def test_hiding_shows_a_central_role_every_edge(pep_url, env, monkeypatch):
+    _hidden(env, monkeypatch)
+    _central(env, monkeypatch)
+    _summary_state()
+    status, body = _req(pep_url + SUMMARY, "sup")
+    assert status == 200
+    assert [e["edge_id"] for e in body["edges"]] == ["edge-a", "edge-b"]
+    assert all("declared_by" not in w for t, w, _c in state["shape_reads"]
+               if t == "asset_declaration")
+
+
+def test_hiding_off_the_summary_shows_every_edge_to_any_known_account(
+        pep_url, env, monkeypatch):
+    monkeypatch.setattr(env[0], "ASSET_EXISTENCE_HIDDEN", False)
+    _summary_state()
+    status, body = _req(pep_url + SUMMARY, "op-atl")
+    assert status == 200
+    assert [e["edge_id"] for e in body["edges"]] == ["edge-a", "edge-b"]
+    assert all("declared_by" not in w for _t, w, _c in state["shape_reads"])
+
+
+def test_hiding_electric_down_on_the_summary_own_read_is_502(pep_url, env, monkeypatch):
+    _hidden(env, monkeypatch)
+    pep = env[0]
+
+    def down_on_own(table, where, columns, default_key):
+        if "declared_by" in where:
+            raise pep.ElectricUnavailable("down")
+        return _fake_shape(table, where, columns, default_key)
+
+    monkeypatch.setattr(pep, "_follow_shape", down_on_own)
+    status, _body = _req(pep_url + SUMMARY, "op-atl")
+    assert status == 502

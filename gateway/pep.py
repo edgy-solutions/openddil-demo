@@ -4789,7 +4789,16 @@ class Pep(BaseHTTPRequestHandler):
         role check and no arrivals-ownership check. Query parameters are
         ignored. Definitions match _handle_arrivals_get: a labelled undeclared
         row is counted only for a viewer whose nations may see it, an
-        unlabelled one for every viewer (ADR-0050 s5)."""
+        unlabelled one for every viewer (ADR-0050 s5).
+
+        With ASSET_EXISTENCE_HIDDEN on, the summary follows the listing's rule
+        edge by edge: a central role sees every edge, an account with its own
+        asset_declaration at an edge sees that edge and no other, and an
+        account with none is refused and the refusal recorded. Without this,
+        any known account could watch an edge's undeclared count fall as
+        others declare. At an edge it sees, an account's count still leaves
+        out assets others declared there: the listing's known gap, not
+        closed here."""
         path = parsed.path
         try:
             subject, _principal, _session = self._resolve_principal()
@@ -4808,6 +4817,23 @@ class Pep(BaseHTTPRequestHandler):
             return
         allowed = decision["allowed_nations"]
         viewer = _viewer(decision)
+        own_edges = None  # None: every edge
+        if ASSET_EXISTENCE_HIDDEN and not _declaration_central(decision["role"]):
+            try:
+                own = _follow_shape(
+                    "asset_declaration", _declared_by_clause(subject, decision["role"]),
+                    ["edge_id"], "")
+            except ElectricUnavailable as exc:
+                self._deny(f"electric unavailable: {exc}", subject=subject, resource=path,
+                           status=502)
+                return
+            own_edges = {r.get("edge_id") for r in own if r.get("edge_id") is not None}
+            if not own_edges:
+                reason = "no declaration by this account at any edge"
+                log.warning("ARRIVALS REFUSED subject=%s reason=%s", subject, reason)
+                self._deny(reason, subject=subject, resource=path, status=403,
+                           marker="ARRIVALS REFUSED")
+                return
         try:
             tel = _follow_shape("telemetry_latest_state", "true",
                                 ["asset_id", "edge_id", "originator_nation",
@@ -4851,7 +4877,8 @@ class Pep(BaseHTTPRequestHandler):
             due = _parse_ts(r.get("due_by"))
             if due is not None and due < now:
                 row["overdue"] += 1
-        body = {"edges": [counts[k] for k in sorted(counts)]}
+        body = {"edges": [counts[k] for k in sorted(counts)
+                          if own_edges is None or k in own_edges]}
         self._send(200, json.dumps(body).encode(), [("Content-Type", "application/json")])
 
     def _handle_region_combined(self, parsed, table: str, combine) -> None:
