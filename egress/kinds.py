@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Mapping
+from typing import Callable, Iterator, Mapping
 
 import jsonschema
 
@@ -68,9 +68,15 @@ def load_kinds(directory: str | Path) -> dict[str, Callable[[Mapping], str | Non
 _SUBSCHEMA_MAPS = ("properties", "patternProperties", "$defs", "definitions",
                    "dependentSchemas")
 _SUBSCHEMA_ONE = ("additionalProperties", "unevaluatedProperties", "items",
-                  "contains", "not", "if", "then", "else", "unevaluatedItems",
-                  "propertyNames")
-_SUBSCHEMA_LISTS = ("allOf", "anyOf", "oneOf", "prefixItems")
+                  "additionalItems", "contains", "not", "if", "then", "else",
+                  "unevaluatedItems", "propertyNames")
+_SUBSCHEMA_LISTS = ("allOf", "anyOf", "oneOf", "prefixItems", "items")
+# A schema with none of these, and no `type`, places no limit on the type of
+# its value, so it accepts any object. The applicators are left out because
+# each of their own subschemas is walked.
+_TYPE_LIMITS = ("type", "enum", "const", "$ref", "$dynamicRef", "allOf", "anyOf", "oneOf",
+                "then", "else")
+_REFS = ("$ref", "$dynamicRef")
 
 
 def _escape(name: str) -> str:
@@ -80,47 +86,77 @@ def _escape(name: str) -> str:
 def _is_object_schema(node: Mapping) -> bool:
     kind = node.get("type")
     return (kind == "object" or (isinstance(kind, list) and "object" in kind)
-            or "properties" in node or "required" in node)
+            or "properties" in node or "required" in node
+            or not any(key in node for key in _TYPE_LIMITS))
+
+
+def _subschemas(schema: object) -> Iterator[tuple[Mapping, str]]:
+    """Each subschema of `schema` that is an object, with its JSON pointer
+    (the root's is ""). An `items` list, the older tuple form, is walked
+    entry by entry."""
+
+    def walk(node: object, where: str) -> Iterator[tuple[Mapping, str]]:
+        if not isinstance(node, Mapping):
+            return
+        yield node, where
+        for key in _SUBSCHEMA_MAPS:
+            children = node.get(key)
+            if isinstance(children, Mapping):
+                for name, child in children.items():
+                    yield from walk(child, f"{where}/{key}/{_escape(str(name))}")
+        for key in _SUBSCHEMA_ONE:
+            if key in node:
+                yield from walk(node[key], f"{where}/{key}")
+        for key in _SUBSCHEMA_LISTS:
+            children = node.get(key)
+            if isinstance(children, list):
+                for i, child in enumerate(children):
+                    yield from walk(child, f"{where}/{key}/{i}")
+
+    yield from walk(schema, "")
 
 
 def open_objects(schema: object) -> list[str]:
     """The JSON pointers, inside `schema`, of each object schema that leaves
     its fields open: it sets neither `additionalProperties` nor
     `unevaluatedProperties` to false, and does not write
-    `"additionalProperties": true` to say it is open on purpose."""
+    `"additionalProperties": true` to say it is open on purpose. A schema
+    with no `type` (nor `enum`, `const`, a reference or an applicator)
+    accepts any object, and counts."""
     found: list[str] = []
-
-    def walk(node: object, where: str) -> None:
-        if not isinstance(node, Mapping):
-            return
+    for node, where in _subschemas(schema):
         if _is_object_schema(node):
             closed = (node.get("additionalProperties") is False
                       or node.get("unevaluatedProperties") is False)
             declared_open = node.get("additionalProperties") is True
             if not closed and not declared_open:
                 found.append(where or "/")
-        for key in _SUBSCHEMA_MAPS:
-            children = node.get(key)
-            if isinstance(children, Mapping):
-                for name, child in children.items():
-                    walk(child, f"{where}/{key}/{_escape(str(name))}")
-        for key in _SUBSCHEMA_ONE:
-            if key in node:
-                walk(node[key], f"{where}/{key}")
-        for key in _SUBSCHEMA_LISTS:
-            children = node.get(key)
-            if isinstance(children, list):
-                for i, child in enumerate(children):
-                    walk(child, f"{where}/{key}/{i}")
-
-    walk(schema, "")
     return found
+
+
+def outside_references(schema: object) -> list[str]:
+    """The JSON pointers, inside `schema`, of each subschema whose `$ref` or
+    `$dynamicRef` points outside the file: any reference that does not start
+    with `#`. What it points to is not in the file, so `open_objects` cannot
+    check it."""
+    return [where or "/" for node, where in _subschemas(schema)
+            if any(isinstance(node.get(key), str) and not node[key].startswith("#")
+                   for key in _REFS)]
 
 
 def open_objects_in_kind(directory: str | Path, kind: str) -> list[str]:
     """`open_objects` of `<kind>.schema.json` in `directory`."""
+    return open_objects(_read_kind(directory, kind))
+
+
+def outside_references_in_kind(directory: str | Path, kind: str) -> list[str]:
+    """`outside_references` of `<kind>.schema.json` in `directory`."""
+    return outside_references(_read_kind(directory, kind))
+
+
+def _read_kind(directory: str | Path, kind: str) -> object:
     path = Path(directory) / f"{kind}{SCHEMA_SUFFIX}"
-    return open_objects(json.loads(path.read_text(encoding="utf-8")))
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
 # --- declarations (ADR-0046, the assembler pass) -----------------------------

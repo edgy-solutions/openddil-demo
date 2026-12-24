@@ -1301,7 +1301,8 @@ async def _run_entry_forever(
 async def _main_async() -> int:
     from confluent_kafka import Consumer  # noqa: PLC0415
 
-    from kinds import load_declarations, load_kinds, open_objects_in_kind  # noqa: PLC0415
+    from kinds import (  # noqa: PLC0415
+        load_declarations, load_kinds, open_objects_in_kind, outside_references_in_kind)
 
     if not CONFIG_PATH:
         log.error("FATAL: OPENDDIL_EGRESS_INTAKE_CONFIG is not set")
@@ -1331,7 +1332,16 @@ async def _main_async() -> int:
         # A field the kind does not name is refused only where its schema
         # closes the object; the folder is supplied at deploy time, so the
         # start checks it. The kind an entry answers is another service's
-        # record and is not checked here.
+        # record and is not checked here. A reference outside the file names
+        # a schema the start does not hold, so it cannot be checked.
+        outside = outside_references_in_kind(KINDS_DIR, entry.kind)
+        if outside:
+            log.error(
+                "FATAL: entry %r: kind %r refers outside its file at %s; the start "
+                "cannot check what it does not hold, so the referenced schema must "
+                "be written into the file",
+                entry.name, entry.kind, ", ".join(outside))
+            return 2
         opened = open_objects_in_kind(KINDS_DIR, entry.kind)
         if opened:
             log.error(
