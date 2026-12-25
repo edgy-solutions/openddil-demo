@@ -1,6 +1,7 @@
 // useFleetAssets — every asset the pipeline has seen telemetry for.
 // Backs the fleet picker / asset list. Source: telemetry_latest_state.
 import { num, sqlLiteral, useTableShape, type ShapeResult } from './electric';
+import { LATEST_STATE_COLUMNS } from './latestStateColumns';
 import type { OperationalState } from './useTelemetryLatest';
 import { ecefToWgs84 } from '../lib/geoProjection';
 import { normalizePosture, type PostureStatus } from '../lib/posture';
@@ -138,7 +139,7 @@ function mapFleetAsset(row: Record<string, any>): FleetAsset {
 }
 
 export function useFleetAssets(): ShapeResult<FleetAsset> {
-  return useTableShape('telemetry_latest_state', mapFleetAsset);
+  return useTableShape('telemetry_latest_state', mapFleetAsset, { columns: LATEST_STATE_COLUMNS });
 }
 
 // Phase 6c.1: region-scoped variant for the Regional view's pulldown.
@@ -226,7 +227,10 @@ export function useFleetAssetsForTier(
   const where = scope && scope.value
     ? `${scope.column} = ${sqlLiteral(scope.value)}`
     : undefined;
-  return useTableShape('telemetry_latest_state', mapFleetAsset, { where });
+  return useTableShape('telemetry_latest_state', mapFleetAsset, {
+    where,
+    columns: LATEST_STATE_COLUMNS,
+  });
 }
 
 /** Leaf-tier scope. Thin wrapper, kept so the collapse changed no call site.

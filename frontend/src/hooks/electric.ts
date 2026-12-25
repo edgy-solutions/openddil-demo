@@ -79,6 +79,11 @@ interface TableShapeOptions {
    * Electric's subset snapshot params.
    */
   fromNow?: boolean;
+  /**
+   * The columns Electric sends, and no others. Unset sends every column of
+   * the table, including any column added to it later.
+   */
+  columns?: readonly string[];
 }
 
 /**
@@ -97,6 +102,10 @@ export function useTableShape<T>(
       table,
       ...COMPACTION_PARAMS,
       ...(opts.where ? { where: opts.where } : {}),
+      // The client's type asks for an array, which it would quote and join.
+      // A plain joined list is the form the element shape sends, and the
+      // client passes a string through unchanged.
+      ...(opts.columns ? { columns: opts.columns.join(',') as never } : {}),
     },
     // log is a top-level stream option; a params.log is ignored by the client.
     ...(fromNow ? { log: 'changes_only' as const, offset: 'now' as const } : {}),

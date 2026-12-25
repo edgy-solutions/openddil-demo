@@ -6,6 +6,7 @@
 // { value, unit } objects (ADR-0013) — consumers read `.value` for the
 // number and `.unit` for the label.
 import { num, useTableShape, sqlLiteral, type ShapeResult } from './electric';
+import { LATEST_STATE_COLUMNS } from './latestStateColumns';
 import { normalizePosture, type PostureStatus } from '../lib/posture';
 
 /** A Quantity proto leaf: { value, unit }. */
@@ -92,5 +93,6 @@ function mapTelemetry(row: Record<string, any>): TelemetryLatest {
 export function useTelemetryLatest(assetId: string): ShapeResult<TelemetryLatest> {
   return useTableShape('telemetry_latest_state', mapTelemetry, {
     where: `asset_id = ${sqlLiteral(assetId)}`,
+    columns: LATEST_STATE_COLUMNS,
   });
 }
