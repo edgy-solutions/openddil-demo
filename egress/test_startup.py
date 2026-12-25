@@ -16,7 +16,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from startup import require_tables, require_topics, store_dsn_from_env  # noqa: E402
+from startup import require_columns, require_tables, require_topics, store_dsn_from_env  # noqa: E402
 
 
 # --- require_topics -----------------------------------------------------
@@ -155,6 +155,90 @@ def test_require_tables_empty_list_proceeds():
     asyncio.run(require_tables(
         "postgres://stand-in", [], connect=_unreachable_connect(),
     ))  # nothing wanted, nothing checked
+
+
+# --- require_columns ------------------------------------------------------
+
+
+class _ColumnsConn:
+    def __init__(self, columns: dict[str, set[str]], queries: list[str] | None = None) -> None:
+        self._columns = columns
+        self._queries = queries
+        self.closed = False
+
+    async def fetch(self, query: str, table: str) -> list[dict]:
+        if self._queries is not None:
+            self._queries.append(query)
+        return [{"column_name": c} for c in sorted(self._columns.get(table, set()))]
+
+    async def close(self) -> None:
+        self.closed = True
+
+
+def _columns_connect(columns: dict[str, set[str]], queries: list[str] | None = None):
+    async def connect(dsn: str) -> _ColumnsConn:
+        return _ColumnsConn(columns, queries)
+    return connect
+
+
+def test_require_columns_all_present_proceeds():
+    asyncio.run(require_columns(
+        "postgres://stand-in", {"table_a": ["c1", "c2"]},
+        connect=_columns_connect({"table_a": {"c1", "c2", "c3"}}),
+    ))  # must not raise/exit
+
+
+def test_require_columns_missing_column_exits_3_and_names_it(caplog):
+    with pytest.raises(SystemExit) as exc_info:
+        asyncio.run(require_columns(
+            "postgres://stand-in", {"table_a": ["c1", "c9"]},
+            connect=_columns_connect({"table_a": {"c1"}}),
+        ))
+    assert exc_info.value.code == 3
+    lines = [r.message for r in caplog.records if "STARTUP_REFUSED" in r.message]
+    assert lines == ["STARTUP_REFUSED missing_column table_a c9"]
+
+
+def test_require_columns_missing_table_counts_as_missing_columns():
+    with pytest.raises(SystemExit) as exc_info:
+        asyncio.run(require_columns(
+            "postgres://stand-in", {"ghost": ["c1"]}, connect=_columns_connect({}),
+        ))
+    assert exc_info.value.code == 3
+
+
+def test_require_columns_resolves_the_table_as_require_tables_does():
+    # A stand-in cannot run SQL, so this only holds the statement's shape: the
+    # table is resolved by `to_regclass`, the way `require_tables` resolves it,
+    # and never by a schema name the search path may not put first.
+    queries: list[str] = []
+    asyncio.run(require_columns(
+        "postgres://stand-in", {"table_a": ["c1"], "table_b": ["c2"]},
+        connect=_columns_connect({"table_a": {"c1"}, "table_b": {"c2"}}, queries),
+    ))
+    assert len(queries) == 2
+    for query in queries:
+        assert "to_regclass($1)" in query
+        assert "current_schema" not in query
+        assert query.lstrip().upper().startswith("SELECT")
+
+
+def test_require_columns_empty_mapping_makes_no_connection():
+    asyncio.run(require_columns(
+        "postgres://stand-in", {}, connect=_unreachable_connect(),
+    ))  # nothing wanted, nothing connected
+
+
+def test_require_columns_unreachable_postgres_exits_3(caplog):
+    with pytest.raises(SystemExit) as exc_info:
+        asyncio.run(require_columns(
+            "postgres://stand-in", {"table_a": ["c1"]}, connect=_unreachable_connect(),
+        ))
+    assert exc_info.value.code == 3
+    assert any(
+        r.message.startswith("STARTUP_REFUSED unreachable postgres")
+        for r in caplog.records
+    )
 
 
 # --- store_dsn_from_env: PG* environment first, DSN only as compose fallback

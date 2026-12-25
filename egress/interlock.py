@@ -1,0 +1,316 @@
+"""interlock.py — the release interlock check (ADR-0052, section 2).
+
+For a kind that releases physical work, `intake.decide_artifact` asks this
+module, after its ordinary steps have passed, whether the asset's stored
+state declares a conflict with the work. The per-variant rules are an
+injected mapping; this module reads no file and no database.
+
+A release is checked only when every task class it declares has a rule on the
+asset's variant. One declared class with no rule refuses the whole release
+with `interlock_no_rule`, whatever the stored state says: a class nobody
+wrote a rule for is not a class with nothing to check.
+
+What the check does not cover: a launch that was never recorded. The two
+round states are counts of stored rows, so a count of zero reads as "no
+round in flight" and "no round unresolved" although a round nobody recorded
+would look the same. Every record that evaluated a round state says so in
+`not_covered`.
+
+The interlock is a software permissive that reports declared conflicts with
+stored state; it is not a hazard control and must not be credited as one.
+A pass is not a statement that the work is safe. A record that is missing,
+stale or unreadable is "unknown", never "clear".
+
+Pure: standard library only, no I/O, and no value is logged.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import Any, Mapping, Sequence
+
+STATES = ("emitting", "launcher_raised", "round_in_flight", "round_unresolved")
+
+REASON_INTERLOCK_CONFLICT = "interlock_conflict"
+REASON_INTERLOCK_STATE_UNKNOWN = "interlock_state_unknown"
+REASON_INTERLOCK_NO_RULE = "interlock_no_rule"
+REPORTING = "reporting"
+
+NOT_READ_DETAIL = "interlock_state_unknown: the asset's state was not read"
+
+_TELEMETRY = "telemetry_latest_state"
+_LAUNCH_SRC = "effector_launch.terminal_state"
+_MUNITION_SRC = "munition_track.terminal_state"
+
+ROUND_STATES = ("round_in_flight", "round_unresolved")
+GAP_UNRECORDED_LAUNCH = "unrecorded_launch"
+GAP_UNRECORDED_LAUNCH_MEANS = (
+    "a launch that was never recorded cannot be seen: a count of zero stored rows "
+    "reads as no round, and is not evidence that none was launched")
+
+
+@dataclass(frozen=True)
+class Rule:
+    task_ref: str
+    refuse_while: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.task_ref, str) or not self.task_ref:
+            raise ValueError("Rule.task_ref must be a non-empty string")
+        if not isinstance(self.refuse_while, (tuple, list)) or not self.refuse_while:
+            raise ValueError("Rule.refuse_while must name at least one state")
+        seen: set[str] = set()
+        for name in self.refuse_while:
+            if name not in STATES:
+                raise ValueError(f"Rule.refuse_while names an unknown state {name!r}")
+            if name in seen:
+                raise ValueError(f"Rule.refuse_while repeats state {name!r}")
+            seen.add(name)
+
+
+@dataclass(frozen=True)
+class AssetState:
+    platform_variant: str | None
+    reporting_status: str | None
+    emitting: bool | None
+    emitting_at: datetime | None
+    launcher_raised: bool | None
+    launcher_raised_at: datetime | None
+    launches_in_flight: int
+    launches_in_flight_at: datetime | None
+    munitions_in_flight: int
+    munitions_in_flight_at: datetime | None
+    launches_unresolved: int
+    launches_unresolved_at: datetime | None
+
+
+@dataclass(frozen=True)
+class InterlockResult:
+    reason: str | None
+    detail: str
+    record: dict
+
+
+def _fmt(when: datetime | None) -> str | None:
+    if when is None:
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    return when.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _valid_task_refs(task_refs: object) -> list[str] | None:
+    if (isinstance(task_refs, list) and task_refs
+            and all(isinstance(t, str) and t for t in task_refs)):
+        return list(task_refs)
+    return None
+
+
+def _record(
+    asset_id: str | None, state: AssetState | None, now: datetime, *,
+    unknown_because: str | None, task_refs: list[str],
+    unmatched: list[str] | None = None, checked: list[dict] | None = None,
+) -> dict:
+    rounds = [c["state"] for c in checked or [] if c["state"] in ROUND_STATES]
+    not_covered = [{"gap": GAP_UNRECORDED_LAUNCH, "states": rounds,
+                    "means": GAP_UNRECORDED_LAUNCH_MEANS}] if rounds else []
+    return {
+        "asset_id": asset_id,
+        "variant": (state.platform_variant or None) if state is not None else None,
+        "reporting_status": (state.reporting_status or None) if state is not None else None,
+        "read_at": _fmt(now),
+        "unknown_because": unknown_because,
+        "task_refs": task_refs,
+        "unmatched_task_refs": unmatched or [],
+        "checked_states": checked or [],
+        "not_covered": not_covered,
+    }
+
+
+def not_read_record(asset_id: object, now: datetime) -> dict:
+    """The record for a caller that never read the asset's state."""
+    ident = asset_id if isinstance(asset_id, str) and asset_id else None
+    return _record(ident, None, now, unknown_because="not_read", task_refs=[])
+
+
+def _telemetry_state(name: str, value: bool | None, at: datetime | None) -> dict:
+    entry: dict[str, Any] = {
+        "state": name, "value": value, "source": f"{_TELEMETRY}.{name}",
+        "observed_at": _fmt(at), "result": "clear", "why": None,
+    }
+    # A stored safety state never expires, so it is shown only with its
+    # stored time. A value with no time beside it is not shown, true or
+    # false: it reads as not reported, and the record keeps no value.
+    if value is None:
+        entry["result"] = "unknown"
+        entry["why"] = "never observed"
+    elif at is None:
+        entry["value"] = None
+        entry["result"] = "unknown"
+        entry["why"] = "stored with no time, value not shown"
+    elif value is True:
+        entry["result"] = "conflict"
+    return entry
+
+
+def _round_state(name: str, state: AssetState, now: datetime) -> dict:
+    if name == "round_in_flight":
+        counts = [(state.launches_in_flight, state.launches_in_flight_at, _LAUNCH_SRC),
+                  (state.munitions_in_flight, state.munitions_in_flight_at, _MUNITION_SRC)]
+    else:
+        counts = [(state.launches_unresolved, state.launches_unresolved_at, _LAUNCH_SRC)]
+    open_ = [c for c in counts if _count_ok(c[0]) and c[0] > 0]
+    if name == "round_in_flight":
+        used = open_ if len(open_) == 1 else counts
+        source = " and ".join(c[2] for c in used)
+    else:
+        source = _LAUNCH_SRC
+    entry: dict[str, Any] = {
+        "state": name, "value": None, "source": source,
+        "observed_at": None, "result": "unknown", "why": "count unreadable",
+    }
+    if not open_ and any(not _count_ok(c[0]) for c in counts):
+        return entry
+    if open_:
+        times = [c[1] for c in open_ if c[1] is not None]
+        entry.update(
+            value=True, result="conflict", why=None,
+            observed_at=_fmt(max(times, key=_as_utc)) if times else None)
+    else:
+        entry.update(value=False, result="clear", why=None, observed_at=_fmt(now))
+    return entry
+
+
+def _count_ok(n: object) -> bool:
+    return isinstance(n, int) and not isinstance(n, bool) and n >= 0
+
+
+def _as_utc(when: datetime) -> datetime:
+    return when.replace(tzinfo=timezone.utc) if when.tzinfo is None else when
+
+
+def _evaluate(name: str, state: AssetState, now: datetime) -> dict:
+    if name == "emitting":
+        return _telemetry_state(name, state.emitting, state.emitting_at)
+    if name == "launcher_raised":
+        return _telemetry_state(name, state.launcher_raised, state.launcher_raised_at)
+    return _round_state(name, state, now)
+
+
+def _age(at: datetime, now: datetime) -> str:
+    seconds = int((_as_utc(now) - _as_utc(at)).total_seconds())
+    if seconds < 0:
+        return f"{-seconds} s after the read"
+    return f"{seconds} s before the read"
+
+
+def _stale_clause(name: str, value: bool | None, at: datetime | None, now: datetime) -> str:
+    """One stored telemetry state of a stale record, with its stored time
+    and its age at the read. A value with no time beside it is not shown."""
+    if value is None:
+        return f"{name} never observed"
+    if at is None:
+        return f"{name} stored with no time, value not shown"
+    shown = "true" if value is True else "false"
+    return f"{name}={shown} (observed {_fmt(at)}, {_age(at, now)})"
+
+
+def _unknown(because: str, detail: str, asset_id: str | None,
+             state: AssetState | None, task_refs: list[str], now: datetime) -> InterlockResult:
+    return InterlockResult(
+        REASON_INTERLOCK_STATE_UNKNOWN, detail,
+        _record(asset_id, state, now, unknown_because=because, task_refs=task_refs))
+
+
+def check(
+    rules: Mapping[str, Sequence[Rule]], state: AssetState | None,
+    asset_id: object, task_refs: object, *, now: datetime,
+) -> InterlockResult:
+    """Compare the asset's stored state with the variant's rules for the
+    artifact's declared task classes. See the module doc: a pass is not a
+    statement that the work is safe."""
+    ident = asset_id if isinstance(asset_id, str) and asset_id else None
+    refs = _valid_task_refs(task_refs)
+    good_refs = refs or []
+
+    if ident is None:
+        return _unknown("no_asset", "interlock_state_unknown: the artifact names no asset",
+                        None, state, good_refs, now)
+    if refs is None:
+        return _unknown(
+            "no_task_refs", "interlock_state_unknown: the artifact declares no task class",
+            ident, state, [], now)
+    if state is None:
+        return _unknown(
+            "never_observed",
+            "interlock_state_unknown: the asset was never observed "
+            "(no telemetry_latest_state row)", ident, state, refs, now)
+    if state.reporting_status != REPORTING:
+        shown = state.reporting_status if state.reporting_status is not None else "null"
+        stored = "; ".join((
+            _stale_clause("emitting", state.emitting, state.emitting_at, now),
+            _stale_clause("launcher_raised", state.launcher_raised,
+                          state.launcher_raised_at, now)))
+        return _unknown(
+            "stale",
+            "interlock_state_unknown: the stored record is stale "
+            f"(telemetry_latest_state.reporting_status={shown}); "
+            f"stored values, not used: {stored}", ident, state, refs, now)
+    variant = state.platform_variant
+    if not variant:
+        return _unknown(
+            "variant_not_recorded",
+            "interlock_state_unknown: the asset's variant is not recorded",
+            ident, state, refs, now)
+    variant_rules = rules.get(variant) if variant in rules else None
+    if not variant_rules:
+        return _unknown(
+            "no_rules", f"interlock_state_unknown: no rules for variant {variant}",
+            ident, state, refs, now)
+
+    to_check: set[str] = set()
+    unmatched: list[str] = []
+    for ref in refs:
+        matched = [r for r in variant_rules if r.task_ref == ref]
+        if not matched:
+            unmatched.append(ref)
+        for rule in matched:
+            to_check.update(rule.refuse_while)
+
+    checked = [_evaluate(name, state, now) for name in STATES if name in to_check]
+    record = _record(ident, state, now, unknown_because=None, task_refs=refs,
+                     unmatched=unmatched, checked=checked)
+    conflicts = [c for c in checked if c["result"] == "conflict"]
+    unknowns = [c for c in checked if c["result"] == "unknown"]
+    conflict_clauses = "; ".join(
+        f"{c['state']}=true ({c['source']}, observed {c['observed_at'] or 'time unknown'})"
+        for c in conflicts)
+    unknown_names = ", ".join(f"{u['state']} ({u['why']})" for u in unknowns)
+
+    if unmatched:
+        # The detail gives counts only: the class names are the artifact's own
+        # text and are in the record's `unmatched_task_refs`.
+        detail = (
+            f"{REASON_INTERLOCK_NO_RULE}: variant {variant} has no rule for "
+            f"{len(unmatched)} of the {len(refs)} declared task classes "
+            "(named in unmatched_task_refs); a release is refused unless every "
+            "declared task class has a rule")
+        if conflicts:
+            detail += f"; on the classes with a rule: {conflict_clauses}"
+        if unknowns:
+            detail += f"; unknown: {unknown_names}"
+        return InterlockResult(REASON_INTERLOCK_NO_RULE, detail, record)
+
+    if conflicts:
+        detail = f"{REASON_INTERLOCK_CONFLICT}: {conflict_clauses}"
+        if unknowns:
+            detail += f"; unknown: {unknown_names}"
+        return InterlockResult(REASON_INTERLOCK_CONFLICT, detail, record)
+    if unknowns:
+        clauses = "; ".join(f"{u['state']} ({u['why']}; {u['source']})" for u in unknowns)
+        return InterlockResult(
+            REASON_INTERLOCK_STATE_UNKNOWN,
+            f"{REASON_INTERLOCK_STATE_UNKNOWN}: {clauses}", record)
+    return InterlockResult(
+        None, f"no declared conflict at {_fmt(now)}; not a statement that the work is safe",
+        record)
