@@ -1700,6 +1700,15 @@ EXERCISE_STATUS_TIMEOUT_S = 5.0
 EXERCISE_OP_TIMEOUT_S = 30.0
 
 
+def _role_shape(role) -> str:
+    """What a log line says about a role that is not text: its type, and the
+    length of a list or a mapping. Never the content."""
+    shape = type(role).__name__
+    if isinstance(role, (list, dict)):
+        shape += f" of length {len(role)}"
+    return shape
+
+
 def _parse_roles_csv(raw: str) -> frozenset:
     return frozenset(r.strip() for r in raw.split(",") if r.strip())
 
@@ -3894,10 +3903,22 @@ class Pep(BaseHTTPRequestHandler):
                           fault_code=fault_code_hint)
             return
 
-        # 2. role gate, fail closed.
+        # 2. role gate, fail closed. The cause is the same for every role
+        # refused here and names none: the role goes to this process's log
+        # only. A role that is not text cannot be looked up in the list at
+        # all, so it is refused first, like any role outside the list, and
+        # its line gives the type and the length, never the content.
         role = decision.get("role")
+        if not isinstance(role, str):
+            log.warning("CM RESOLVE REFUSED subject=%s role: expected text, got %s",
+                        subject, _role_shape(role))
+            self._cm_deny(403, "role may not resolve a discrepancy",
+                          subject=subject, asset_id=asset_id_hint,
+                          fault_code=fault_code_hint)
+            return
         if role not in CM_RESOLVE_ROLES:
-            self._cm_deny(403, f"role {role} may not resolve a discrepancy",
+            log.warning("CM RESOLVE REFUSED subject=%s role=%s", subject, role)
+            self._cm_deny(403, "role may not resolve a discrepancy",
                           subject=subject, asset_id=asset_id_hint,
                           fault_code=fault_code_hint)
             return
@@ -4803,14 +4824,22 @@ class Pep(BaseHTTPRequestHandler):
         # The five adapter ops, toggles and toxics stay open to any known
         # subject. Anything not in the open set is gated. Refused before any
         # upstream call.
+        # A role that is not text may press nothing, like any role outside
+        # the list: it cannot be looked up in the list at all. Its refusal
+        # line gives the type and the length, never the content.
         role = decision.get("role")
-        may_reset = role in EXERCISE_RESET_ROLES
+        if isinstance(role, str):
+            may_reset = role in EXERCISE_RESET_ROLES
+            role_note = f"role={role}"
+        else:
+            may_reset = False
+            role_note = f"role: expected text, got {_role_shape(role)}"
         if method == "POST" and op not in EXERCISE_OPEN_OPS and not may_reset:
             if op == "reset":
-                log.warning("EXERCISE RESET REFUSED subject=%s role=%s", subject, role)
+                log.warning("EXERCISE RESET REFUSED subject=%s %s", subject, role_note)
                 reason = EXERCISE_RESET_REFUSAL
             else:
-                log.warning("EXERCISE OP REFUSED subject=%s role=%s op=%s", subject, role, op)
+                log.warning("EXERCISE OP REFUSED subject=%s %s op=%s", subject, role_note, op)
                 reason = (f"{op} needs the supervisor login: an exercise sequence "
                           "changes the exercise for every viewer.")
             self._send(403, json.dumps({"error": "forbidden", "reason": reason}).encode(),
@@ -4819,7 +4848,7 @@ class Pep(BaseHTTPRequestHandler):
 
         # The reset pre-flight is gated exactly like the reset itself.
         if method == "GET" and path == EXERCISE_PREFLIGHT_PATH and not may_reset:
-            log.warning("EXERCISE RESET PREFLIGHT REFUSED subject=%s role=%s", subject, role)
+            log.warning("EXERCISE RESET PREFLIGHT REFUSED subject=%s %s", subject, role_note)
             self._send(403, json.dumps({"error": "forbidden",
                                         "reason": EXERCISE_RESET_REFUSAL}).encode(),
                        [("Content-Type", "application/json")])
@@ -5149,6 +5178,14 @@ class Pep(BaseHTTPRequestHandler):
                 self._deny("PDP unavailable: " + str(exc), subject=subject,
                            resource="me", status=503)
                 return True
+            # A ROLE THAT IS NOT TEXT IS NOT A ROLE. It is answered as null
+            # and offers nothing, like a role outside every list; the line
+            # gives its type and length, never the content.
+            role = decision["role"]
+            if not isinstance(role, str):
+                log.warning("AUTH ME subject=%s role: expected text, got %s",
+                            subject, _role_shape(role))
+                role = None
             body = json.dumps({
                 "authenticated": True,
                 "subject": subject,
@@ -5175,7 +5212,7 @@ class Pep(BaseHTTPRequestHandler):
                 "nation_registry": _deployment_nation_registry(),
                 "policy_version": decision["policy_version"],
                 "corpus_version": decision["corpus_version"],
-                "role": decision["role"],
+                "role": role,
                 # WHICH TABLES CAN BE PARTITIONED AT ALL. Surfaced here so
                 # the browser learns it from the same authority that
                 # enforces it, rather than inferring "no rows" from a failed
@@ -5187,7 +5224,7 @@ class Pep(BaseHTTPRequestHandler):
                 # An affordance only: the browser offers Resolve from this,
                 # and POST /cm/discrepancy/resolve re-checks everything.
                 "may_resolve_discrepancy": bool(
-                    CM_RESOLVE_ROLES and decision["role"] in CM_RESOLVE_ROLES
+                    CM_RESOLVE_ROLES and role in CM_RESOLVE_ROLES
                     and FAULT_CATALOG is not None and CM_INTAKE_URL),
             }).encode()
             self._send(200, body, [("Content-Type", "application/json"),
@@ -5766,7 +5803,16 @@ class Pep(BaseHTTPRequestHandler):
             policy_clause = None
         elif cls == "subject":
             col = SUBJECT_SCOPED_TABLES[table]
-            if decision["role"] in OVERSIGHT_ROLES:
+            # A role that is not text is no oversight role: it cannot be
+            # looked up in the set at all. The read is narrowed to the
+            # subject's own rows, like any role outside the set, and the
+            # line gives the type and the length, never the content.
+            role = decision["role"]
+            if not isinstance(role, str):
+                log.warning("SHAPE subject=%s table=%s role: expected text, got %s; "
+                            "narrowed to the subject's own rows",
+                            subject, table, _role_shape(role))
+            if isinstance(role, str) and role in OVERSIGHT_ROLES:
                 policy_clause = None
             else:
                 policy_clause = f"{col} = {_sql_str(subject)}"
