@@ -124,8 +124,10 @@ def _run_cases(tmp_path, cases):
     doc["tests"] = cases
     (tmp_path / "asterix-mapper.yaml").write_text(yaml.safe_dump(doc, sort_keys=False))
     shutil.copytree(MAPPINGS, tmp_path / "dynamic-mappings")
-    return subprocess.run([_bin(), "test", "-r", "dynamic-mappings/asterix-cat062-mapping.yaml",
-                           "./asterix-mapper.yaml"],
+    # The resources flag belongs to the binary itself, so it goes before the subcommand. Given
+    # after `test` it is refused with a usage message and exit status 0, and no case runs.
+    return subprocess.run([_bin(), "-r", "dynamic-mappings/asterix-cat062-mapping.yaml",
+                           "test", "./asterix-mapper.yaml"],
                           cwd=tmp_path, capture_output=True, text=True, timeout=120)
 
 
@@ -133,6 +135,8 @@ def _run_cases(tmp_path, cases):
 def test_pipeline_case(tmp_path, case):
     r = _run_cases(tmp_path, [case])
     assert r.returncode == 0, f"{case['name']}:\n{r.stdout[-2000:]}\n{r.stderr[-2000:]}"
+    # Exit status 0 alone is not enough: a refused command line also exits 0.
+    assert "Test 'asterix-mapper.yaml' succeeded" in r.stdout, r.stdout[-2000:]
 
 
 def test_the_runner_fails_a_wrong_expectation(tmp_path):
@@ -141,3 +145,5 @@ def test_the_runner_fails_a_wrong_expectation(tmp_path):
                 '!@.keys().contains("is_dlq")')
     r = _run_cases(tmp_path, [bad])
     assert r.returncode != 0
+    # The failure is this case's, not a file the runner could not load.
+    assert "cat048 mapped (wrong)" in r.stdout + r.stderr, (r.stdout + r.stderr)[-2000:]
