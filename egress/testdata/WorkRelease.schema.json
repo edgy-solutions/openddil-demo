@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "WorkRelease",
+  "description": "A request to release physical work on one asset, sent before the work begins (ADR-0052 section 2). The field names are local to this project and are not frozen: binding them to named elements of the standard they are aligned to is still owed. Admission of a release is not a statement that the work is safe.",
+  "type": "object",
+  "x-openddil": {
+    "key": "/release_id",
+    "label": "/label",
+    "owning_tier": "/owning_tier"
+  },
+  "required": ["release_id", "asset_id", "owning_tier", "label", "approval_chain", "task_refs"],
+  "additionalProperties": false,
+  "properties": {
+    "release_id": {"type": "string", "minLength": 1},
+    "asset_id": {"type": "string", "minLength": 1},
+    "owning_tier": {"type": "string", "minLength": 1},
+    "label": {
+      "description": "The label's own properties are not listed here: the gate compares the whole label with the answered record's.",
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": true
+    },
+    "on_behalf_of": {"type": "string"},
+    "approval_chain": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["subject"],
+        "additionalProperties": false,
+        "properties": {
+          "subject": {"type": "string", "minLength": 1}
+        }
+      }
+    },
+    "task_refs": {
+      "description": "Declared task classes. At least one, each a non-empty string, none repeated.",
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {"type": "string", "minLength": 1}
+    },
+    "task": {
+      "description": "Free text for a person to read. Nothing matches on it.",
+      "type": "string"
+    },
+    "answers_event": {
+      "description": "The id of the record this release answers.",
+      "type": "string"
+    }
+  }
+}
