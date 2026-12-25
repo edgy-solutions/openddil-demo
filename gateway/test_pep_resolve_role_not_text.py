@@ -115,3 +115,47 @@ def test_a_text_role_in_the_list_still_resolves(pep_url, caplog):
     assert status == 202
     assert len(state["intake_calls"]) == 1
     assert _gate_lines(caplog) == []
+
+
+def _records(caplog):
+    return [json.loads(r.getMessage().split("DECISION ", 1)[1])
+            for r in caplog.records if r.name == "pep.decision"]
+
+
+@pytest.mark.parametrize("subject", sorted(NOT_TEXT))
+def test_the_refusal_record_keeps_the_asset_and_the_fault_code(pep_url, subject, caplog):
+    """The refusal of a role that is not text is recorded like any other
+    refusal at this gate: with the asset and the fault code the request
+    named, and no member that holds a role."""
+    caplog.set_level(logging.DEBUG)
+    status, body = _post(pep_url + RESOLVE_URL, subject, RESOLVE_BODY)
+    assert status == 403
+    (record,) = _records(caplog)
+    assert record["allowed"] is False and record["reason"] == CAUSE
+    assert record["subject"] == subject
+    assert record["asset_id"] == RESOLVE_BODY["asset_id"] == "atl-1"
+    assert record["fault_code"] == RESOLVE_BODY["fault_code"] == "FC-100"
+    assert record["decision_id"] == body["reference"]
+    assert record["resource"] == "cm:discrepancy" and "role" not in record
+    refused = [r.getMessage() for r in caplog.records
+               if r.getMessage().startswith("CM WRITE REFUSED")]
+    assert refused == [f"CM WRITE REFUSED ref={body['reference']} reason={CAUSE} "
+                       f"subject={subject} asset_id=atl-1"]
+
+
+def test_a_text_role_refused_keeps_them_in_its_record_too(pep_url, caplog):
+    caplog.set_level(logging.DEBUG)
+    status, _body = _post(pep_url + RESOLVE_URL, "rt-text", RESOLVE_BODY)
+    assert status == 403
+    (record,) = _records(caplog)
+    assert (record["asset_id"], record["fault_code"]) == ("atl-1", "FC-100")
+
+
+def test_both_gate_lines_are_written_as_warnings(pep_url, caplog):
+    """Read at the level the gateway runs at, both lines are still there."""
+    caplog.set_level(logging.DEBUG)
+    for subject in ("rt-list", "rt-null", "rt-text"):
+        assert _post(pep_url + RESOLVE_URL, subject, RESOLVE_BODY)[0] == 403
+    levels = [(r.levelname, r.name) for r in caplog.records
+              if r.getMessage().startswith("CM RESOLVE REFUSED subject=")]
+    assert levels == [("WARNING", "pep")] * 3

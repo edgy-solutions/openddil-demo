@@ -83,3 +83,14 @@ def test_a_text_role_is_answered_as_before(
     assert body["role"] == role
     assert body["may_resolve_discrepancy"] is (role == "supervisor")
     assert _lines(caplog) == []
+
+
+@pytest.mark.parametrize("name", sorted(NOT_TEXT))
+def test_the_line_is_written_as_a_warning(
+        oidc, key, monkeypatch, configured, caplog, name):
+    """Read at the level the gateway runs at, the line is still there."""
+    caplog.set_level(logging.DEBUG)
+    _me(configured, oidc, key, monkeypatch, NOT_TEXT[name][0])
+    levels = [(r.levelname, r.name) for r in caplog.records
+              if r.getMessage().startswith("AUTH ME subject=")]
+    assert levels == [("WARNING", "pep")]

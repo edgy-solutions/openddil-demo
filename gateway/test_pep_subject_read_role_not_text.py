@@ -99,3 +99,15 @@ def test_a_text_role_outside_the_set_is_narrowed_as_before(read_as, caplog):
     assert status == 200, raw
     assert _wheres() == [[OWN_ROWS]]
     assert [m for m in _own_log(caplog) if m.startswith("SHAPE subject=")] == []
+
+
+@pytest.mark.parametrize("name", sorted(NOT_TEXT))
+def test_the_line_is_written_as_a_warning(read_as, name, caplog):
+    """Read at the level the gateway runs at, the line is still there."""
+    caplog.set_level(logging.DEBUG)
+    status, raw = read_as(NOT_TEXT[name][0])
+    assert status == 200, raw
+    levels = [r.levelname for r in caplog.records
+              if r.name == "pep" and r.getMessage().startswith("SHAPE subject=")
+              and "expected text" in r.getMessage()]
+    assert levels == ["WARNING"]
