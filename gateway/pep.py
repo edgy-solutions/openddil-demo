@@ -4658,6 +4658,19 @@ class Pep(BaseHTTPRequestHandler):
         # forwarded -- with the same common fields, so a link change can
         # always be found in the decision log. Nothing here ever holds a
         # token or a header value.
+        #
+        # A ROLE THAT IS NOT TEXT IS NO ROLE. It cannot be looked up in the
+        # list at all, so a change is judged, and recorded, as if the PDP
+        # had answered with no role: refused, like any role outside the
+        # list. One line gives the type, and the length of a list or a
+        # mapping, never the content.
+        if method == "POST" and not isinstance(decision.get("role"), str):
+            shape = type(decision.get("role")).__name__
+            if isinstance(decision.get("role"), (list, dict)):
+                shape += f" of length {len(decision.get('role'))}"
+            log.warning("WAN CONTROL subject=%s role: expected text, got %s; "
+                        "judged as no role", subject, shape)
+            decision = dict(decision, role=None)
         decision_id = new_decision_id()
         role = decision.get("role")
         record_fields = {}
