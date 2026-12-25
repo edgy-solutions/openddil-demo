@@ -28,8 +28,9 @@ application 3000+(n%60000)):
 projector's four), and its three per-edge Kafka-cluster subscriptions for
 effector-events (edge-01/02/03) cover every edge send_udp_bytes can target
 but there is no hq subscription for this topic -- every PDU here goes to
-edge-01 (send_udp_bytes's default), so each one is processed by fusion
-EXACTLY ONCE. All metric deltas below are therefore plain +1 counts against
+edge-01 (send_udp_bytes's default), so each one reaches fusion through ONE
+subscription. That is a statement about routing, not about delivery, which
+is at least once. All metric deltas below are therefore plain +1 counts against
 a single instance's /metrics, not a cross-instance sum (contrast test_58,
 whose docstring explains why the projector's four instances need summing).
 
