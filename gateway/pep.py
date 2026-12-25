@@ -4014,8 +4014,23 @@ class Pep(BaseHTTPRequestHandler):
             self._deny("subject unknown to the PDP", subject=subject, resource=path,
                        status=403)
             return None
-        if decision.get("role") not in ARRIVALS_DECLARE_ROLES:
-            log.warning("ARRIVALS REFUSED subject=%s role=%s", subject, decision.get("role"))
+        role = decision.get("role")
+        if not isinstance(role, str):
+            # A ROLE THAT IS NOT TEXT IS REFUSED HERE, like any role outside
+            # the list. The PDP's answer carries the role as the policy gives
+            # it, and a list or a mapping cannot be looked up in the list at
+            # all: the lookup raises, and the client would get no answer and
+            # no record of the refusal. The line gives the type, and the
+            # length of a list or a mapping, never the content.
+            shape = type(role).__name__
+            if isinstance(role, (list, dict)):
+                shape += f" of length {len(role)}"
+            log.warning("ARRIVALS REFUSED subject=%s role: expected text, got %s",
+                        subject, shape)
+            record(403, "role may not work the arrivals panel", subject)
+            return None
+        if role not in ARRIVALS_DECLARE_ROLES:
+            log.warning("ARRIVALS REFUSED subject=%s role=%s", subject, role)
             record(403, "role may not work the arrivals panel", subject)
             return None
         if edge_id not in ARRIVALS_EDGES:
