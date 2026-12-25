@@ -77,8 +77,8 @@ def rig(pep_module, monkeypatch):
            "electric_down": False, "subject": "op.atl"}
     ctl["decision"] = {"allow": True, "allowed_nations": NATIONS, "subject_known": True}
 
-    def fake_read(table, asset_id, nations):
-        ctl["calls"].append((table, asset_id, list(nations)))
+    def fake_read(table, asset_id, viewer):
+        ctl["calls"].append((table, asset_id, dict(viewer)))
         if ctl["electric_down"]:
             raise pep.ElectricUnavailable("down")
         return ctl["rows"].get(table)
@@ -356,4 +356,4 @@ def test_reads_go_through_read_visible_row_with_the_subjects_nations(rig):
     assert sorted(c[0] for c in rig["calls"]) == sorted(
         ["telemetry_latest_state", "asset_cm_state", "asset_logistics_status",
          "asset_declaration"])
-    assert all(c[1] == ASSET and c[2] == ["ATL", "BDR"] for c in rig["calls"])
+    assert all(c[1] == ASSET and c[2] == {"nation": ["ATL", "BDR"]} for c in rig["calls"])

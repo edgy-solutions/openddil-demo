@@ -1,0 +1,20 @@
+policy:
+  id: urn:oid:1.3.6.1.4.1.32473.3
+  policy_identifier: hierarchical test policy
+  exports_4774: false
+  review_period: null
+  supersedes: null
+  declared_by: nation-steward
+  declared_at: "2026-12-02T04:10:00Z"
+  reason: test-only policy with a hierarchical dimension and an invented vocabulary
+  dimensions:
+    - name: nation
+      type: permissive
+      author: true
+      vocabulary: [ATL, BDR, CRD]
+      owner: nation-steward
+    - name: tier
+      type: hierarchical
+      author: false
+      vocabulary: [Q1, Q2, Q3]
+      owner: tier-steward
