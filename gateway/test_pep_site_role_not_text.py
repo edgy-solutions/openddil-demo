@@ -155,3 +155,100 @@ def test_a_text_role_in_the_list_still_declares_and_reads(site):
     assert rec["declared_role"] == "edge-operator"
     status, out = _req(site + URL, "op-both")
     assert status == 200 and "declarations" in out
+
+
+# --- the level of the two lines, the records' members, and longer lists -----
+
+# Longer lists: a line that printed only short lists whole would pass every
+# case above.
+LONGER = {
+    "rs-list-of-three": [MARK, "edge-operator", MARK],
+    "rs-long-list": [MARK] * 5000,
+}
+for _subject, _role in LONGER.items():
+    ENT[_subject] = (["ATL", "BDR"], _role)
+
+
+def _role_line_levels(caplog):
+    return [(r.levelname, r.name) for r in caplog.records
+            if r.getMessage().startswith("SITE DECLARATION REFUSED subject=")
+            and "expected text" in r.getMessage()]
+
+
+def _but_for_the_subject(d):
+    """A record without the three members that differ from one request to
+    the next: its id, its subject and its time."""
+    return {k: v for k, v in d.items()
+            if k not in ("decision_id", "subject", "ts")}
+
+
+@pytest.mark.parametrize("subject", sorted(NOT_TEXT))
+def test_both_lines_are_written_as_warnings(site, subject, caplog):
+    """Read at the level the gateway runs at, each line is still there."""
+    caplog.set_level(logging.DEBUG)
+    assert _post(site, subject, **_body())[0] == 403
+    assert _role_line_levels(caplog) == [("WARNING", "pep")]
+    caplog.clear()
+    assert _req(site + URL, subject)[0] == 403
+    assert _role_line_levels(caplog) == [("WARNING", "pep")]
+
+
+@pytest.mark.parametrize("subject", sorted(NOT_TEXT))
+def test_the_gets_refusal_record_keeps_its_resource(site, subject, caplog):
+    """The get's refusal of a role that is not text is recorded member for
+    member like its refusal of a text role outside the list."""
+    caplog.set_level(logging.DEBUG)
+    assert _req(site + URL, "obs-atl")[0] == 403
+    (usual,) = _decisions(caplog)
+    caplog.clear()
+    status, out = _req(site + URL, subject)
+    assert status == 403
+    (d,) = _decisions(caplog)
+    assert d["outcome"] == "deny" and d["cause"] == CAUSE
+    assert d["subject"] == subject and d["resource"] == URL
+    assert d["decision_id"] and d["decision_id"] != usual["decision_id"]
+    assert _but_for_the_subject(d) == _but_for_the_subject(usual)
+    assert set(d) == set(usual) and "role" not in d
+    assert {"decision_id", "outcome", "cause", "subject", "resource"} <= set(d)
+
+
+@pytest.mark.parametrize("subject", sorted(NOT_TEXT))
+def test_the_posts_refusal_record_keeps_its_resource(site, subject, caplog):
+    caplog.set_level(logging.DEBUG)
+    assert _post(site, "obs-atl", **_body())[0] == 403
+    (usual,) = _decisions(caplog)
+    caplog.clear()
+    status, out = _post(site, subject, **_body())
+    assert status == 403
+    (d,) = _decisions(caplog)
+    assert d["allowed"] is False and d["reason"] == CAUSE
+    assert d["subject"] == subject and d["resource"] == "declaration:site"
+    assert d["decision_id"] == out["reference"] != usual["decision_id"]
+    assert _but_for_the_subject(d) == _but_for_the_subject(usual)
+    assert set(d) == set(usual) and "role" not in d
+    assert {"decision_id", "allowed", "subject", "resource", "reason"} <= set(d)
+
+
+@pytest.mark.parametrize("subject", sorted(LONGER))
+def test_a_longer_list_adds_nothing_to_the_lines_or_the_records(
+        site, subject, caplog, capfd):
+    """Three members or five thousand: each line gives the length and no
+    member, and no line or record grows with the list."""
+    n = len(LONGER[subject])
+    line = (f"SITE DECLARATION REFUSED subject={subject} role: expected text, "
+            f"got list of length {n}")
+    caplog.set_level(logging.DEBUG)
+    status, out = _post(site, subject, **_body())
+    assert status == 403 and out["cause"] == CAUSE
+    assert _gate_lines(caplog) == [line]
+    assert _refused_once(caplog, subject, "reason")
+    assert MARK not in caplog.text
+    assert all(len(r.getMessage()) < 600 for r in caplog.records)
+    caplog.clear()
+    assert _req(site + URL, subject)[0] == 403
+    assert _gate_lines(caplog) == [line]
+    assert _refused_once(caplog, subject, "cause")
+    assert MARK not in caplog.text
+    assert all(len(r.getMessage()) < 600 for r in caplog.records)
+    assert _nothing_done() and not _sent()
+    assert "Traceback" not in capfd.readouterr().err
