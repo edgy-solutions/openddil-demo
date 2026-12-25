@@ -3,7 +3,11 @@
 For a kind that releases physical work, `intake.decide_artifact` asks this
 module, after its ordinary steps have passed, whether the asset's stored
 state declares a conflict with the work. The per-variant rules are an
-injected mapping; this module reads no file and no database.
+injected mapping. `check` reads no file and no database; the loader at the
+end of this module (`load_rules`, `rules_from_env`) is the only code here that
+touches the file system, and it reads the per-variant rule files only.
+`python interlock.py <folder>` runs that loader on a folder and says whether
+a start would load it.
 
 A release is checked only when every task class it declares has a rule on the
 asset's variant. One declared class with no rule refuses the whole release
@@ -21,13 +25,17 @@ stored state; it is not a hazard control and must not be credited as one.
 A pass is not a statement that the work is safe. A record that is missing,
 stale or unreadable is "unknown", never "clear".
 
-Pure: standard library only, no I/O, and no value is logged.
+Apart from the loader, pure: no I/O, and no value is logged.
 """
 from __future__ import annotations
 
+import os
+import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Mapping, Sequence
+
+import yaml
 
 STATES = ("emitting", "launcher_raised", "round_in_flight", "round_unresolved")
 
@@ -314,3 +322,200 @@ def check(
     return InterlockResult(
         None, f"no declared conflict at {_fmt(now)}; not a statement that the work is safe",
         record)
+
+
+# ---------------------------------------------------------------------------
+# The rule loader. One file per variant, `<variant>.yaml`, in a folder named
+# by the deployment. No error message carries a value read from a file.
+#
+# For whoever keeps the folder:
+#
+#   - The folder is read once, when the intake starts. All files load or the
+#     intake does not start.
+#   - Every visible name in it must be a rule file, `<variant>.yaml`, whose
+#     `variant` equals the file's name. One stray visible file or folder (a
+#     note, an editor's backup, a copy named `variant-a.yaml.bak`) stops the
+#     start. Names that begin with a dot are skipped.
+#   - A task class may be written once per variant. A second rule for the same
+#     `task_ref` in one file is refused, not joined to the first.
+#   - Check the folder before a start, with the intake's own image and from the
+#     folder this module is in:
+#
+#         python interlock.py <folder>
+#
+#     It reads the folder exactly as the start does, changes nothing, prints
+#     one line, and exits 0 when the start would load the folder and 1 when
+#     the start would stop, naming the file and what is wrong with it.
+
+VARIANT_NAME = re.compile(r"^[A-Za-z0-9][-._A-Za-z0-9]*$")
+
+
+class RulesError(ValueError):
+    """A rule folder or file that cannot be used. The message names the file and the shape of what
+    is wrong, never a value read from the file."""
+
+
+class _KeyRepeats(Exception):
+    pass
+
+
+class _MergeKey(Exception):
+    pass
+
+
+class _StrictLoader(yaml.SafeLoader):
+    """SafeLoader that refuses a repeated key and a merge key."""
+
+    def construct_mapping(self, node, deep=False):
+        if isinstance(node, yaml.MappingNode):
+            seen: set = set()
+            for key_node, _value_node in node.value:
+                if key_node.tag == "tag:yaml.org,2002:merge":
+                    raise _MergeKey()
+                key = self.construct_object(key_node, deep=True)
+                try:
+                    hash(key)
+                except TypeError:
+                    continue  # the base class refuses it
+                if key in seen:
+                    raise _KeyRepeats()
+                seen.add(key)
+        return super().construct_mapping(node, deep=deep)
+
+
+def _type(x: object) -> str:
+    return type(x).__name__
+
+
+def _parse_rule(name: str, i: int, raw: object) -> Rule:
+    where = f"{name}: rule {i}: "
+    if not isinstance(raw, dict):
+        raise RulesError(f"{where}is a {_type(raw)}, not a mapping")
+    if "task_ref" not in raw:
+        raise RulesError(f"{where}'task_ref' is missing")
+    if "refuse_while" not in raw:
+        raise RulesError(f"{where}'refuse_while' is missing")
+    if len(raw) > 2:
+        raise RulesError(f"{where}{len(raw) - 2} unexpected key(s)")
+    task_ref = raw["task_ref"]
+    if not isinstance(task_ref, str) or not task_ref:
+        raise RulesError(f"{where}'task_ref' is not a non-empty string")
+    if not task_ref.strip():
+        # The chart refuses the same at render; a folder mounted another way
+        # gets the same answer here.
+        raise RulesError(f"{where}'task_ref' is whitespace only")
+    states = raw["refuse_while"]
+    if not isinstance(states, list) or not states:
+        raise RulesError(f"{where}'refuse_while' is not a non-empty list")
+    seen: set[str] = set()
+    for j, item in enumerate(states):
+        if not isinstance(item, str) or item not in STATES:
+            raise RulesError(
+                f"{where}refuse_while[{j}] is not one of {', '.join(STATES)}")
+        if item in seen:
+            raise RulesError(f"{where}refuse_while[{j}] repeats an earlier entry")
+        seen.add(item)
+    try:
+        return Rule(task_ref, tuple(states))
+    except ValueError:
+        raise RulesError(f"{name}: rule {i}: is not a valid rule") from None
+
+
+def _load_file(directory: str | os.PathLike, name: str) -> tuple[str, tuple[Rule, ...]]:
+    stem = name[: -len(".yaml")]
+    try:
+        with open(os.path.join(directory, name), "rb") as fh:
+            data = fh.read()
+    except OSError as exc:
+        raise RulesError(f"{name}: cannot be read ({type(exc).__name__})") from None
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise RulesError(f"{name}: is not UTF-8") from None
+    try:
+        doc = yaml.load(text, Loader=_StrictLoader)  # noqa: S506 — a SafeLoader subclass
+    except _KeyRepeats:
+        raise RulesError(f"{name}: a key repeats in a mapping") from None
+    except _MergeKey:
+        raise RulesError(f"{name}: merge keys are not allowed") from None
+    except yaml.YAMLError:
+        raise RulesError(f"{name}: is not valid YAML") from None
+    if not isinstance(doc, dict):
+        raise RulesError(f"{name}: the document is a {_type(doc)}, not a mapping")
+    for key in ("variant", "rules"):
+        if key not in doc:
+            raise RulesError(f"{name}: '{key}' is missing")
+    if len(doc) > 2:
+        raise RulesError(f"{name}: {len(doc) - 2} unexpected top-level key(s)")
+    variant = doc["variant"]
+    if not isinstance(variant, str):
+        raise RulesError(f"{name}: 'variant' is a {_type(variant)}, not a string")
+    if variant != stem:
+        raise RulesError(f"{name}: 'variant' does not match the file name")
+    rules = doc["rules"]
+    if not isinstance(rules, list):
+        raise RulesError(f"{name}: 'rules' is a {_type(rules)}, not a list")
+    parsed = tuple(_parse_rule(name, i, raw) for i, raw in enumerate(rules))
+    first: dict[str, int] = {}
+    for i, rule in enumerate(parsed):
+        if rule.task_ref in first:
+            raise RulesError(
+                f"{name}: rule {i}: 'task_ref' repeats rule {first[rule.task_ref]}'s")
+        first[rule.task_ref] = i
+    return stem, parsed
+
+
+def load_rules(directory: str | os.PathLike) -> dict[str, tuple[Rule, ...]]:
+    """Read every `<variant>.yaml` in the folder. All files load or none do. A folder that
+    holds no rule file is refused: a folder was named, so rules were meant to be in it."""
+    if not os.path.isdir(directory):
+        raise RulesError("interlock rules folder is not a directory")
+    try:
+        names = sorted(os.listdir(directory))
+    except OSError as exc:
+        raise RulesError(
+            f"interlock rules folder cannot be listed ({type(exc).__name__})") from None
+    loaded: dict[str, tuple[Rule, ...]] = {}
+    for name in names:
+        if name.startswith("."):
+            continue
+        if (os.path.isdir(os.path.join(directory, name)) or not name.endswith(".yaml")
+                or not VARIANT_NAME.match(name[: -len(".yaml")])):
+            raise RulesError(f"{name}: not a rule file (expected <variant>.yaml)")
+        variant, rules = _load_file(directory, name)
+        loaded[variant] = rules
+    if not loaded:
+        raise RulesError(
+            f"interlock rules folder {os.fspath(directory)} holds no rule file "
+            "(expected <variant>.yaml)")
+    return loaded
+
+
+def rules_from_env(value: str | None) -> dict[str, tuple[Rule, ...]]:
+    """`None` or an empty value means no rules; anything else is a folder."""
+    if value is None or value == "":
+        return {}
+    return load_rules(value)
+
+
+CHECK_USAGE = "usage: python interlock.py <folder>"
+
+
+def check_folder(argv: Sequence[str]) -> tuple[int, str]:
+    """The folder check an operator runs before a start: the exit status and the one line to
+    print. It calls the loader the start calls and nothing else."""
+    if len(argv) != 1 or not argv[0]:
+        return 2, CHECK_USAGE
+    try:
+        rules = load_rules(argv[0])
+    except RulesError as exc:
+        return 1, f"interlock rules refused: {exc}"
+    return 0, (f"interlock rules ok: {len(rules)} variant(s), "
+               f"{sum(len(v) for v in rules.values())} rule(s)")
+
+
+if __name__ == "__main__":
+    import sys
+    _status, _line = check_folder(sys.argv[1:])
+    print(_line)
+    raise SystemExit(_status)
