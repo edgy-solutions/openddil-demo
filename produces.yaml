@@ -31,6 +31,12 @@ workloads:
       - effector-events
       - munition-tracks
       - raw-sensor-stream
+  asterix-mapper:
+    image: warpstreamlabs/bento
+    config: asterix-mapper.yaml
+    topics:
+      - ingress-dlq
+      - raw-sensor-stream
   cm-intake:
     image: warpstreamlabs/bento
     config: cm-intake.yaml

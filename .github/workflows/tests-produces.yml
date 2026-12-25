@@ -1,6 +1,6 @@
 name: Tests (produces manifest)
 
-# produces.yaml must equal what the shipped producers can write (the egress image's three roles and the three
+# produces.yaml must equal what the shipped producers can write (the egress image's three roles and the four
 # Connect pipelines the chart mounts), so a new send site, topic or output case fails here in the PR that adds it.
 on:
   push:
@@ -8,6 +8,7 @@ on:
     paths:
       - "egress/**"
       - "openddil-base-connect.yaml"
+      - "asterix-mapper.yaml"
       - "cm-intake.yaml"
       - "declaration-intake.yaml"
       - "produces.yaml"
@@ -19,6 +20,7 @@ on:
     paths:
       - "egress/**"
       - "openddil-base-connect.yaml"
+      - "asterix-mapper.yaml"
       - "cm-intake.yaml"
       - "declaration-intake.yaml"
       - "produces.yaml"
