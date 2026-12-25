@@ -1,8 +1,12 @@
 """Integration tests for egress/forwarder.py against a real broker and a real
 Postgres, both started here in containers and removed afterwards.
 
-Run: `python -m pytest egress/test_forwarder_kafka.py -q` from openddil-demo/.
-Skipped cleanly when docker (or the client libraries) is absent.
+Asked for by name, or not run: a plain run of the egress tests never starts
+these containers. The file is skipped unless EGRESS_TEST_KAFKA=1.
+
+Run: `EGRESS_TEST_KAFKA=1 python -m pytest egress/test_forwarder_kafka.py -q`
+from openddil-demo/. Skipped cleanly when docker (or the client libraries) is
+absent.
 
 The forwarder runs as a SUBPROCESS (so it can be killed, and so its exit code
 and log are what the tests assert on), pointed at the containers by env. The
@@ -39,6 +43,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
+
+# Asked for by name, or not run: nothing below may start a container unless
+# the switch is set.
+if os.environ.get("EGRESS_TEST_KAFKA") != "1":
+    pytest.skip("the forwarder test starts a broker and a Postgres container; "
+                "set EGRESS_TEST_KAFKA=1 to run it", allow_module_level=True)
 
 confluent_kafka = pytest.importorskip("confluent_kafka")
 asyncpg = pytest.importorskip("asyncpg")
