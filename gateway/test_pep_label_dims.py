@@ -442,7 +442,7 @@ SIX = ("row_filter", "_admitted_keys", "admitted_key_count", "_key_fields",
        "read_visible_row", "read_cm_visibility_row")
 # and the shape route's own wrapper of _key_fields
 WATCHED = SIX + ("_shape_filter_fields",)
-CALL_SITES = 30   # #34's 29 (+4 C-4 in /egress/decisions and /egress/cases, +1 the site door) and #36's +1 (the shape route's wrapper)
+CALL_SITES = 32   # #34's 29 (+4 C-4 in /egress/decisions and /egress/cases, +1 the site door), #36's +1 (the shape route's wrapper), +2 the combined region reads (row_filter and the wrapper)
 
 
 def _call_sites():
@@ -485,7 +485,8 @@ def test_the_six_refuse_a_nation_list(env, fn, bad):
         getattr(env, fn)(*args)
 
 
-@pytest.mark.parametrize("table", ["telemetry_latest_state", "region_fleet_summary"])
+@pytest.mark.parametrize("table", ["telemetry_latest_state", "region_fleet_summary",
+                                   "asset_registry"])
 @pytest.mark.parametrize("bad", [["ATL"], ("ATL",)])
 def test_the_shape_wrapper_refuses_a_nation_list(env, table, bad):
     with pytest.raises(TypeError):

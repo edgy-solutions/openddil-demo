@@ -81,6 +81,7 @@ from typing import NamedTuple
 import egress_view
 import manual_qa
 import oidc
+import region_combine
 import reports_view
 
 # The contracts label library, vendored as byte copies (see vendor/SOURCE.md).
@@ -90,6 +91,7 @@ _VENDOR_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "vendor")
 if _VENDOR_DIR not in sys.path:
     sys.path.insert(0, _VENDOR_DIR)
 from openddil_labels import pdp as _label_pdp  # noqa: E402
+from openddil_labels import rollup as _label_rollup  # noqa: E402
 from openddil_labels.door import (  # noqa: E402
     ROLE_NOT_NAMED_FOR_DIMENSION, DoorAccepted, DoorRefused, check_dims,
     check_site_dims, check_site_withdrawal)
@@ -2413,6 +2415,10 @@ def _label_entry(body: dict) -> tuple | None:
     nation = dims.get("nation")
     if not isinstance(nation, dict):
         return None
+    if "rollup" in nation:
+        # A class row's rollup form, not a per-asset label: judged by
+        # _admitted_class_keys, admitted here for nobody.
+        return None
     author, release = nation.get("author"), nation.get("release")
     if author is not None and not isinstance(author, str):
         return None
@@ -2524,28 +2530,123 @@ def admitted_key_count(viewer: dict) -> int:
     return len(_admitted_keys(viewer))
 
 
-# Labelled tables with no `label_key` column. Three are regional rollups, one
-# row per releasability class and not per asset; the fourth is the asset
-# registry. With the key filter on, a read of one of them filtered by key would
-# name a column the table does not have, so these keep the nation rule, by
-# name. A table that gains the column comes off this list in the same change.
-NATION_RULE_TABLES = frozenset({
+# Region tables that hold one row per label class, not per asset. With the key
+# filter on they are read by class admission (_admitted_class_keys), not by the
+# per-asset key filter. A row with no key was written in nation mode and keeps
+# the nation rule.
+REGION_CLASS_TABLES = frozenset({
     "region_fleet_summary", "region_top_factors", "region_wear_trends",
-    "asset_registry",
 })
+
+
+# The three region rollup reads that return one combined entry per region
+# (GET /region/fleet-summary, /region/top-factors, /region/wear-trends).
+# Columns: what the combine function reads, and `releasability_class`, which
+# is the second half of each table's primary key (a shape read that names its
+# columns must name the whole key).
+_REGION_COMMON_COLUMNS = ["region_id", "releasability_class", "observed_at"]
+REGION_COMBINED_COLUMNS = {
+    "region_fleet_summary": _REGION_COMMON_COLUMNS + list(region_combine.FLEET_COUNTS),
+    "region_top_factors": _REGION_COMMON_COLUMNS + ["factors"],
+    "region_wear_trends": _REGION_COMMON_COLUMNS + ["components"],
+}
+
+
+def _region_combined_columns(table: str) -> list[str]:
+    """The columns one combined region read asks the store for.
+
+    `label_key` is asked for only with the key filter on. The column exists
+    only in a store that has the label columns, and the key filter already
+    needs it there; with the filter off, naming it would fail the read on a
+    store that has no such column. Without it every row counts as keyless, so
+    a region combined from more than one row is marked `merged_lossy`. The
+    key is read to decide that mark and is never returned."""
+    columns = list(REGION_COMBINED_COLUMNS[table])
+    if LABEL_KEY_FILTER:
+        columns.append("label_key")
+    return columns
+
+
+def _class_entry_admitted(viewer: dict, key, body, held: dict | None) -> bool:
+    """One registry entry, judged as a class row. Never raises."""
+    try:
+        if not isinstance(body, dict):
+            return False
+        dims = body.get("dims")
+        if held is None:
+            if not isinstance(dims, dict) or set(dims) != {"nation"}:
+                return False
+            nation = dims["nation"]
+            if not isinstance(nation, dict) or set(nation) != {"rollup", "release"}:
+                return False
+            release = nation["release"]
+            if nation["rollup"] is not True or not isinstance(release, list) \
+                    or not all(isinstance(r, str) for r in release):
+                return False
+            return bool(set(release) & set(viewer.get("nation", ())))
+        policy = held.get(body.get("policy"))
+        if policy is None or not isinstance(dims, dict):
+            return False
+        made = _label_rollup.class_key(dims, policy.declaration)
+        if not isinstance(made, tuple) or made[0] != key:
+            return False
+        return _label_rollup.admits_class(_policy_viewer(viewer, policy), dims,
+                                          policy.declaration) is True
+    except Exception:  # noqa: BLE001 -- a bad entry is skipped
+        return False
+
+
+def _admitted_class_keys(viewer: dict) -> list[str]:
+    """The distinct class-row keys this viewer is admitted to, in code-point
+    order. Never raises; an unavailable registry gives []."""
+    try:
+        viewer = _need_viewer(viewer)
+        entries = _label_registry()
+        if not entries:
+            return []
+        held = _held_policies()
+        return sorted({k for k, body in entries
+                       if _class_entry_admitted(viewer, k, body, held)})
+    except TypeError:
+        raise
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def _in_list(keys: list[str]) -> str:
+    return "label_key IN (" + ", ".join(_sql_str(k) for k in keys) + ")"
 
 
 def row_filter(viewer: dict, table: str | None = None) -> str:
     """The one place a labelled read's row filter is built. `table` is given
-    by a caller that serves any labelled table by name; a table in
-    NATION_RULE_TABLES keeps the nation rule whatever the switch says."""
+    by a caller that serves any labelled table by name. A table in
+    REGION_CLASS_TABLES is read by class key, or by the nation rule for a row
+    with no key."""
     viewer = _need_viewer(viewer)
-    if not LABEL_KEY_FILTER or table in NATION_RULE_TABLES:
-        return policy_predicate(viewer["nation"])
+    nation_rule = policy_predicate(viewer["nation"])
+    if not LABEL_KEY_FILTER:
+        return nation_rule
+    if table in REGION_CLASS_TABLES:
+        nation = "(label_key IS NULL AND (" + nation_rule + "))"
+        keys = _admitted_class_keys(viewer)
+        if not keys:
+            return nation
+        return "((" + _in_list(keys) + ") OR " + nation + ")"
     keys = _admitted_keys(viewer)
     if not keys:
         return "false"
-    return "label_key IN (" + ", ".join(_sql_str(k) for k in keys) + ")"
+    return _in_list(keys)
+
+
+def _class_where_logged(policy_clause: str) -> str:
+    """The clause row_filter built for a region class table, with the keys
+    named and not printed: the nation fallback part is kept as built. With no
+    class key admitted the clause carries no key and is logged as built. The
+    logged form is one parenthesised group, like the clause."""
+    if not policy_clause.startswith("((label_key IN ("):
+        return policy_clause
+    return ("((label_key IN (<admitted class keys>)) OR "
+            + policy_clause[policy_clause.index("(label_key IS NULL AND ("):])
 
 
 def _key_fields(viewer: dict) -> dict:
@@ -2556,12 +2657,15 @@ def _key_fields(viewer: dict) -> dict:
 
 
 def _shape_filter_fields(table: str, viewer: dict) -> dict:
-    """The same, for the shape route, which serves any labelled table. A table
-    that keeps the nation rule is recorded as filtered by predicate, with no
-    key count, because no key was used."""
+    """The same, for the shape route, which serves any labelled table. A
+    region class table is recorded with the class-key count, never the keys;
+    with the switch off it is recorded as filtered by predicate."""
     viewer = _need_viewer(viewer)
-    if table in NATION_RULE_TABLES:
-        return {"filter": "predicate"}
+    if table in REGION_CLASS_TABLES:
+        if not LABEL_KEY_FILTER:
+            return {"filter": "predicate"}
+        return {"filter": "class_key_or_predicate",
+                "admitted_class_keys": len(_admitted_class_keys(viewer))}
     return _key_fields(viewer)
 
 
@@ -4636,6 +4740,65 @@ class Pep(BaseHTTPRequestHandler):
         body = {"edges": [counts[k] for k in sorted(counts)]}
         self._send(200, json.dumps(body).encode(), [("Content-Type", "application/json")])
 
+    def _handle_region_combined(self, parsed, table: str, combine) -> None:
+        """One combined entry per region, from the rollup rows this viewer is
+        admitted to: the shape route's checks in the shape route's order, the
+        same row filter, then region_combine. A row that cannot be read whole
+        is left out and counted, in the body and on its region's entry. With
+        the key filter on, the class key of a row is read from the store to
+        decide `merged_lossy` and never leaves this method. Query parameters
+        are ignored."""
+        path = parsed.path
+        try:
+            subject, _principal, _session = self._resolve_principal()
+        except oidc.AuthError as exc:
+            self._deny(str(exc), subject="", resource=path, status=401)
+            return
+        try:
+            decision = ask_topaz(subject)
+        except AuthzUnavailable as exc:
+            self._deny(f"PDP unavailable: {exc}", subject=subject, resource=path,
+                       status=503)
+            return
+        if not decision["allow"]:
+            cause = ("subject not in the entitlements corpus"
+                     if not decision["subject_known"]
+                     else "subject holds no nation entitlements")
+            self._deny(cause, subject=subject, resource=path)
+            return
+        viewer = _viewer(decision)
+        policy_clause = row_filter(viewer, table)
+        where = compose(None, policy_clause)
+        logged_where = (compose(None, _class_where_logged(policy_clause))
+                        if LABEL_KEY_FILTER else where)
+        try:
+            rows = _follow_shape(table, where, _region_combined_columns(table), "")
+        except ElectricUnavailable as exc:
+            self._deny(f"electric unavailable: {exc}", subject=subject, resource=path,
+                       status=502)
+            return
+        regions, left_out = combine(rows)
+        record_decision(decision_id=new_decision_id(), outcome="allow",
+                        subject=subject, resource=path,
+                        policy_version=decision["policy_version"],
+                        corpus_version=decision["corpus_version"],
+                        allowed_nations=decision["allowed_nations"],
+                        table=table, predicate=logged_where,
+                        rows_read=len(rows), regions=len(regions),
+                        rows_left_out=len(left_out),
+                        **_shape_filter_fields(table, viewer))
+        if left_out:
+            log.warning("region read left rows out route=%s rows_left_out=%d shapes=%s",
+                        path, len(left_out), ",".join(sorted(set(left_out))))
+        body = {"regions": regions, "rows_left_out": len(left_out)}
+        if table == "region_top_factors":
+            # A row's factor list may have been cut to its top N where it was
+            # written, and a row does not say whether it was. A count summed
+            # over cut lists can be short, so the answer says so every time,
+            # until a row carries its own mark.
+            body["factors_may_be_cut"] = True
+        self._send(200, json.dumps(body).encode(), [("Content-Type", "application/json")])
+
     def _arrivals_read_json(self, path: str, enabled: bool | None = None):
         """The pre-checks the two arrivals writes share, before any subject is
         known: route configured, JSON content type, same-site origin, the size
@@ -6641,6 +6804,18 @@ class Pep(BaseHTTPRequestHandler):
         if parsed.path == "/arrivals/summary":
             self._handle_arrivals_summary(parsed)
             return
+        if parsed.path == "/region/fleet-summary":
+            self._handle_region_combined(parsed, "region_fleet_summary",
+                                         region_combine.combine_fleet)
+            return
+        if parsed.path == "/region/top-factors":
+            self._handle_region_combined(parsed, "region_top_factors",
+                                         region_combine.combine_top_factors)
+            return
+        if parsed.path == "/region/wear-trends":
+            self._handle_region_combined(parsed, "region_wear_trends",
+                                         region_combine.combine_wear_trends)
+            return
         if parsed.path == "/declarations/site":
             self._handle_site_get(parsed)
             return
@@ -6728,9 +6903,12 @@ class Pep(BaseHTTPRequestHandler):
         # policy clause is a list of label keys, and the line never carries
         # keys, so the clause is named, not printed.
         logged_where = where
-        if (LABEL_KEY_FILTER and cls == "nation" and policy_clause
-                and table not in NATION_RULE_TABLES):
-            logged_where = compose(client_where, "label_key IN (<admitted keys>)")
+        if LABEL_KEY_FILTER and cls == "nation" and policy_clause:
+            if table in REGION_CLASS_TABLES:
+                logged_where = compose(client_where,
+                                       _class_where_logged(policy_clause))
+            else:
+                logged_where = compose(client_where, "label_key IN (<admitted keys>)")
 
         # Handle binding, checked BEFORE the request is forwarded, and only
         # now that `where` -- and so the view -- is known.
