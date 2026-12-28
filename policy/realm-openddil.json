@@ -134,7 +134,7 @@
     {
       "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
       "username": "maintainer.atlantia",
-      "enabled": true,
+      "enabled": false,
       "emailVerified": true,
       "firstName": "Mara",
       "lastName": "Tessaro",
@@ -143,7 +143,7 @@
     {
       "id": "77777777-7777-4777-8777-777777777777",
       "username": "autocheck-filer",
-      "enabled": true,
+      "enabled": false,
       "emailVerified": true,
       "firstName": "Automated check",
       "lastName": "files (not a person)",
@@ -152,7 +152,7 @@
     {
       "id": "88888888-8888-4888-8888-888888888888",
       "username": "autocheck-chooser",
-      "enabled": true,
+      "enabled": false,
       "emailVerified": true,
       "firstName": "Automated check",
       "lastName": "chooses (not a person)",

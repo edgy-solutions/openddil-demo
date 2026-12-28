@@ -56,11 +56,13 @@ by anchoring on what followed, and matched neither.
 | `autocheck-filer` | `7777...7777` | yes — ATL; not a person |
 | `autocheck-chooser` | `8888...8888` | yes — ATL; not a person |
 
-The last three carry **no credential and no `home_tiers`** here, so in
-this file alone they cannot sign in anywhere. A deployment that uses them
-supplies the whole account again, with its credential and home tier,
-through `releasability.deploymentLayer.realmUsersJson`, which replaces a
-bundle account by `id`. The two `autocheck-*` accounts are used by a script
+The last three carry **no credential and no `home_tiers`** here, and they
+are imported **disabled** (`"enabled": false`), so in this file alone they
+cannot sign in anywhere. The holder of a deployment that uses them supplies
+each one's credential and home tier by hand and enables the account; no
+chart in openddil-stack or here supplies them, and nothing in this
+repository holds them. `policy/test_realm_accounts.py` pins that the three
+arrive disabled and without a credential. The two `autocheck-*` accounts are used by a script
 that runs unattended after each deployment change; a published password is
 the wrong default for an account nobody is watching, and the demo-password
 convention above stops at the accounts people sign in with.
