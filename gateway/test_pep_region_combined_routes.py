@@ -21,6 +21,7 @@ import pytest
 
 HERE = Path(__file__).resolve().parent
 NATION_ONLY = HERE / "testdata" / "policy-nation-only.json"
+TWO_DIM = HERE / "testdata" / "policy-first-dimension.json"
 
 ENT = {"viewer-atl": (["ATL"], "observer"),
        "viewer-bdr": (["BDR"], "observer"),
@@ -513,6 +514,62 @@ def test_the_stand_in_refuses_a_clause_it_does_not_read():
     with pytest.raises(AssertionError):
         _where_admits("(label_key IS NULL AND (true))", {"label_key": None})
 
+
+
+# ---- a row the nation rule admits and the label rule does not -------------------------
+def _nation_admitted_class_row(pep, monkeypatch, table, case):
+    """One keyed region row whose nation columns admit the ATL viewer and whose
+    class key does not. "holder": a two-dimension policy, a class released to
+    ATL for holder H1 only, read by an ATL viewer who holds no holder value.
+    "release": a nation-only policy, a class released to BDR only, on a row
+    whose own nation columns name ATL."""
+    from openddil_labels import rollup  # noqa: PLC0415
+
+    if case == "holder":
+        policy = pep._load_label_policy(str(TWO_DIM))
+        label = {"nation": {"rollup": True, "release": ["ATL"]},
+                 "data_rights_holder": ["H1"]}
+    else:
+        policy = pep._load_label_policy(str(NATION_ONLY))
+        label = {"nation": {"rollup": True, "release": ["BDR"]}}
+    monkeypatch.setattr(pep, "LABEL_POLICY", policy)
+    key, body = rollup.class_key(label, policy.declaration)
+    state["registry"].append({"label_key": key, "label": json.dumps(body)})
+    row = dict(_class_rows(table, key, None)[0], region_id="r3",
+               originator_nation="ATL", releasable_to=["ATL"])
+    return key, row
+
+
+@pytest.mark.parametrize("case", ["holder", "release"])
+@pytest.mark.parametrize("path", ROUTES)
+def test_a_row_the_nation_rule_admits_and_the_label_rule_does_not_gives_no_row(
+        rig, monkeypatch, path, case):
+    """The region class rows are read by the label rule (the class key), not
+    by the nation rule. A keyed row whose nation columns admit the viewer, of
+    a class the viewer is not admitted to, gives that viewer no rollup row."""
+    pep, base = rig
+    table = ROUTES[path]
+    key, row = _nation_admitted_class_row(pep, monkeypatch, table, case)
+    state["apply_where"] = True
+    state["rows"][table] = [row]
+    # the nation rule admits the row: with the key filter off it is read
+    assert _nation_rule_admits(pep.policy_predicate(["ATL"]), row)
+    status, raw = _get(base, path, subject="viewer-atl")
+    assert status == 200
+    assert [r["region_id"] for r in json.loads(raw)["regions"]] == ["r3"]
+    # the label rule does not: with the key filter on it is not
+    state["reads"].clear()
+    state["records"].clear()
+    monkeypatch.setattr(pep, "LABEL_KEY_FILTER", True)
+    assert key not in pep._admitted_class_keys({"nation": ["ATL"]})
+    status, raw = _get(base, path, subject="viewer-atl")
+    assert status == 200
+    body = json.loads(raw)
+    assert body["regions"] == [] and body["rows_left_out"] == 0
+    (_t, where, _c), = state["reads"]
+    assert not _where_admits(where, row)
+    (rec,) = state["records"]
+    assert rec["rows_read"] == 0 and rec["regions"] == 0
 
 # ---- the decision record and the log -------------------------------------------------
 @pytest.mark.parametrize("key_filter", [False, True])
