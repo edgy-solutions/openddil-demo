@@ -19,12 +19,19 @@ logger:
 # (nation is carried by originator_nation and releasable_to), and it names the
 # policy it was judged under in declared_under. The PEP judges the values; this
 # container checks only the shape, and no error text carries a value.
+#
+# A second path, /site-declarations, carries site declarations to the topic
+# site-declarations, keyed by declaration_id: one record per declaration, a
+# withdrawal being a full record with status withdrawn. One input serves both
+# paths (a path pattern, so any other path is a 404 from the input itself);
+# each shape check runs only for its own path, read from the request path
+# metadata, and a message with no path metadata is judged as an asset record.
 # =============================================================================
 
 input:
   http_server:
     address: 0.0.0.0:4198
-    path: /asset-declarations
+    path: /{kind:(?:asset|site)}-declarations
     allowed_verbs: [ POST ]
 
 pipeline:
@@ -38,9 +45,12 @@ pipeline:
           }
 
       - mapping: |
+          let site = @http_server_request_path == "/site-declarations"
           let required = ["asset_id", "unit", "originator_nation", "declared_by", "declared_at", "source", "edge_id", "owning_tier"]
           let missing = $required.filter(k -> this.get(k).type() != "string" || this.get(k) == "")
-          root = if $missing.length() > 0 {
+          root = if $site {
+            this
+          } else if $missing.length() > 0 {
             throw("required string field missing or empty: " + $missing.join(","))
           } else if !["declare", "expect-confirm", "amend-dims"].contains(this.source) {
             throw("source must be declare, expect-confirm or amend-dims")
@@ -71,6 +81,66 @@ pipeline:
           }
           meta kafka_key = this.asset_id
 
+      - mapping: |
+          let site = @http_server_request_path == "/site-declarations"
+          let need = ["declaration_id", "declared_by", "declared_at", "declared_role", "reason", "edge_id", "owning_tier"]
+          let lacking = $need.filter(k -> this.get(k).type() != "string" || this.get(k) == "")
+          let dims = this.labels.dims
+          root = if !$site {
+            this
+          } else if $lacking.length() > 0 {
+            throw("string field missing or empty: " + $lacking.join(","))
+          } else if !["site", "rule", "exemption"].contains(this.kind) {
+            throw("kind must be site, rule or exemption")
+          } else if !["active", "withdrawn"].contains(this.status) {
+            throw("status must be active or withdrawn")
+          } else if this.supersedes != null && this.supersedes.type() != "string" {
+            throw("supersedes must be a string or null")
+          } else if this.region_id != null && this.region_id.type() != "string" {
+            throw("region_id must be a string or null")
+          } else if this.kind == "exemption" && (this.asset_id.type() != "string" || this.asset_id == "") {
+            throw("asset_id must be a non-empty string for kind exemption")
+          } else if this.kind == "exemption" && (this.scope != null || this.labels != null || this.match != null || this.declared_under != null) {
+            throw("an exemption carries no scope, labels, match or declared_under")
+          } else if this.kind != "exemption" && this.asset_id != null {
+            throw("asset_id is only for kind exemption")
+          } else if this.kind != "exemption" && this.scope.type() != "object" {
+            throw("scope must be an object")
+          } else if this.kind != "exemption" && (this.scope.kind.type() != "string" || !["edge", "tier", "logistics-site"].contains(this.scope.kind)) {
+            throw("scope.kind must be edge, tier or logistics-site")
+          } else if this.kind != "exemption" && (this.scope.id.type() != "string" || this.scope.id == "") {
+            throw("scope.id must be a non-empty string")
+          } else if this.kind != "exemption" && (this.scope.records.type() != "array" || this.scope.records.length() == 0 || this.scope.records.any(r -> !["entity", "logistics", "spares"].contains(r))) {
+            throw("scope.records must be a non-empty list of entity, logistics or spares")
+          } else if this.kind != "exemption" && this.labels.type() != "object" {
+            throw("labels must be an object")
+          } else if this.kind != "exemption" && (this.labels.originator_nation.type() != "string" || this.labels.originator_nation == "") {
+            throw("labels.originator_nation must be a non-empty string")
+          } else if this.kind != "exemption" && (this.labels.releasable_to.type() != "array" || this.labels.releasable_to.any(n -> n.type() != "string")) {
+            throw("labels.releasable_to must be a list of strings")
+          } else if this.kind != "exemption" && this.labels.releasable_to.contains(this.labels.originator_nation) {
+            throw("labels.releasable_to must not include the originator nation")
+          } else if this.kind == "rule" && (this.match.type() != "object" || this.match.length() == 0) {
+            throw("a rule needs a match object")
+          } else if this.kind == "site" && this.match != null {
+            throw("a site declaration carries no match")
+          } else if $dims != null && $dims.type() != "object" {
+            throw("dims must be an object")
+          } else if $dims != null && $dims.keys().contains("nation") {
+            throw("dims must not carry the key nation")
+          } else if $dims != null && $dims.values().any(v -> v.type() != "string" && (v.type() != "array" || v.any(x -> x.type() != "string"))) {
+            throw("each dims value must be a string or a list of strings")
+          } else if $dims != null && (this.declared_under.type() != "string" || this.declared_under == "") {
+            throw("declared_under must be a non-empty string when dims is present")
+          } else if $dims == null && this.declared_under != null {
+            throw("declared_under is only for a record with dims")
+          } else {
+            this
+          }
+          if $site {
+            meta kafka_key = this.declaration_id
+          }
+
     - catch:
       - log:
           level: WARN
@@ -84,6 +154,13 @@ output:
       - check: meta("reject_reason") != null
         output:
           reject: '${! meta("reject_reason") }'
+      - check: meta("http_server_request_path") == "/site-declarations"
+        output:
+          kafka_franz:
+            seed_brokers: [ "${REDPANDA_BROKER:redpanda-edge-01:9092}" ]
+            topic: site-declarations
+            key: '${! meta("kafka_key") }'
+            max_in_flight: 1
       - output:
           kafka_franz:
             seed_brokers: [ "${REDPANDA_BROKER:redpanda-edge-01:9092}" ]

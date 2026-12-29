@@ -41,3 +41,4 @@ workloads:
     config: declaration-intake.yaml
     topics:
       - asset-declarations
+      - site-declarations
