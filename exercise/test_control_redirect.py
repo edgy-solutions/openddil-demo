@@ -60,9 +60,9 @@ def net(monkeypatch):
         fake = FakeNet(routes)
         monkeypatch.setattr(control, "_CREDENTIALED_OPENER",
                             urllib.request.build_opener(fake, control._NoRedirect))
-        # urlopen (the uncredentialed path) uses the global opener, with the
-        # stock redirect handler.
-        monkeypatch.setattr(urllib.request, "_opener",
+        # The uncredentialed path has its own opener, with the stock
+        # redirect handler.
+        monkeypatch.setattr(control, "_PLAIN_OPENER",
                             urllib.request.build_opener(fake))
         return fake
     return install

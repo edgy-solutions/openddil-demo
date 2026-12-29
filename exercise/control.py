@@ -138,6 +138,12 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 _CREDENTIALED_OPENER = urllib.request.build_opener(
     _NoRedirect, urllib.request.HTTPSHandler(context=tls_context()))
 
+# The opener for a request that carries no credentials: urllib's own redirect
+# handling, on the same TLS floor. urlopen given a context builds a fresh
+# opener on each call; one built here once is the same thing, made once.
+_PLAIN_OPENER = urllib.request.build_opener(
+    urllib.request.HTTPSHandler(context=tls_context()))
+
 
 def _kube_opener(ctx: ssl.SSLContext | None) -> urllib.request.OpenerDirector:
     """The no-redirect opener for the in-cluster API, on the SA's TLS context
@@ -1122,7 +1128,7 @@ class AppState:
             if credentialed:
                 sent = _CREDENTIALED_OPENER.open(req, timeout=5)
             else:
-                sent = urllib.request.urlopen(req, timeout=5, context=tls_context())
+                sent = _PLAIN_OPENER.open(req, timeout=5)
             with sent as resp:
                 resp.read()
                 return resp.status, None
