@@ -16,6 +16,7 @@ callers.
 from __future__ import annotations
 
 import asyncio
+import ssl
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -887,13 +888,16 @@ def test_http_fetch_sends_authorization_bearer_header(monkeypatch):
         def read(self):
             return b'{"items": []}'
 
-    def fake_urlopen(req, timeout=None):
+    def fake_urlopen(req, timeout=None, context=None):
         captured["headers"] = dict(req.header_items())
+        captured["context"] = context
         return _FakeResponse()
 
     monkeypatch.setattr("intake.urllib.request.urlopen", fake_urlopen)
     http_fetch("http://stand-in/artifacts", "auth-token-xyz")
     assert captured["headers"].get("Authorization") == "Bearer auth-token-xyz"
+    assert isinstance(captured["context"], ssl.SSLContext)
+    assert captured["context"].minimum_version == ssl.TLSVersion.TLSv1_2
 
 
 # --- config: answers.provisional_timeout_s ----------------------------------
