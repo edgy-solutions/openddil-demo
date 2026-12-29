@@ -1,0 +1,35 @@
+name: Tests (exercise loop)
+
+# The exercise loop's tests (exercise/test_*.py): the control service that runs link steps through the PEP,
+# its token fetch and redirect refusal, and the stub adapter. They start local HTTP servers on loopback only;
+# no secrets, no services, no cluster.
+#
+# pull_request also starts on the two branches the exercise changes are stacked on, so their pull requests
+# are checked before they reach master: feat/link-control-grant and fix/exercise-link-steps-via-pep.
+on:
+  push:
+    branches: [ "master" ]
+    paths:
+      - "exercise/**"
+      - ".github/workflows/tests-exercise.yml"
+  pull_request:
+    branches: [ "master", "feat/link-control-grant", "fix/exercise-link-steps-via-pep" ]
+    paths:
+      - "exercise/**"
+      - ".github/workflows/tests-exercise.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  exercise-pytest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install
+        run: pip install pytest "pyyaml>=6.0"
+      - name: Run the exercise tests
+        run: python -m pytest -q -p no:cacheprovider -rs exercise
