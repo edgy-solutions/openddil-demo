@@ -18,6 +18,8 @@ import re
 import urllib.error
 import urllib.request
 
+from tls_context import tls_context
+
 # S1000D DMC shape: DMC-<model ident code>(-<more segments>)+. Loose on
 # purpose — this gateway is not the authority on what a valid DMC looks
 # like, only on whether a string plausibly carries one before it is sent
@@ -77,7 +79,7 @@ def ask_upstream(url: str, *, question: str, dmcs: list, on_behalf_of: str,
         headers["Authorization"] = f"Bearer {token}"
     req = urllib.request.Request(url, data=body, headers=headers, method="POST")
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with urllib.request.urlopen(req, timeout=timeout, context=tls_context()) as resp:
             if resp.status != 200:
                 raise UpstreamError(f"manual question service returned HTTP {resp.status}")
             payload = json.loads(resp.read())

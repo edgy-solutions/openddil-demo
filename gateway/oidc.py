@@ -95,6 +95,8 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+
+from tls_context import tls_context
 from dataclasses import dataclass
 
 log = logging.getLogger("pep.oidc")
@@ -256,7 +258,7 @@ def _http_json(url: str, data: bytes | None = None,
     req = urllib.request.Request(url, data=data, headers=headers or {},
                                  method="POST" if data else "GET")
     try:
-        with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT) as resp:
+        with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT, context=tls_context()) as resp:
             return json.load(resp)
     except urllib.error.HTTPError as exc:
         body = exc.read()[:400].decode("utf-8", "replace")

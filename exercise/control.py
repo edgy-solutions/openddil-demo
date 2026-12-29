@@ -76,6 +76,8 @@ import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
+
+from tls_context import tls_context
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -131,7 +133,10 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 # sends the client secret, and every link step). urllib would otherwise follow a
 # 3xx and copy the request's headers, Authorization included, to the new place.
 # This one reports the 3xx as a failure and sends nothing further.
-_CREDENTIALED_OPENER = urllib.request.build_opener(_NoRedirect)
+# Its HTTPSHandler carries tls_context(), the TLS 1.2 floor every other call
+# here is given; an opener built without one would use Python's default.
+_CREDENTIALED_OPENER = urllib.request.build_opener(
+    _NoRedirect, urllib.request.HTTPSHandler(context=tls_context()))
 
 
 def _kube_opener(ctx: ssl.SSLContext | None) -> urllib.request.OpenerDirector:
@@ -560,7 +565,7 @@ def _scrape_one(url: str, timeout: float = 5.0) -> float | None:
     the two cases this module never tells apart at the per-source level
     (per source: reachable with a rate, or unreachable/absent)."""
     try:
-        with urllib.request.urlopen(url, timeout=timeout) as resp:
+        with urllib.request.urlopen(url, timeout=timeout, context=tls_context()) as resp:
             text = resp.read().decode("utf-8", "replace")
     except Exception:  # noqa: BLE001 -- any failure here is "unreachable"
         return None
@@ -826,7 +831,7 @@ class KubeApi:
                 if ":" in host:
                     host = f"[{host}]"
                 base = f"https://{host}:{port}"
-                ctx = ssl.create_default_context(cafile=str(self.sa_dir / "ca.crt"))
+                ctx = tls_context(cafile=str(self.sa_dir / "ca.crt"))
             headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
             data = None
             if body is not None:
@@ -928,7 +933,7 @@ def count_open(url: str, timeout: float = PREFLIGHT_TIMEOUT_S) -> int:
     req = urllib.request.Request(
         url.rstrip("/") + "/query", data=json.dumps({"query": PREFLIGHT_SQL}).encode("utf-8"),
         method="POST", headers={"content-type": "application/json", "accept": "application/json"})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 -- chart-set URL
+    with urllib.request.urlopen(req, timeout=timeout, context=tls_context()) as resp:  # noqa: S310 -- chart-set URL
         data = json.loads(resp.read(65536))
     n = data["rows"][0]["n"]
     if isinstance(n, bool) or not isinstance(n, int) or n < 0:
@@ -1111,10 +1116,14 @@ class AppState:
         req = urllib.request.Request(url, data=data, method=method, headers=headers)
         try:
             # Any call that carries a credential header refuses redirects.
+            # Both paths are given the TLS floor.
             credentialed = any(k.lower() in ("authorization", SUBJECT_HEADER.lower())
                                for k in headers)
-            opener = _CREDENTIALED_OPENER.open if credentialed else urllib.request.urlopen
-            with opener(req, timeout=5) as resp:
+            if credentialed:
+                sent = _CREDENTIALED_OPENER.open(req, timeout=5)
+            else:
+                sent = urllib.request.urlopen(req, timeout=5, context=tls_context())
+            with sent as resp:
                 resp.read()
                 return resp.status, None
         except urllib.error.HTTPError as exc:
@@ -1460,7 +1469,7 @@ class LoopSampler:
 
     def _fetch(self, url: str, metric: str, label: tuple[str, str]) -> float | None:
         try:
-            with urllib.request.urlopen(url, timeout=self.timeout) as resp:
+            with urllib.request.urlopen(url, timeout=self.timeout, context=tls_context()) as resp:
                 text = resp.read().decode("utf-8", "replace")
         except Exception:  # noqa: BLE001 -- any failure here is "unknown"
             return None
