@@ -6,13 +6,13 @@
 //
 // Phase 6c.1 pruned the client-side group-by functions that have aggregator-
 // sourced replacements:
-//   topConstrainingFactors  -> useRegionTopFactors (per-region, merged at
-//                              HQ inline)
+//   topConstrainingFactors  -> useRegionTopFactors (per-region, merged by
+//                              lib/regionMerge.ts)
 //   cmComplianceSummary     -> useRegionFleetSummary severity buckets
 //                              (WORST-of(logistics, cm) collapsed)
 //   logisticsSeveritySummary -> useRegionFleetSummary severity buckets
-//   wearTrendRollup         -> useRegionWearTrends (per-region, merged at
-//                              HQ inline)
+//   wearTrendRollup         -> useRegionWearTrends (per-region, merged by
+//                              lib/regionMerge.ts)
 //
 // What's left here is per-asset display helpers (severityRank,
 // severityHeatClass, shortSeverity) plus the two per-platform-family
