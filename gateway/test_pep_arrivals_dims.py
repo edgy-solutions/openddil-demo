@@ -150,6 +150,21 @@ def test_declare_without_dims_is_refused_when_the_active_policy_declares_one(doo
     assert not _intake_calls(INTAKE_PATH)
 
 
+def test_the_panels_declare_without_dims_is_refused_cleanly_and_leaves_no_trace(door, caplog):
+    """The existing arrivals panel sends no `dims`. With the switch on and a second dimension in
+    the active policy it gets a plain 4xx refusal, never a 5xx, and nothing is written, held or
+    left pending, so a client that does send dims declares at once afterwards."""
+    caplog.set_level(logging.DEBUG)
+    status, out = _declare(door, "op-atl")
+    assert status == 400
+    assert out["cause"] == f"dimension_missing: {H}"
+    assert set(out) >= {"error", "cause"} and "Traceback" not in json.dumps(out)
+    assert not _intake_calls(INTAKE_PATH)
+    assert state["pep"]._amend_pending == {}
+    assert _declare_dims(door)[0] == 201
+    assert len(_intake_calls(INTAKE_PATH)) == 1
+
+
 @pytest.mark.parametrize("subject", ["op-atl", "sup"])
 def test_a_second_declare_before_the_store_shows_the_first_is_refused(door, subject):
     assert _declare_dims(door, dims={H: ["H1"]})[0] == 201
