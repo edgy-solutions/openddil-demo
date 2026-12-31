@@ -14,8 +14,21 @@
 //
 // The baseline was taken from master 33ca635 on 2026-12-31.
 //
-// Options: --baseline <file>, --write, --taken-from "<text>".
-// Exit: 0 within baseline, 1 more problems, 2 the linter did not run.
+// No-rise mode: --no-rise-from <git-ref> does NOT run eslint. It compares the
+// change's baseline file (--baseline <file>, default the repo's copy) with the
+// copy of scripts/frontend-lint-baseline.json in <git-ref> (the default
+// branch) and fails when any rule's count is higher than in the reference (a
+// rule absent from the reference counts 0 there). This stops a change from
+// passing by raising its own baseline. It fails closed: an unreadable change
+// file, an unreadable ref or a reference file that is not JSON exits 2. A ref
+// that exists but holds no baseline file yet prints a note and exits 0.
+// --repo <dir> names the git repo to read the ref from (default the repo root).
+//
+// Options: --baseline <file>, --write, --taken-from "<text>",
+//   --no-rise-from <git-ref>, --repo <dir>.
+// Exit: 0 within baseline (no-rise: not above the ref), 1 more problems (no-rise:
+// a count above the ref), 2 the linter did not run (no-rise: a file or the ref
+// could not be read).
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -40,6 +53,54 @@ export function compare(baselineRules, currentRules) {
   }
   lines.push(`total\tbaseline=${totalB}\tnow=${totalN}`);
   return { ok, lines };
+}
+
+const BASELINE_PATH = "scripts/frontend-lint-baseline.json";
+
+// Decision for the no-rise mode, without git: reference rules against the
+// change's rules. Returns { ok, lines } with the header line first.
+export function noRise(refRules, changeRules, ref) {
+  const { ok, lines } = compare(refRules, changeRules);
+  return { ok, lines: [`lint: baseline file against ${ref}`, ...lines] };
+}
+
+function git(repo, args) {
+  return spawnSync("git", args, { cwd: repo, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+}
+
+function runNoRise(ref, baselineFile, repo) {
+  let change;
+  try {
+    change = JSON.parse(readFileSync(baselineFile, "utf8")).rules ?? {};
+  } catch {
+    console.log("lint: cannot read the baseline file");
+    process.exit(2);
+  }
+  if (git(repo, ["cat-file", "-e", `${ref}^{commit}`]).status !== 0) {
+    console.log(`lint: cannot read ${ref}; the default branch's baseline is unknown`);
+    process.exit(2);
+  }
+  if (git(repo, ["cat-file", "-e", `${ref}:${BASELINE_PATH}`]).status !== 0) {
+    console.log(`lint: ${ref} has no baseline file yet; nothing to compare`);
+    process.exit(0);
+  }
+  const shown = git(repo, ["show", `${ref}:${BASELINE_PATH}`]);
+  let reference;
+  try {
+    if (shown.status !== 0) throw new Error("show failed");
+    reference = JSON.parse(shown.stdout).rules ?? {};
+  } catch {
+    console.log(`lint: the baseline file in ${ref} is not readable JSON`);
+    process.exit(2);
+  }
+  const { ok, lines } = noRise(reference, change, ref);
+  console.log(lines.join("\n"));
+  if (ok) {
+    console.log(`lint: the baseline file is not above ${ref}`);
+    process.exit(0);
+  }
+  console.log(`lint: the baseline file raises a count above ${ref}`);
+  process.exit(1);
 }
 
 function runLint() {
@@ -68,6 +129,9 @@ function main() {
   const args = process.argv.slice(2);
   const opt = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);
   const baselineFile = opt("--baseline") ?? path.join(here, "frontend-lint-baseline.json");
+  if (args.includes("--no-rise-from")) {
+    runNoRise(opt("--no-rise-from"), baselineFile, opt("--repo") ?? path.resolve(here, ".."));
+  }
   const results = runLint();
   const current = {};
   const problems = [];
