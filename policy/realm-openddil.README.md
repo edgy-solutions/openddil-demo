@@ -52,6 +52,39 @@ by anchoring on what followed, and matched neither.
 | `operator.borduria` | `2222...2222` | yes — BDR |
 | `liaison.coalition` | `3333...3333` | yes — ATL + BDR |
 | `observer.unlisted` | `4444...4444` | **no, deliberately** |
+| `maintainer.atlantia` | `aaaa...aaaa` | yes — ATL |
+| `autocheck-filer` | `7777...7777` | yes — ATL; not a person |
+| `autocheck-chooser` | `8888...8888` | yes — ATL; not a person |
+
+The last three carry **no credential and no `home_tiers`** here, and they
+are imported **disabled** (`"enabled": false`), so in this file alone they
+cannot sign in anywhere. Nothing in this repository holds their credentials.
+The holder of a deployment that uses them turns them on by hand, in two
+steps, in this order:
+
+1. **The realm Secret first.** The Helm chart reads the realm users'
+   passwords from the Secret named by
+   `releasability.deploymentLayer.realmUserPasswords.existingSecret`, in the
+   release's namespace. It holds **one key per realm user**: the key is the
+   user's `id`, in full as this file pins it, and the value is the password,
+   with no trailing newline. Add a key for each account to be turned on.
+   While the accounts are still disabled this changes nothing: a disabled
+   user needs no key, and a key for one is accepted. The chart cannot see the
+   Secret's content, so this step rolls nothing by itself.
+2. **Then the roll that turns them on.** In
+   `releasability.deploymentLayer.realmUsersJson`, an entry with an account's
+   `id` replaces that account entirely, so it repeats the account as this file
+   has it, with `"enabled": true` and its `attributes.home_tiers` added. It
+   carries no `credentials`: while the Secret is named, the render fails on
+   one.
+
+In the other order the roll stops: an enabled user with no key in the Secret
+is refused before Keycloak starts, and the running pod keeps serving.
+`policy/test_realm_accounts.py` pins that the three arrive disabled and
+without a credential. The two `autocheck-*` accounts are used by a script
+that runs unattended after each deployment change; a published password is
+the wrong default for an account nobody is watching, and the demo-password
+convention above stops at the accounts people sign in with.
 
 Three accounts carry `attributes.home_tiers` (`["edge-01"]`), which
 says at which tier the user's credential is held (ADR-0045 in
