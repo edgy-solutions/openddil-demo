@@ -1,20 +1,15 @@
-"""Verification tests for the PEP's hand-written RS256 check.
+"""Verification tests for the PEP's RS256 token check.
 
 WHY THIS FILE EXISTS AND WHY IT IS NOT OPTIONAL.
-`oidc.py` verifies token signatures without PyJWT, because the PEP runs in a
-stock python image with no wheels (see the bundle Dockerfile — a component
-whose job is to refuse requests must not have a dependency that can fail to
-install). That is a defensible trade, and it is only defensible if the
-verification is EXERCISED AGAINST REAL TOKENS INCLUDING BAD ONES.
+`oidc.py` verifies token signatures with PyJWT over the `cryptography`
+backend. That is only trustworthy if the verification is EXERCISED AGAINST
+REAL TOKENS INCLUDING BAD ONES (see also test_oidc_vetted_jwt.py).
 
 Every negative case below is a red-check: it constructs a token that a
 verifier could plausibly accept by omission, and requires refusal. Two of
 them — audience and issuer — are exactly the checks the sibling project's
 gateway skips (`options={"verify_aud": False}`, no `issuer=`), so they are
 the ones with demonstrated precedent for being left out.
-
-These tests use `cryptography` and PyJWT to MINT tokens. That is a test-time
-dependency only; nothing in the runtime path imports either.
 
 Run:  python -m pytest gateway/test_oidc.py -q
 """

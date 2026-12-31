@@ -97,6 +97,8 @@ import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 
+import jwt
+
 log = logging.getLogger("pep.oidc")
 
 
@@ -293,10 +295,6 @@ def metadata() -> dict:
         return _meta
 
 
-def _b64url_decode(seg: str) -> bytes:
-    return base64.urlsafe_b64decode(seg + "=" * (-len(seg) % 4))
-
-
 def _refresh_jwks(force: bool = False) -> None:
     global _jwks_fetched_at
     now = time.time()
@@ -322,48 +320,45 @@ def _signing_key(kid: str) -> dict:
     return _jwks[kid]
 
 
-# --- RS256 verification, stdlib only -----------------------------------------
-# The sibling project uses PyJWT. This process has no wheels available by
-# design (see the bundle Dockerfile), so the verification is written out. It
-# is a small amount of code and every line of it is a check that the sibling's
-# `jwt.decode` call either performs or was told to skip.
-def _rsa_verify(message: bytes, signature: bytes, n_b64: str, e_b64: str) -> bool:
-    """RSASSA-PKCS1-v1_5 over SHA-256, verified by re-encoding.
-
-    ALGORITHM IS FIXED AT RS256 BY CONSTRUCTION — there is no path here that
-    reads `alg` from the token and selects a verifier from it, which is the
-    shape that produces algorithm-confusion and `alg: none` acceptance. A
-    token claiming anything else is refused by the caller before arriving."""
-    n = int.from_bytes(_b64url_decode(n_b64), "big")
-    e = int.from_bytes(_b64url_decode(e_b64), "big")
-    s = int.from_bytes(signature, "big")
-    if s >= n:
-        return False
-    em = pow(s, e, n).to_bytes((n.bit_length() + 7) // 8, "big")
-    # PKCS#1 v1.5: 0x00 0x01 FF..FF 0x00 DigestInfo(SHA-256)
-    prefix = bytes.fromhex("3031300d060960864801650304020105000420")
-    expected = b"\x00\x01" + b"\xff" * (len(em) - len(prefix) - 35) + b"\x00" \
-        + prefix + hashlib.sha256(message).digest()
-    return secrets.compare_digest(em, expected)
+# --- RS256 verification, PyJWT over `cryptography` ---------------------------
+# This used to be a hand-written PKCS#1 v1.5 check, because the PEP ran as
+# stdlib-only source on a stock python image. Hand-written signature code is
+# the wrong thing to maintain in the component whose job is to refuse
+# requests, so verification is now PyJWT with the `cryptography` backend, the
+# same primitive the sibling project uses. The cost is a dependency: the PEP
+# is built from gateway/Dockerfile with the hash-pinned wheels in
+# gateway/requirements.txt, and no longer runs from a bare python image.
+#
+# Behaviour kept from the hand-written version:
+#   * ALGORITHM IS FIXED AT RS256: `algorithms=["RS256"]` is passed to decode
+#     and the key is built from a JWKS entry whose kty must be RSA, so `none`,
+#     HS256 (including HS256 keyed with the public key) and every other
+#     algorithm are refused.
+#   * The issuer is read from the UNVERIFIED claims, only to refuse, BEFORE
+#     the key lookup, so a foreign-issuer token costs no JWKS refresh.
+#   * The JWKS refreshes once, and only on an unknown kid (`_signing_key`).
+#   * `exp` is strict (no leeway); `nbf` is refused only beyond 60 s ahead.
+_NBF_SKEW_S = 60
 
 
-def verify_id_token(token: str, *, nonce: str | None = None) -> dict:
-    """Verify signature, issuer, audience and expiry. Return the claims.
-
-    EVERY CHECK BELOW IS ONE THE SIBLING PROJECT EITHER PERFORMS OR WAS
-    EXPLICITLY TOLD TO SKIP, and the two it skips (`aud`, `iss`) are the two
-    that decide whether a token minted for a DIFFERENT client in the same
-    realm is accepted here. In a realm that also holds service clients — as
-    this one does — that is the difference between a user gateway and an
-    anything-in-the-realm gateway."""
+def _unverified(token: str) -> tuple[dict, dict]:
+    """Header and claims, UNVERIFIED. Used only to refuse early."""
+    if not isinstance(token, str):
+        raise AuthError("malformed token")
     try:
-        h_b64, p_b64, s_b64 = token.split(".")
-        header = json.loads(_b64url_decode(h_b64))
-        claims = json.loads(_b64url_decode(p_b64))
-        signature = _b64url_decode(s_b64)
-    except Exception as exc:  # noqa: BLE001
+        header = jwt.get_unverified_header(token)
+        claims = jwt.decode(token, options={"verify_signature": False})
+    except jwt.PyJWTError as exc:
         raise AuthError(f"malformed token: {exc}") from exc
+    except Exception as exc:  # noqa: BLE001 — every failure is an AuthError
+        raise AuthError(f"malformed token: {exc}") from exc
+    if not isinstance(header, dict) or not isinstance(claims, dict):
+        raise AuthError("malformed token")
+    return header, claims
 
+
+def _verify(token: str, *, audience: str, require: list[str]) -> tuple[dict, dict]:
+    header, unverified = _unverified(token)
     if header.get("alg") != "RS256":
         raise AuthError(f"unexpected token algorithm {header.get('alg')!r}; "
                         "only RS256 is accepted")
@@ -375,26 +370,66 @@ def verify_id_token(token: str, *, nonce: str | None = None) -> dict:
     # "unknown key id" when the real fault is the issuer. This reads an
     # unverified claim only to REFUSE; nothing is accepted until the
     # signature below verifies.
-    if claims.get("iss") != ISSUER:
-        raise AuthError(f"issuer mismatch: token says {claims.get('iss')!r}")
-    key = _signing_key(header.get("kid", ""))
+    if unverified.get("iss") != ISSUER:
+        raise AuthError(f"issuer mismatch: token says {unverified.get('iss')!r}")
+    kid = header.get("kid", "")
+    key = _signing_key(kid if isinstance(kid, str) else "")
     if key.get("kty") != "RSA":
         raise AuthError(f"unsupported key type {key.get('kty')!r}")
-    if not _rsa_verify(f"{h_b64}.{p_b64}".encode(), signature,
-                       key["n"], key["e"]):
-        raise AuthError("token signature does not verify")
+    try:
+        public_key = jwt.PyJWK(key, algorithm="RS256").key
+    except Exception as exc:  # noqa: BLE001
+        raise AuthError(f"unusable signing key: {exc}") from exc
 
-    aud = claims.get("aud")
-    aud = [aud] if isinstance(aud, str) else list(aud or [])
-    if CLIENT_ID not in aud:
-        raise AuthError(f"audience {aud!r} does not include {CLIENT_ID!r}")
+    # exp/nbf are checked below so the strict-exp and 60 s nbf rules stay
+    # exactly as before; PyJWT verifies signature, iss, aud and presence.
+    try:
+        claims = jwt.decode(
+            token, public_key, algorithms=["RS256"],
+            audience=audience, issuer=ISSUER,
+            options={"require": require, "verify_exp": False,
+                     "verify_nbf": False, "verify_iat": False})
+    except jwt.InvalidSignatureError as exc:
+        raise AuthError("token signature does not verify") from exc
+    except jwt.InvalidAudienceError as exc:
+        aud = unverified.get("aud")
+        aud = [aud] if isinstance(aud, str) else list(aud or [])
+        raise AuthError(f"audience {aud!r} does not include {audience!r}") from exc
+    except jwt.InvalidIssuerError as exc:
+        raise AuthError(f"issuer mismatch: token says {unverified.get('iss')!r}") from exc
+    except jwt.MissingRequiredClaimError as exc:
+        if exc.claim == "sub":
+            raise AuthError("token carries no subject") from exc
+        if exc.claim == "aud":
+            raise AuthError(f"audience [] does not include {audience!r}") from exc
+        raise AuthError(f"token is missing the {exc.claim!r} claim") from exc
+    except Exception as exc:  # noqa: BLE001 — every failure is an AuthError
+        raise AuthError(f"token rejected: {exc}") from exc
 
     now = time.time()
-    if float(claims.get("exp", 0)) <= now:
+    try:
+        expired = float(claims["exp"]) <= now
+        early = "nbf" in claims and float(claims["nbf"]) > now + _NBF_SKEW_S
+    except (TypeError, ValueError) as exc:
+        raise AuthError("malformed time claim") from exc
+    if expired:
         raise AuthError("token has expired")
-    # `nbf` is optional; honour it when present rather than ignoring it.
-    if "nbf" in claims and float(claims["nbf"]) > now + 60:
+    if early:
         raise AuthError("token is not yet valid")
+    return header, claims
+
+
+def verify_id_token(token: str, *, nonce: str | None = None) -> dict:
+    """Verify signature, issuer, audience and expiry. Return the claims.
+
+    EVERY CHECK BELOW IS ONE THE SIBLING PROJECT EITHER PERFORMS OR WAS
+    EXPLICITLY TOLD TO SKIP, and the two it skips (`aud`, `iss`) are the two
+    that decide whether a token minted for a DIFFERENT client in the same
+    realm is accepted here. In a realm that also holds service clients — as
+    this one does — that is the difference between a user gateway and an
+    anything-in-the-realm gateway."""
+    _, claims = _verify(token, audience=CLIENT_ID,
+                        require=["exp", "iss", "aud", "sub"])
     if nonce is not None and claims.get("nonce") != nonce:
         raise AuthError("nonce mismatch — possible replay of another login")
     if not claims.get("sub"):
@@ -408,51 +443,7 @@ def verify_service_token(token: str, *, audience: str) -> dict:
     not-before are checked exactly as for an ID token; the audience is the
     one the caller names, and the token must carry a non-empty `azp` (the
     client it was issued to). No nonce: there is no login flow here."""
-    try:
-        h_b64, p_b64, s_b64 = token.split(".")
-        header = json.loads(_b64url_decode(h_b64))
-        claims = json.loads(_b64url_decode(p_b64))
-        signature = _b64url_decode(s_b64)
-    except Exception as exc:  # noqa: BLE001
-        raise AuthError(f"malformed token: {exc}") from exc
-    if not isinstance(header, dict) or not isinstance(claims, dict):
-        raise AuthError("malformed token")
-
-    if header.get("alg") != "RS256":
-        raise AuthError(f"unexpected token algorithm {header.get('alg')!r}; "
-                        "only RS256 is accepted")
-    # Issuer BEFORE the key lookup. A token from a foreign issuer must be
-    # refused for what it is, and must not cost a JWKS refresh:
-    # `_signing_key` refreshes on an unknown kid, so a stream of
-    # foreign-issuer tokens would otherwise hammer the IdP (and, at a
-    # severed tier, an unreachable one), and the refusal would read
-    # "unknown key id" when the real fault is the issuer. This reads an
-    # unverified claim only to REFUSE; nothing is accepted until the
-    # signature below verifies.
-    if claims.get("iss") != ISSUER:
-        raise AuthError(f"issuer mismatch: token says {claims.get('iss')!r}")
-    key = _signing_key(header.get("kid", ""))
-    if key.get("kty") != "RSA":
-        raise AuthError(f"unsupported key type {key.get('kty')!r}")
-    if not _rsa_verify(f"{h_b64}.{p_b64}".encode(), signature,
-                       key["n"], key["e"]):
-        raise AuthError("token signature does not verify")
-
-    aud = claims.get("aud")
-    aud = [aud] if isinstance(aud, str) else list(aud or [])
-    if audience not in aud:
-        raise AuthError(f"audience {aud!r} does not include {audience!r}")
-
-    now = time.time()
-    try:
-        expired = float(claims.get("exp", 0)) <= now
-        early = "nbf" in claims and float(claims["nbf"]) > now + 60
-    except (TypeError, ValueError) as exc:
-        raise AuthError("malformed time claim") from exc
-    if expired:
-        raise AuthError("token has expired")
-    if early:
-        raise AuthError("token is not yet valid")
+    _, claims = _verify(token, audience=audience, require=["exp", "iss", "aud"])
     azp = claims.get("azp")
     if not isinstance(azp, str) or not azp:
         raise AuthError("token carries no authorized party")
