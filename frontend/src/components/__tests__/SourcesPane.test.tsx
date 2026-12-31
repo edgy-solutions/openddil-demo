@@ -4,11 +4,14 @@ import { resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { cleanup, render, screen } from '@testing-library/react';
 import { SourcesPaneView } from '../SourcesPane';
-import type { Band, SourcesBody } from '../../lib/sources';
+import type { Band, DeclaredRecord, SourcesBody } from '../../lib/sources';
 
 const body = (
   o: Band | null, d: Band | null, v: Band | null,
-  over: { silent?: boolean; noCm?: boolean; noLogi?: boolean; disc?: boolean } = {},
+  over: {
+    silent?: boolean; noCm?: boolean; noLogi?: boolean; disc?: boolean;
+    declaration?: DeclaredRecord['declaration'];
+  } = {},
 ): SourcesBody => ({
   asset_id: 'dis:1:1:1010',
   platform_variant: 'MRAD_Sensor',
@@ -29,7 +32,7 @@ const body = (
                     manual_discrepancies: over.disc
                       ? [{ fault_code: 'FC-100', component: 'ENG-1', description: 'd', severity: 'MAJOR' }]
                       : [],
-                    declaration: null },
+                    declaration: over.declaration ?? null },
           band: d, tier: 'edge-01', source: 'cm-service', time: '2026-10-29T11:30:00Z',
         },
     derived: over.noLogi
@@ -99,5 +102,35 @@ describe('SourcesPane', () => {
       const src = readFileSync(resolve(__dirname, f), 'utf-8');
       expect(src).not.toMatch(forbidden);
     }
+  });
+
+  it('declaration, full form: declared by is shown, no withheld row', () => {
+    render(<SourcesPaneView data={body('ready', 'ready', 'ready', {
+      declaration: { declared_by: 'op.atl', declared_at: '2026-10-29T10:00:00Z' } })} />);
+    expect(screen.getByText('declared by')).toBeTruthy();
+    expect(screen.getByText('op.atl')).toBeTruthy();
+    expect(screen.queryByTestId('declaration-withheld')).toBeNull();
+  });
+
+  it('declaration, withheld form: one withheld row with the reference, no declared by', () => {
+    render(<SourcesPaneView data={body('ready', 'ready', 'ready', {
+      declaration: { withheld: true, reference: 'A1B2C3D4' } })} />);
+    const row = screen.getByTestId('declaration-withheld');
+    expect(row.textContent).toContain('declaration');
+    expect(row.textContent).toContain('withheld from this account');
+    expect(row.textContent).toContain('ref A1B2C3D4');
+    expect(screen.queryByText('declared by')).toBeNull();
+  });
+
+  it('declaration, withheld form without a reference: no ref text', () => {
+    render(<SourcesPaneView data={body('ready', 'ready', 'ready', {
+      declaration: { withheld: true } })} />);
+    expect(screen.getByTestId('declaration-withheld').textContent).not.toContain('ref ');
+  });
+
+  it('declaration, null: neither the withheld row nor declared by', () => {
+    render(<SourcesPaneView data={body('ready', 'ready', 'ready', { declaration: null })} />);
+    expect(screen.queryByTestId('declaration-withheld')).toBeNull();
+    expect(screen.queryByText('declared by')).toBeNull();
   });
 });

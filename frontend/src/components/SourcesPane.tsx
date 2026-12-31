@@ -64,7 +64,18 @@ export function SourcesPaneView({ data }: { data: SourcesBody }) {
                   {declared.record.manual_discrepancies.map((d, i) => (
                     <div key={i} className="text-rose-300">{d.fault_code} {d.component}</div>
                   ))}
-                  {declared.record.declaration && (
+                  {declared.record.declaration && 'withheld' in declared.record.declaration && (
+                    <div className="flex gap-2" data-testid="declaration-withheld">
+                      <span className="text-slate-500">declaration</span>
+                      <span className="text-slate-200 break-all">
+                        withheld from this account
+                        {declared.record.declaration.reference
+                          ? ` (ref ${declared.record.declaration.reference})`
+                          : ''}
+                      </span>
+                    </div>
+                  )}
+                  {declared.record.declaration && 'declared_by' in declared.record.declaration && (
                     <Row k="declared by" v={declared.record.declaration.declared_by} />
                   )}
                 </div>
