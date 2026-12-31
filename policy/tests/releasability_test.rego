@@ -14,6 +14,8 @@ import data.openddil.releasability
 users_fixture := {
 	"t_holder": {"nations": ["ATL"], "role": "operator", "holds": {"data_rights_holder": ["H1"]}},
 	"t_plain": {"nations": ["ATL"], "role": "operator"},
+	"t_steward": {"nations": ["ATL"], "role": "operator", "stewards": {"data_rights_holder": ["H1"]}},
+	"t_stewards_list": {"nations": ["ATL"], "role": "operator", "stewards": ["H1"]},
 	"t_holds_list": {"nations": ["ATL"], "role": "operator", "holds": ["H1"]},
 	"t_holds_string": {"nations": ["ATL"], "role": "operator", "holds": "H1"},
 }
@@ -29,6 +31,18 @@ test_holds_pass_through_unchanged if {
 
 test_no_holds_key_reads_empty if {
 	decision_for("t_plain").holds == {}
+}
+
+test_stewards_pass_through_unchanged if {
+	decision_for("t_steward").stewards == {"data_rights_holder": ["H1"]}
+}
+
+test_no_stewards_key_reads_empty if {
+	decision_for("t_plain").stewards == {}
+}
+
+test_stewards_that_are_a_list_read_empty if {
+	decision_for("t_stewards_list").stewards == {}
 }
 
 test_holds_that_are_a_list_read_empty if {
@@ -54,7 +68,7 @@ test_holds_do_not_change_nations if {
 test_the_decision_carries_every_field if {
 	object.keys(decision_for("t_plain")) == {
 		"accepts", "allow", "allowed_nations", "corpus_version", "holds",
-		"policy_version", "registry_version", "role", "subject_known",
+		"policy_version", "registry_version", "role", "stewards", "subject_known",
 		"trust_on_behalf_of",
 	}
 }

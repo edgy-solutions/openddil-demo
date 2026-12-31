@@ -118,6 +118,21 @@ holds := h if {
 }
 
 # ---------------------------------------------------------------------------
+# stewards — the authority to remove one's own holder value
+# ---------------------------------------------------------------------------
+# `users.yaml` may give a subject a `stewards:` key, `{dimension: [values]}`.
+# Stewardship is the authority to remove one's own holder value at the
+# declaration door under a holder-scoped policy. It is not read clearance and
+# never affects admission. Total, like `holds`: a missing or non-object value
+# reads as `{}`.
+default stewards := {}
+
+stewards := s if {
+	s := subject_record.stewards
+	is_object(s)
+}
+
+# ---------------------------------------------------------------------------
 # allow — a coarse "may this subject read at all?"
 # ---------------------------------------------------------------------------
 # NOT the filter, and not sufficient on its own. It exists so the gateway can
@@ -257,6 +272,8 @@ decision := {
 	"allowed_nations": allowed_nations,
 	# The subject's holds beyond nation, {dimension: [values]}; see the note above `holds`.
 	"holds": holds,
+	# What the subject may remove at the declaration door; see the note above `stewards`.
+	"stewards": stewards,
 	"policy_version": policy_version,
 	# WHICH ENTITLEMENTS CORPUS PRODUCED THIS. `policy_version` above versions
 	# the RULES; this versions the DATA, and they move independently — a

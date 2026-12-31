@@ -42,6 +42,8 @@ class FakeTopaz(BaseHTTPRequestHandler):
              "corpus_version": "c1", "role": role}
         if subject in state.get("holds", {}):
             x["holds"] = state["holds"][subject]
+        if subject in state.get("stewards", {}):
+            x["stewards"] = state["stewards"][subject]
         out = json.dumps({"response": {"result": [{"bindings": {"x": x}}]}}).encode()
         self.send_response(200)
         self.send_header("Content-Length", str(len(out)))
