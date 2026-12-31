@@ -3,10 +3,6 @@ name: Tests (gateway)
 # The PEP's tests (gateway/test_*.py), including the route audit that probes every label-filtered route with canary
 # strings. oidc.py verifies tokens with PyJWT + `cryptography`, so the job installs gateway/requirements.txt (the same
 # hash-pinned set the gateway image installs); pytest and PyYAML are the only extras. No secrets, no services.
-#
-# pull_request also starts on feat/link-control-grant, the branch #42's gateway changes are stacked on,
-# and on fix/exercise-link-steps-via-pep, the branch #61 is stacked on, so those pull requests are checked
-# before they reach master. Both entries are temporary and come out after the link set merges.
 on:
   push:
     branches: [ "master" ]
@@ -14,7 +10,7 @@ on:
       - "gateway/**"
       - ".github/workflows/tests-gateway.yml"
   pull_request:
-    branches: [ "master", "feat/link-control-grant", "fix/exercise-link-steps-via-pep" ]
+    branches: [ "master" ]
     paths:
       - "gateway/**"
       - ".github/workflows/tests-gateway.yml"

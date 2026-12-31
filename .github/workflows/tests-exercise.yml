@@ -3,9 +3,6 @@ name: Tests (exercise loop)
 # The exercise loop's tests (exercise/test_*.py): the control service that runs link steps through the PEP,
 # its token fetch and redirect refusal, and the stub adapter. They start local HTTP servers on loopback only;
 # no secrets, no services, no cluster.
-#
-# pull_request also starts on the two branches the exercise changes are stacked on, so their pull requests
-# are checked before they reach master: feat/link-control-grant and fix/exercise-link-steps-via-pep.
 on:
   push:
     branches: [ "master" ]
@@ -13,7 +10,7 @@ on:
       - "exercise/**"
       - ".github/workflows/tests-exercise.yml"
   pull_request:
-    branches: [ "master", "feat/link-control-grant", "fix/exercise-link-steps-via-pep" ]
+    branches: [ "master" ]
     paths:
       - "exercise/**"
       - ".github/workflows/tests-exercise.yml"
