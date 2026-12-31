@@ -158,3 +158,55 @@ def filter_decisions(payload: dict, nations: list[str]) -> dict:
         "withheld": withheld,
         "viewer_nations": sorted(set(nations)),
     }
+
+
+def filter_decisions_by_key(payload: dict, admitted: set[str]) -> dict:
+    """The key-rule form of `filter_decisions`: a record is shown iff its
+    `label_key` is in `admitted`, the same rule as every other labelled read
+    (OPENDDIL_LABEL_KEY_FILTER on). Same output shape and same validation:
+    ValueError on malformed input, no partial result.
+
+    - a record whose `label_key` is not a non-empty string is unlabelled:
+      withheld from every viewer, counted in `withheld`, never shown;
+    - a record whose key is not in `admitted` is hidden and counted nowhere
+      (a count of what a viewer cannot see is information about it);
+    - `admitted`/`refused` are recomputed over the shown records;
+    - `label_key` is removed from every shown record: no label field leaves
+      the route. Shown records are new dicts; the input is not changed.
+
+    `viewer_nations` is omitted: the key rule does not use nations, so
+    echoing them would present a rule that is not the one applied.
+    """
+    if not isinstance(payload, dict):
+        raise ValueError("payload must be a dict")
+    records = payload.get("records")
+    if not isinstance(records, list):
+        raise ValueError("payload['records'] must be a list")
+    for record in records:
+        if not isinstance(record, dict):
+            raise ValueError("every record must be a dict")
+
+    visible = []
+    n_admitted = 0
+    withheld = 0
+    for record in records:
+        key = record.get("label_key")
+        if not isinstance(key, str) or key == "":
+            withheld += 1
+            continue
+        if key not in admitted:
+            continue
+        visible.append({k: v for k, v in record.items() if k != "label_key"})
+        if record.get("allowed") is True:
+            n_admitted += 1
+
+    shown = len(visible)
+    return {
+        "destination": payload.get("destination"),
+        "policy_version": payload.get("policy_version"),
+        "corpus_version": payload.get("corpus_version"),
+        "records": visible,
+        "admitted": n_admitted,
+        "refused": shown - n_admitted,
+        "withheld": withheld,
+    }

@@ -65,13 +65,14 @@ def _record(key: str, originator: str | None = None,
         "owning_tier": owning_tier,
         "body": {"asset_id": asset_id} if asset_id else {},
         "decided_at": decided_at,
+        "label_key": None,
     }
 
 
 def _asset(asset_id: str, originator: str | None = None,
            releasable: list[str] | None = None) -> dict:
     return {"asset_id": asset_id, "originator_nation": originator,
-            "releasable_to": releasable or []}
+            "releasable_to": releasable or [], "label_key": None}
 
 
 def test_kind_path_decides_rows_through_the_real_gate(monkeypatch):
@@ -109,6 +110,7 @@ def test_kind_path_decides_rows_through_the_real_gate(monkeypatch):
     assert by_key["rec-1"]["owning_tier"] == "edge-01"
     assert by_key["rec-1"]["decided_at"] == "2026-10-02T00:00:00+00:00"
     assert by_key["rec-1"]["body"] == {"asset_id": "dis:1:1:1"}
+    assert all(r["label_key"] is None for r in result["records"])
 
 
 def test_destination_whose_accepts_lacks_kind_refuses_every_row(monkeypatch):
@@ -159,6 +161,7 @@ def test_no_kind_path_reads_asset_rows_unchanged(monkeypatch):
     assert result["records"][0]["asset_id"] == "dis:1:1:1000"
     assert "key" not in result["records"][0]
     assert "body" not in result["records"][0]
+    assert result["records"][0]["label_key"] is None
 
 
 def test_unknown_destination_reads_asset_rows_same_as_today(monkeypatch):
