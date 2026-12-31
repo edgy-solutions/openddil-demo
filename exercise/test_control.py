@@ -2031,6 +2031,10 @@ TPX = "http://openddil-toxiproxy:8475"
     (TPX + "//proxies/x", "written plainly"),
     (PEP + "/proxies/../picture", "are not available to sequences"),
     (PEP + "/reset", "are not available to sequences"),
+    (PEP + "/reset/", "are not available to sequences"),
+    (PEP + "/populate/", "are not available to sequences"),
+    (PEP + "//reset", "are not available to sequences"),
+    (PEP + "//populate", "are not available to sequences"),
 ])
 def test_l1_toxiproxy_write_endpoints_and_unclean_paths_are_refused(tmp_path, url, frag):
     seq = {"d": {"label": "d", "steps": [{"method": "POST", "url": url, "body": {}}]}}
@@ -2205,3 +2209,212 @@ def test_l3_token_is_refreshed_30s_before_expiry(tmp_path):
         assert lc.headers("a")["Authorization"] == "Bearer tok-2"
     finally:
         tok.shutdown()
+
+
+@pytest.mark.parametrize("path", ["/Proxies/x", "/PROXIES/x", "/%50roxies/x", "/pRoxies/x/toxics"])
+def test_l1_mixed_case_link_paths_are_refused_at_load(tmp_path, path):
+    seq = {"d": {"label": "d", "steps": [{"method": "POST", "url": PEP + path, "body": {}}]}}
+    with pytest.raises(control.AdapterConfigError,
+                       match="must be written exactly /proxies/... in lower case") as exc:
+        control.load_sequences(_seq_file(tmp_path, seq), _lc(subject="svc"))
+    assert "'d'" in str(exc.value) and "step 0" in str(exc.value)
+
+
+@pytest.mark.parametrize("path", ["/Reset", "/RESET", "/Populate", "/pOPULATE", "/%52eset",
+                                  "/x/../Reset", "//Populate", "//Reset", "/Reset/",
+                                  "/POPULATE/"])
+def test_l1_other_spellings_of_reset_and_populate_are_refused_at_load(tmp_path, path):
+    """/reset and /populate are refused as link steps. Another spelling was
+    not recognised and loaded as an ordinary step, sent straight to its
+    target with no PEP in the way."""
+    seq = {"d": {"label": "d", "steps": [{"method": "POST", "url": PEP + path, "body": {}}]}}
+    with pytest.raises(control.AdapterConfigError,
+                       match="not available to sequences in any spelling") as exc:
+        control.load_sequences(_seq_file(tmp_path, seq), _lc(subject="svc"))
+    assert "'d'" in str(exc.value) and "step 0" in str(exc.value)
+
+
+@pytest.mark.parametrize("url", ["http://dis-sim-radar-control:8097/Reset",
+                                 "http://dis-sim-radar-control:8097/POPULATE/",
+                                 TPX + "/Populate"])
+def test_l1_other_spellings_are_refused_whatever_the_step_target(tmp_path, url):
+    """The refusal reads the path alone, so a step to any service whose path
+    is one of the two words in another spelling is refused too."""
+    seq = {"d": {"label": "d", "steps": [{"method": "POST", "url": url, "body": {}}]}}
+    with pytest.raises(control.AdapterConfigError,
+                       match="not available to sequences in any spelling"):
+        control.load_sequences(_seq_file(tmp_path, seq), _lc(subject="svc"))
+
+
+@pytest.mark.parametrize("path", ["/resets", "/Reset/now", "/api/Reset", "/populated"])
+def test_l1_paths_that_only_resemble_reset_or_populate_still_load(tmp_path, path):
+    seq = {"d": {"label": "d", "steps": [{"method": "POST", "url": PEP + path, "body": {}}]}}
+    out = control.load_sequences(_seq_file(tmp_path, seq), _lc(subject="svc"))
+    assert not control.is_link_url(out["d"]["steps"][0]["url"])
+
+
+def test_l1_lower_case_link_path_is_still_a_link_step(tmp_path):
+    seq = {"d": {"label": "d", "steps": [{"method": "POST", "url": PEP + "/proxies/x", "body": {}}]}}
+    out = control.load_sequences(_seq_file(tmp_path, seq), _lc(subject="svc"))
+    assert control.is_link_url(out["d"]["steps"][0]["url"])
+
+
+_BAD_LINK_NAMES = ["/proxies/p1;x", "/proxies/p1.", "/proxies/.p1", "/proxies/p1..x",
+                   "/proxies/p1:x", "/proxies/p1,x", "/proxies/p1~", "/proxies/p1$",
+                   "/proxies/p1\\x",
+                   "/proxies/p1/toxics/t;x", "/proxies/p1/toxics/t.", "/proxies/p1;x/toxics"]
+
+
+@pytest.mark.parametrize("path", _BAD_LINK_NAMES)
+def test_l1_link_step_with_an_unplain_name_is_refused_at_load(tmp_path, path):
+    seq = {"d": {"label": "d", "steps": [{"method": "POST", "url": PEP + path, "body": {}}]}}
+    with pytest.raises(control.AdapterConfigError, match="may hold only letters, digits") as exc:
+        control.load_sequences(_seq_file(tmp_path, seq), _lc(subject="svc"))
+    assert "'d'" in str(exc.value) and "step 0" in str(exc.value)
+
+
+@pytest.mark.parametrize("path", ["/proxies/uplink", "/proxies/uplink-region-east/toxics",
+                                  "/proxies/edge-01/toxics/latency_downstream",
+                                  "/proxies/a.b", "/proxies/Uplink_1", "/proxies/x"])
+def test_l1_link_step_with_a_plain_name_still_loads(tmp_path, path):
+    seq = {"d": {"label": "d", "steps": [{"method": "POST", "url": PEP + path, "body": {}}]}}
+    out = control.load_sequences(_seq_file(tmp_path, seq), _lc(subject="svc"))
+    assert control.is_link_url(out["d"]["steps"][0]["url"])
+
+
+def test_l1_name_refusal_does_not_echo_the_value(tmp_path):
+    seq = {"d": {"label": "d", "steps": [
+        {"method": "POST", "url": PEP + "/proxies/p1;x", "body": {}}]}}
+    with pytest.raises(control.AdapterConfigError) as exc:
+        control.load_sequences(_seq_file(tmp_path, seq), _lc(subject="svc"))
+    assert "p1;x" not in str(exc.value) and ";" not in str(exc.value)
+
+
+_WHITE_MSG = "must not hold white space or control characters"
+
+
+def _one_step_file(tmp_path, url):
+    seq = {"d": {"label": "d", "steps": [{"method": "POST", "url": url, "body": {}}]}}
+    return _seq_file(tmp_path, seq)
+
+
+def test_l1_link_name_ending_in_a_line_feed_is_refused_at_load(tmp_path):
+    with pytest.raises(control.AdapterConfigError, match=_WHITE_MSG):
+        control.load_sequences(_one_step_file(tmp_path, PEP + "/proxies/p1\n"),
+                               _lc(subject="svc"))
+
+
+@pytest.mark.parametrize("url", [
+    PEP + "/proxies/p1\n", PEP + "/proxies/p1\r", PEP + "/prox\there/p1",
+    PEP + "/proxies/p 1", PEP + "/proxies/p1\x00", PEP + "/proxies/p1\x7f",
+    PEP + "/proxies/p1\u00a0",
+    PEP + "/other\n", PEP + "/other path"])
+def test_l1_address_with_white_space_or_control_character_is_refused(tmp_path, url):
+    with pytest.raises(control.AdapterConfigError, match=_WHITE_MSG) as exc:
+        control.load_sequences(_one_step_file(tmp_path, url), _lc(subject="svc"))
+    assert "'d'" in str(exc.value) and "step 0" in str(exc.value)
+    assert "other" not in str(exc.value) and "p1" not in str(exc.value)
+
+
+def test_l1_plain_address_still_loads_unchanged(tmp_path):
+    out = control.load_sequences(_one_step_file(tmp_path, PEP + "/other"), _lc(subject="svc"))
+    assert out["d"]["steps"][0]["url"] == PEP + "/other"
+
+
+_FORMAT_MSG = "must not hold format characters"
+
+
+@pytest.mark.parametrize("char", ["\u200b", "\u200d", "\ufeff", "\u202e"])
+@pytest.mark.parametrize("base", ["/proxies/p1", "/other"])
+def test_l1_address_with_a_format_character_is_refused(tmp_path, base, char):
+    with pytest.raises(control.AdapterConfigError, match=_FORMAT_MSG) as exc:
+        control.load_sequences(_one_step_file(tmp_path, PEP + base + char),
+                               _lc(subject="svc"))
+    assert "'d'" in str(exc.value) and "step 0" in str(exc.value)
+    assert "other" not in str(exc.value) and "p1" not in str(exc.value)
+
+
+def test_l1_address_without_a_format_character_still_loads(tmp_path):
+    out = control.load_sequences(_one_step_file(tmp_path, PEP + "/other"), _lc(subject="svc"))
+    assert out["d"]["steps"][0]["url"] == PEP + "/other"
+
+
+_ENCODED_CTL_MSG = "must not hold percent-encoded control characters"
+
+
+@pytest.mark.parametrize("path", ["/other%0a", "/other%0A", "/other%0d", "/other%00",
+                                  "/other%09", "/other%7f", "/other?x=%0a"])
+def test_l1_encoded_control_character_in_an_ordinary_step_is_refused(tmp_path, path):
+    with pytest.raises(control.AdapterConfigError, match=_ENCODED_CTL_MSG) as exc:
+        control.load_sequences(_one_step_file(tmp_path, PEP + path), _lc(subject="svc"))
+    assert "'d'" in str(exc.value) and "step 0" in str(exc.value)
+    assert "other" not in str(exc.value)
+
+
+@pytest.mark.parametrize("path", ["/other", "/other%20x", "/other%250a"])
+def test_l1_encoded_space_and_doubly_encoded_control_still_load(tmp_path, path):
+    out = control.load_sequences(_one_step_file(tmp_path, PEP + path), _lc(subject="svc"))
+    assert out["d"]["steps"][0]["url"] == PEP + path
+
+
+@pytest.mark.parametrize("tail", ["/proxies/p1?x=1", "/proxies/p1?x=%0a",
+                                  "/proxies/p1#f%0a", "/proxies/p1/toxics?a=b%00",
+                                  "/proxies/p1?", "/proxies/p1#"])
+def test_l1_link_step_with_a_query_or_a_fragment_is_refused(tmp_path, tail):
+    with pytest.raises(control.AdapterConfigError,
+                       match="a link step's address must not carry a query or a fragment") as exc:
+        control.load_sequences(_one_step_file(tmp_path, PEP + tail), _lc(subject="svc"))
+    msg = str(exc.value)
+    assert "'d'" in msg and "step 0" in msg
+    assert "p1" not in msg and "x=" not in msg and "%0a" not in msg
+
+
+def test_l1_ordinary_link_step_still_loads(tmp_path):
+    out = control.load_sequences(_one_step_file(tmp_path, PEP + "/proxies/p1"), _lc(subject="svc"))
+    assert out["d"]["steps"][0]["url"] == PEP + "/proxies/p1"
+    assert control.is_link_url(out["d"]["steps"][0]["url"])
+
+
+@pytest.mark.parametrize("tail", ["/other?x=1", "/other#f"])
+def test_l1_query_and_fragment_of_an_ordinary_step_still_load(tmp_path, tail):
+    out = control.load_sequences(_one_step_file(tmp_path, PEP + tail), _lc(subject="svc"))
+    assert out["d"]["steps"][0]["url"] == PEP + tail
+
+
+def test_l1_address_past_the_pep_with_a_query_is_told_before_the_query(tmp_path):
+    with pytest.raises(control.AdapterConfigError, match="go through the PEP"):
+        control.load_sequences(
+            _one_step_file(tmp_path, TPX + "/proxies/p1?x=1"), _lc(subject="svc"))
+
+
+@pytest.mark.parametrize("plain, extra", [("/proxies/p1;x", "?x=1"),
+                                          ("/proxies/p1/other/t1", "?x=1"),
+                                          ("/proxies/p1/toxics/t1/more", "#f")])
+def test_l1_link_step_wrong_in_a_second_way_is_told_of_the_query_first(tmp_path, plain, extra):
+    # Without the query or fragment the address is refused for its name or its shape.
+    with pytest.raises(control.AdapterConfigError) as exc:
+        control.load_sequences(_one_step_file(tmp_path, PEP + plain), _lc(subject="svc"))
+    assert "query" not in str(exc.value)
+    # With it, the query or fragment is what the message names.
+    with pytest.raises(control.AdapterConfigError,
+                       match="a link step's address must not carry a query or a fragment"):
+        control.load_sequences(_one_step_file(tmp_path, PEP + plain + extra), _lc(subject="svc"))
+
+
+@pytest.mark.parametrize("path", ["/proxies/p1/x", "/proxies/p1/x/y/z",
+                                  "/proxies/p1/toxics/t/extra", "/proxies/p1/Toxics"])
+def test_l1_link_path_of_an_unknown_shape_is_refused(tmp_path, path):
+    with pytest.raises(control.AdapterConfigError, match="a link step's path is /proxies/"):
+        control.load_sequences(_one_step_file(tmp_path, PEP + path), _lc(subject="svc"))
+
+
+@pytest.mark.parametrize("path", ["/proxies/p1", "/proxies/p1/toxics", "/proxies/p1/toxics/t"])
+def test_l1_link_path_of_a_known_shape_still_loads(tmp_path, path):
+    out = control.load_sequences(_one_step_file(tmp_path, PEP + path), _lc(subject="svc"))
+    assert control.is_link_url(out["d"]["steps"][0]["url"])
+
+
+def test_l1_address_past_the_pep_is_told_before_the_name(tmp_path):
+    with pytest.raises(control.AdapterConfigError, match="go through the PEP"):
+        control.load_sequences(
+            _one_step_file(tmp_path, TPX + "/proxies/p1;x"), _lc(subject="svc"))

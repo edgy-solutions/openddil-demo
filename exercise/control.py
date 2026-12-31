@@ -35,7 +35,20 @@ LINK STEPS GO THROUGH THE PEP. A call step whose URL path is /proxies, starts
 /proxies/, or is /reset or /populate (read raw, unquoted or normalized) is a
 link step: Toxiproxy's write endpoints. Only plain /proxies/... paths (a cut, a
 heal, a toxic) are allowed; /reset, /populate and /proxies are refused whatever
-the host, so a non-Toxiproxy service with those paths cannot be a sequence step. Such a step must be addressed to EXERCISE_LINK_CONTROL_PEP_URL,
+the host, so a non-Toxiproxy service with those paths cannot be a sequence step.
+Another letter case of /proxies/..., /reset or /populate is refused too: it
+would not be recognised as a link step and would go out as an ordinary one.
+Toxiproxy 2.12.0 answered 404 to every such spelling that was tried, so this
+is a precaution that does not rest on the proxy staying that strict.
+Names inside a link path hold only letters, digits, '-' and '_', with single
+dots inside; anything else is refused at load.
+A link path is one of three shapes: /proxies/<proxy>, /proxies/<proxy>/toxics
+or /proxies/<proxy>/toxics/<toxic>; any other second word, or more names, is
+refused at load. A step address may not hold white space or control
+characters. Toxiproxy 2.12.0, asked directly, answered 404 to /proxies/<name>
+where the name held a semicolon or ended in a dot; what the PEP answers to
+those was not measured.
+Such a step must be addressed to EXERCISE_LINK_CONTROL_PEP_URL,
 never to Toxiproxy directly (a sequence file that says otherwise is refused at
 startup), and it is sent with this service's own credentials: an OAuth2
 client_credentials Bearer token (EXERCISE_LINK_CONTROL_TOKEN_URL, _CLIENT_ID,
@@ -59,9 +72,12 @@ import ssl
 import sys
 import threading
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
+
+from tls_context import tls_context
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -69,6 +85,8 @@ from typing import Any
 
 log = logging.getLogger("exercise.control")
 
+# One name inside a link path: letters, digits, '-' and '_', joined by single dots.
+_LINK_NAME_RE = re.compile(r"[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*")
 _WAN_PROXY_RE = re.compile(r"^/proxies/(?P<proxy>[^/]+)$")
 _WAN_TOXICS_RE = re.compile(r"^/proxies/(?P<proxy>[^/]+)/toxics(/.*)?$")
 
@@ -98,6 +116,43 @@ TOKEN_DEFAULT_TTL_S = 60.0
 ON_BEHALF_MAX = 128
 
 
+class RedirectRefused(Exception):
+    """A request that carried credentials was answered with a redirect. The
+    message names the status and the Location host only: never the path or
+    query, which could carry anything."""
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        target = urllib.parse.urljoin(req.full_url, newurl)
+        host = urllib.parse.urlsplit(target).hostname or "unknown host"
+        raise RedirectRefused(f"redirect refused: status {code} to host {host}")
+
+
+# The opener for every request that carries credentials (the token fetch, which
+# sends the client secret, and every link step). urllib would otherwise follow a
+# 3xx and copy the request's headers, Authorization included, to the new place.
+# This one reports the 3xx as a failure and sends nothing further.
+# Its HTTPSHandler carries tls_context(), the TLS 1.2 floor every other call
+# here is given; an opener built without one would use Python's default.
+_CREDENTIALED_OPENER = urllib.request.build_opener(
+    _NoRedirect, urllib.request.HTTPSHandler(context=tls_context()))
+
+# The opener for a request that carries no credentials: urllib's own redirect
+# handling, on the same TLS floor. urlopen given a context builds a fresh
+# opener on each call; one built here once is the same thing, made once.
+_PLAIN_OPENER = urllib.request.build_opener(
+    urllib.request.HTTPSHandler(context=tls_context()))
+
+
+def _kube_opener(ctx: ssl.SSLContext | None) -> urllib.request.OpenerDirector:
+    """The no-redirect opener for the in-cluster API, on the SA's TLS context
+    when there is one."""
+    if ctx is None:
+        return _CREDENTIALED_OPENER
+    return urllib.request.build_opener(_NoRedirect, urllib.request.HTTPSHandler(context=ctx))
+
+
 class LinkControlError(RuntimeError):
     """A link-control credential could not be obtained. The message is safe to
     record: it never carries the client secret or a token."""
@@ -122,6 +177,27 @@ def is_link_url(url: str) -> bool:
     raw = urllib.parse.urlsplit(url).path
     return (_is_link_path(_normalized_path(url)) or _is_link_path(raw)
             or _is_link_path(urllib.parse.unquote(raw)))
+
+
+def _mixed_case_link_path(url: str) -> bool:
+    """True when the URL, read raw, unquoted or normalized and ignoring case,
+    is /proxies or under /proxies/. Called only for a URL `is_link_url`
+    refused, so this is exactly the other spellings of a link path."""
+    raw = urllib.parse.urlsplit(url).path
+    for path in (raw, urllib.parse.unquote(raw), _normalized_path(url)):
+        low = path.lower()
+        if low == "/proxies" or low.startswith("/proxies/"):
+            return True
+    return False
+
+
+def _other_spelling_of_bulk_path(url: str) -> bool:
+    """True when the URL, read raw, unquoted or normalized and ignoring case,
+    is /reset or /populate. Called only for a URL `is_link_url` did not take,
+    so this is exactly the other spellings of those two paths."""
+    raw = urllib.parse.urlsplit(url).path
+    return any(path.lower() in ("/reset", "/populate")
+               for path in (raw, urllib.parse.unquote(raw), _normalized_path(url)))
 
 
 class LinkControl:
@@ -190,8 +266,10 @@ class LinkControl:
         # Errors below name the failure class or status only: an exception's
         # own text could echo the request.
         try:
-            with urllib.request.urlopen(req, timeout=TOKEN_TIMEOUT_S) as resp:
+            with _CREDENTIALED_OPENER.open(req, timeout=TOKEN_TIMEOUT_S) as resp:
                 answer = json.loads(resp.read())
+        except RedirectRefused as exc:
+            raise LinkControlError(f"token endpoint {exc}") from None
         except urllib.error.HTTPError as exc:
             exc.read()
             raise LinkControlError(f"token endpoint answered {exc.code}") from None
@@ -324,7 +402,15 @@ def load_sequences(path: str | os.PathLike | None,
     with any link step needs exactly one credential kind configured. Without
     `link_control`, every link step is refused. /reset and /populate are
     refused whatever the host, so a non-Toxiproxy service with those exact
-    paths cannot be a sequence step.
+    paths cannot be a sequence step. Names inside a link path hold only
+    letters, digits, '-' and '_', with single dots inside; anything else is
+    refused at load. A link step's address has no query and no fragment.
+    A link path is one of three shapes: /proxies/<proxy>, /proxies/<proxy>/toxics
+    or /proxies/<proxy>/toxics/<toxic>; any other shape is refused at load. A
+    step address may not hold white space or control characters. Toxiproxy
+    2.12.0, asked directly, answered 404 to /proxies/<name> where the name held
+    a semicolon or ended in a dot; what the PEP answers to those was not
+    measured.
     """
     if path is None or str(path).strip() == "":
         return {}
@@ -385,6 +471,13 @@ def load_sequences(path: str | os.PathLike | None,
                 raise AdapterConfigError(f"{where}: missing 'method'")
             if not isinstance(url, str) or not url.startswith("http://"):
                 raise AdapterConfigError(f"{where}: 'url' must be a string starting http://")
+            if any(c.isspace() or unicodedata.category(c) == "Cc" for c in url):
+                raise AdapterConfigError(
+                    f"{where}: 'url' must not hold white space or control characters")
+            if any(unicodedata.category(c) == "Cf" for c in url):
+                raise AdapterConfigError(
+                    f"{where}: 'url' must not hold format characters "
+                    "(invisible ones such as a zero-width space)")
             parts = urllib.parse.urlsplit(url)
             if not parts.hostname or "@" in parts.netloc:
                 raise AdapterConfigError(
@@ -402,11 +495,36 @@ def load_sequences(path: str | os.PathLike | None,
                 if not prefix or not url.startswith(prefix):
                     raise AdapterConfigError(
                         f"{where}: link steps go through the PEP (EXERCISE_LINK_CONTROL_PEP_URL)")
+                if parts.query or parts.fragment or "?" in url or "#" in url:
+                    raise AdapterConfigError(
+                        f"{where}: a link step's address must not carry a query or a fragment")
+                segs = urllib.parse.urlsplit(url).path[len("/proxies/"):].split("/")
+                if not (len(segs) == 1 or (len(segs) in (2, 3) and segs[1] == "toxics")):
+                    raise AdapterConfigError(
+                        f"{where}: a link step's path is /proxies/<proxy>, "
+                        "/proxies/<proxy>/toxics or /proxies/<proxy>/toxics/<toxic>")
+                if not all(_LINK_NAME_RE.fullmatch(seg) for seg in segs[:1] + segs[2:]):
+                    raise AdapterConfigError(
+                        f"{where}: a link step's proxy and toxic names may hold only "
+                        "letters, digits, '-' and '_', with single dots inside")
                 if link_control.mode() is None:
                     raise AdapterConfigError(
                         f"{where}: link steps need exactly one of EXERCISE_LINK_CONTROL_TOKEN_URL, "
                         "_CLIENT_ID and _CLIENT_SECRET_FILE (all three) or "
                         "EXERCISE_LINK_CONTROL_SUBJECT, not both and not part of the trio")
+            elif _other_spelling_of_bulk_path(url):
+                raise AdapterConfigError(
+                    f"{where}: Toxiproxy's /reset and /populate are not available to "
+                    "sequences in any spelling; change one link at a time through the PEP")
+            elif _mixed_case_link_path(url):
+                raise AdapterConfigError(
+                    f"{where}: a path under /proxies/ must be written exactly "
+                    "/proxies/... in lower case; any other spelling would be sent "
+                    "as an ordinary step, without the PEP and without credentials")
+            if not is_link_url(url) and any(
+                    unicodedata.category(c) == "Cc" for c in urllib.parse.unquote(url)):
+                raise AdapterConfigError(
+                    f"{where}: 'url' must not hold percent-encoded control characters")
             if not isinstance(body, dict):
                 raise AdapterConfigError(f"{where}: 'body' must be an object")
             if step_name is not None and not isinstance(step_name, str):
@@ -453,7 +571,7 @@ def _scrape_one(url: str, timeout: float = 5.0) -> float | None:
     the two cases this module never tells apart at the per-source level
     (per source: reachable with a rate, or unreachable/absent)."""
     try:
-        with urllib.request.urlopen(url, timeout=timeout) as resp:
+        with urllib.request.urlopen(url, timeout=timeout, context=tls_context()) as resp:
             text = resp.read().decode("utf-8", "replace")
     except Exception:  # noqa: BLE001 -- any failure here is "unreachable"
         return None
@@ -719,14 +837,14 @@ class KubeApi:
                 if ":" in host:
                     host = f"[{host}]"
                 base = f"https://{host}:{port}"
-                ctx = ssl.create_default_context(cafile=str(self.sa_dir / "ca.crt"))
+                ctx = tls_context(cafile=str(self.sa_dir / "ca.crt"))
             headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
             data = None
             if body is not None:
                 data = json.dumps(body).encode("utf-8")
                 headers["Content-Type"] = content_type
             req = urllib.request.Request(base + path, data=data, method=method, headers=headers)
-            with urllib.request.urlopen(req, timeout=KUBE_API_TIMEOUT_S, context=ctx) as resp:
+            with _kube_opener(ctx).open(req, timeout=KUBE_API_TIMEOUT_S) as resp:
                 raw = resp.read()
                 status = resp.status
         except urllib.error.HTTPError as exc:
@@ -821,7 +939,7 @@ def count_open(url: str, timeout: float = PREFLIGHT_TIMEOUT_S) -> int:
     req = urllib.request.Request(
         url.rstrip("/") + "/query", data=json.dumps({"query": PREFLIGHT_SQL}).encode("utf-8"),
         method="POST", headers={"content-type": "application/json", "accept": "application/json"})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 -- chart-set URL
+    with urllib.request.urlopen(req, timeout=timeout, context=tls_context()) as resp:  # noqa: S310 -- chart-set URL
         data = json.loads(resp.read(65536))
     n = data["rows"][0]["n"]
     if isinstance(n, bool) or not isinstance(n, int) or n < 0:
@@ -997,12 +1115,21 @@ class AppState:
 
     @staticmethod
     def _send_call(url: str, method: str, body: dict[str, Any],
-                   extra_headers: dict[str, str] | None = None) -> tuple[int | None, str | None]:
+                   extra_headers: dict[str, str] | None = None
+                   ) -> tuple[int | None, str | None]:
         data = json.dumps(body).encode("utf-8")
         headers = {"Content-Type": "application/json", **(extra_headers or {})}
         req = urllib.request.Request(url, data=data, method=method, headers=headers)
         try:
-            with urllib.request.urlopen(req, timeout=5) as resp:
+            # Any call that carries a credential header refuses redirects.
+            # Both paths are given the TLS floor.
+            credentialed = any(k.lower() in ("authorization", SUBJECT_HEADER.lower())
+                               for k in headers)
+            if credentialed:
+                sent = _CREDENTIALED_OPENER.open(req, timeout=5)
+            else:
+                sent = _PLAIN_OPENER.open(req, timeout=5)
+            with sent as resp:
                 resp.read()
                 return resp.status, None
         except urllib.error.HTTPError as exc:
@@ -1348,7 +1475,7 @@ class LoopSampler:
 
     def _fetch(self, url: str, metric: str, label: tuple[str, str]) -> float | None:
         try:
-            with urllib.request.urlopen(url, timeout=self.timeout) as resp:
+            with urllib.request.urlopen(url, timeout=self.timeout, context=tls_context()) as resp:
                 text = resp.read().decode("utf-8", "replace")
         except Exception:  # noqa: BLE001 -- any failure here is "unknown"
             return None

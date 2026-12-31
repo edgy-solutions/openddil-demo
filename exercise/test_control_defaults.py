@@ -5,6 +5,7 @@ Run:  py -3 -m pytest exercise/test_control_defaults.py -q
 """
 from __future__ import annotations
 
+import types
 import urllib.request
 from pathlib import Path
 
@@ -28,6 +29,9 @@ def test_empty_env_gives_an_empty_link_control_and_no_token_request(monkeypatch)
         def no_network(*a, **kw):
             raise AssertionError("a token request was made")
         monkeypatch.setattr(urllib.request, "urlopen", no_network)
+        # The token fetch sends through the credentialed opener, not urlopen.
+        for name in ("_CREDENTIALED_OPENER", "_PLAIN_OPENER"):
+            monkeypatch.setattr(control, name, types.SimpleNamespace(open=no_network))
         lc = control.LinkControl.from_env({})
         assert all(getattr(lc, f) == "" for f in FIELDS)
         assert lc.mode() is None

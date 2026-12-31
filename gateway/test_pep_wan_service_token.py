@@ -288,6 +288,29 @@ def test_bearer_in_header_mode_is_401_and_recorded(url, key, env, monkeypatch, c
     _no_token_text(caplog, token)
 
 
+def test_pins_current_behaviour_a_lower_case_bearer_scheme_gets_no_bearer_handling(
+        url, key, caplog):
+    """Pins what the PEP does today; it does not say this is right. The Bearer
+    check is case-sensitive ("Bearer " only), so `Authorization: bearer <valid
+    token>` is not read as a service token. It falls through to the session
+    path, and with no session the call is refused as unauthenticated (401),
+    nothing forwarded, and no service-token decision is recorded for it."""
+    token = mint(key)
+    req = urllib.request.Request(url + PATH, data=json.dumps(SEVER).encode(), method="POST")
+    req.add_header("Content-Type", "application/json")
+    req.add_header("Authorization", f"bearer {token}")
+    with caplog.at_level("INFO"):
+        try:
+            with urllib.request.urlopen(req, timeout=10) as r:
+                code = r.status
+        except urllib.error.HTTPError as e:
+            code = e.code
+    assert code == 401
+    assert state["wan_calls"] == []
+    assert all(d.get("via") != "service-token" for d in _decisions(caplog))
+    _no_token_text(caplog, token)
+
+
 def test_garbage_token_is_401_and_not_logged(url, caplog):
     with caplog.at_level("INFO"):
         code, _, _ = _post(url + PATH, "not.a.jwt-secret-material", SEVER)
