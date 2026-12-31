@@ -29,7 +29,22 @@ answers 202 with a run record whose per-step state is served by GET
 transport error, is marked failed, every later step is skipped and the run is
 halted; a halted run undoes nothing, whatever the executed steps changed stays
 changed. A URL never carries credentials: a sequence file with one in a URL is
-refused at startup. Only one sequence runs at a time, and the run lives in
+refused at startup.
+
+LINK STEPS GO THROUGH THE PEP. A call step whose URL path is /proxies, starts
+/proxies/, or is /reset or /populate (read raw, unquoted or normalized) is a
+link step: Toxiproxy's write endpoints. Only plain /proxies/... paths (a cut, a
+heal, a toxic) are allowed; /reset, /populate and /proxies are refused whatever
+the host, so a non-Toxiproxy service with those paths cannot be a sequence step. Such a step must be addressed to EXERCISE_LINK_CONTROL_PEP_URL,
+never to Toxiproxy directly (a sequence file that says otherwise is refused at
+startup), and it is sent with this service's own credentials: an OAuth2
+client_credentials Bearer token (EXERCISE_LINK_CONTROL_TOKEN_URL, _CLIENT_ID,
+_CLIENT_SECRET_FILE) or, in header mode for compose and tests only,
+X-OpenDDIL-Subject (EXERCISE_LINK_CONTROL_SUBJECT), plus
+X-OpenDDIL-On-Behalf-Of naming the subject who pressed the sequence. The PEP
+requires a role to change a link and records every change as a decision; the
+on-behalf-of value is claimed by this service and decides nothing there. Every
+other step is sent exactly as before, with no credentials. Only one sequence runs at a time, and the run lives in
 memory only: a pod restart loses a running sequence.
 """
 from __future__ import annotations
@@ -38,6 +53,7 @@ import json
 import logging
 import os
 import copy
+import posixpath
 import re
 import ssl
 import sys
@@ -68,6 +84,153 @@ _METRIC_LINE_RE = re.compile(
     r'^dis_pdus_received_total(\{(?P<labels>[^}]*)\})?\s+(?P<value>[-+0-9.eE]+)'
 )
 _PDU_TYPE_1_RE = re.compile(r'(^|[,{])\s*pdu_type\s*=\s*"1"\s*([,}]|$)')
+
+
+# --- link control: link steps go through the PEP --------------------------------
+
+LINK_PATH_PREFIX = "/proxies/"
+# Refresh a cached access token this long before it expires.
+TOKEN_EARLY_REFRESH_S = 30.0
+# What the token endpoint may take, and how long a token is assumed good when
+# the answer carries no expires_in.
+TOKEN_TIMEOUT_S = 5.0
+TOKEN_DEFAULT_TTL_S = 60.0
+ON_BEHALF_MAX = 128
+
+
+class LinkControlError(RuntimeError):
+    """A link-control credential could not be obtained. The message is safe to
+    record: it never carries the client secret or a token."""
+
+
+def _normalized_path(url: str) -> str:
+    """The URL path as Toxiproxy's router sees it: percent-decoded, runs of
+    "/" collapsed, dot segments resolved; an empty result is "/"."""
+    path = urllib.parse.unquote(urllib.parse.urlsplit(url).path)
+    path = re.sub(r"/+", "/", path)
+    return posixpath.normpath(path) or "/"
+
+
+def _is_link_path(path: str) -> bool:
+    return (path == "/proxies" or path.startswith("/proxies/")
+            or path in ("/reset", "/populate"))
+
+
+def is_link_url(url: str) -> bool:
+    """True when the URL's normalized, raw or unquoted raw path is one of
+    Toxiproxy's write endpoints: /proxies, /proxies/..., /reset, /populate."""
+    raw = urllib.parse.urlsplit(url).path
+    return (_is_link_path(_normalized_path(url)) or _is_link_path(raw)
+            or _is_link_path(urllib.parse.unquote(raw)))
+
+
+class LinkControl:
+    """How link steps reach the PEP and who they say they are. Either the OIDC
+    trio (token URL, client id, a FILE holding the client secret) or, for
+    compose and tests, a header-mode subject; never both. Nothing here is
+    validated until a sequences file actually has a link step (`mode()`).
+
+    The secret is read from its file at token time and held nowhere else; it
+    is never logged and never in an error message. The access token is cached
+    until TOKEN_EARLY_REFRESH_S before it expires."""
+
+    def __init__(self, pep_url: str = "", token_url: str = "", client_id: str = "",
+                 client_secret_file: str = "", subject: str = "", *, clock=time.time):
+        self.pep_url = (pep_url or "").strip().rstrip("/")
+        self.token_url = (token_url or "").strip()
+        self.client_id = (client_id or "").strip()
+        self.client_secret_file = (client_secret_file or "").strip()
+        self.subject = (subject or "").strip()
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._token: str | None = None
+        self._token_until = 0.0
+
+    @classmethod
+    def from_env(cls, env=None) -> "LinkControl":
+        env = os.environ if env is None else env
+        return cls(env.get("EXERCISE_LINK_CONTROL_PEP_URL", ""),
+                   env.get("EXERCISE_LINK_CONTROL_TOKEN_URL", ""),
+                   env.get("EXERCISE_LINK_CONTROL_CLIENT_ID", ""),
+                   env.get("EXERCISE_LINK_CONTROL_CLIENT_SECRET_FILE", ""),
+                   env.get("EXERCISE_LINK_CONTROL_SUBJECT", ""))
+
+    def mode(self) -> str | None:
+        """"oidc" (all three of the trio), "header" (the subject), or None
+        when neither or both are set, or the trio is only partly set."""
+        oidc_set = (self.token_url, self.client_id, self.client_secret_file)
+        oidc_all = all(oidc_set)
+        if oidc_all and not self.subject:
+            return "oidc"
+        if self.subject and not any(oidc_set):
+            return "header"
+        return None
+
+    def url_prefix(self) -> str:
+        return self.pep_url + LINK_PATH_PREFIX if self.pep_url else ""
+
+    def drop_token(self) -> None:
+        with self._lock:
+            self._token = None
+            self._token_until = 0.0
+
+    def _fetch_token(self) -> tuple[str, float]:
+        try:
+            secret = Path(self.client_secret_file).read_text(encoding="utf-8").strip()
+        except OSError:
+            raise LinkControlError("cannot read the client secret file") from None
+        if not secret:
+            raise LinkControlError("the client secret file is empty")
+        form = urllib.parse.urlencode({"grant_type": "client_credentials",
+                                       "client_id": self.client_id,
+                                       "client_secret": secret}).encode("ascii")
+        req = urllib.request.Request(
+            self.token_url, data=form, method="POST",
+            headers={"Content-Type": "application/x-www-form-urlencoded"})
+        # Errors below name the failure class or status only: an exception's
+        # own text could echo the request.
+        try:
+            with urllib.request.urlopen(req, timeout=TOKEN_TIMEOUT_S) as resp:
+                answer = json.loads(resp.read())
+        except urllib.error.HTTPError as exc:
+            exc.read()
+            raise LinkControlError(f"token endpoint answered {exc.code}") from None
+        except Exception as exc:  # noqa: BLE001
+            raise LinkControlError(
+                f"token endpoint unreachable or unreadable ({type(exc).__name__})") from None
+        token = answer.get("access_token") if isinstance(answer, dict) else None
+        if not isinstance(token, str) or not token:
+            raise LinkControlError("token endpoint answered with no access_token")
+        ttl = answer.get("expires_in")
+        if isinstance(ttl, bool) or not isinstance(ttl, (int, float)) or ttl <= 0:
+            ttl = TOKEN_DEFAULT_TTL_S
+        return token, float(ttl)
+
+    def _bearer(self) -> str:
+        with self._lock:
+            now = self._clock()
+            if self._token is not None and now < self._token_until:
+                return self._token
+        token, ttl = self._fetch_token()
+        with self._lock:
+            self._token = token
+            self._token_until = self._clock() + ttl - TOKEN_EARLY_REFRESH_S
+        return token
+
+    def headers(self, on_behalf_of: str) -> dict[str, str]:
+        """The credential headers for one link step. Raises LinkControlError."""
+        mode = self.mode()
+        if mode == "oidc":
+            out = {"Authorization": "Bearer " + self._bearer()}
+        elif mode == "header":
+            out = {"X-OpenDDIL-Subject": self.subject}
+        else:
+            raise LinkControlError("link control credentials are not configured")
+        # Control characters never reach a header; the PEP records this as
+        # claimed by us, not authenticated.
+        claimed = "".join(c for c in str(on_behalf_of or "") if c.isprintable()).strip()
+        out["X-OpenDDIL-On-Behalf-Of"] = claimed[:ON_BEHALF_MAX]
+        return out
 
 
 # --- adapter config -----------------------------------------------------------
@@ -145,13 +308,23 @@ SEQUENCE_MAX_WAIT_STEP_S = 900
 SEQUENCE_MAX_WAIT_TOTAL_S = 1800
 
 
-def load_sequences(path: str | os.PathLike | None) -> dict[str, dict[str, Any]]:
+def load_sequences(path: str | os.PathLike | None,
+                   link_control: LinkControl | None = None) -> dict[str, dict[str, Any]]:
     """`{name: {label, description?, steps: [...]}}` -> `{name: {label,
     description, steps}}`, or raises AdapterConfigError naming the sequence
     and step. An unset or empty path, or a file holding `{}`, means no
     sequences. A step is `{"wait_s": n}` (0 < n <= 900) or `{"method", "url",
     "body"?, "name"?}`; the url is plain http with a host and no credentials.
     A sequence has 1..32 steps and at most 1800 s of waiting in total.
+
+    A link step (path /proxies, /proxies/..., /reset or /populate, however
+    written) must be a plain /proxies/... path (no percent-encoding, dot
+    segments or doubled slashes) starting with the PEP's
+    EXERCISE_LINK_CONTROL_PEP_URL + "/proxies/" (`link_control`), and a file
+    with any link step needs exactly one credential kind configured. Without
+    `link_control`, every link step is refused. /reset and /populate are
+    refused whatever the host, so a non-Toxiproxy service with those exact
+    paths cannot be a sequence step.
     """
     if path is None or str(path).strip() == "":
         return {}
@@ -216,6 +389,24 @@ def load_sequences(path: str | os.PathLike | None) -> dict[str, dict[str, Any]]:
             if not parts.hostname or "@" in parts.netloc:
                 raise AdapterConfigError(
                     f"{where}: 'url' needs a host and must not carry credentials")
+            if is_link_url(url):
+                if not _normalized_path(url).startswith("/proxies/"):
+                    raise AdapterConfigError(
+                        f"{where}: Toxiproxy's /reset, /populate and /proxies are not "
+                        "available to sequences; change one link at a time through the PEP")
+                if urllib.parse.urlsplit(url).path != _normalized_path(url):
+                    raise AdapterConfigError(
+                        f"{where}: link step paths must be written plainly, with no "
+                        "percent-encoding, dot segments or doubled slashes")
+                prefix = link_control.url_prefix() if link_control else ""
+                if not prefix or not url.startswith(prefix):
+                    raise AdapterConfigError(
+                        f"{where}: link steps go through the PEP (EXERCISE_LINK_CONTROL_PEP_URL)")
+                if link_control.mode() is None:
+                    raise AdapterConfigError(
+                        f"{where}: link steps need exactly one of EXERCISE_LINK_CONTROL_TOKEN_URL, "
+                        "_CLIENT_ID and _CLIENT_SECRET_FILE (all three) or "
+                        "EXERCISE_LINK_CONTROL_SUBJECT, not both and not part of the trio")
             if not isinstance(body, dict):
                 raise AdapterConfigError(f"{where}: 'body' must be an object")
             if step_name is not None and not isinstance(step_name, str):
@@ -705,8 +896,10 @@ class AppState:
                  reset_launcher: ResetJobLauncher | None = None,
                  sequences: dict[str, dict[str, Any]] | None = None,
                  restate_admin: list[tuple[str, str]] | None = None,
-                 reset_max_open: int = DEFAULT_RESET_MAX_OPEN):
+                 reset_max_open: int = DEFAULT_RESET_MAX_OPEN,
+                 link_control: LinkControl | None = None):
         self.adapter = adapter
+        self.link_control = link_control
         self.restate_admin = restate_admin or []
         self.reset_max_open = reset_max_open
         self.sequences = sequences or {}
@@ -803,9 +996,10 @@ class AppState:
                                step["body"])
 
     @staticmethod
-    def _send_call(url: str, method: str, body: dict[str, Any]) -> tuple[int | None, str | None]:
+    def _send_call(url: str, method: str, body: dict[str, Any],
+                   extra_headers: dict[str, str] | None = None) -> tuple[int | None, str | None]:
         data = json.dumps(body).encode("utf-8")
-        headers = {"Content-Type": "application/json"}
+        headers = {"Content-Type": "application/json", **(extra_headers or {})}
         req = urllib.request.Request(url, data=data, method=method, headers=headers)
         try:
             with urllib.request.urlopen(req, timeout=5) as resp:
@@ -816,6 +1010,27 @@ class AppState:
             return exc.code, None
         except Exception as exc:  # noqa: BLE001 -- a transport fault, not a crash
             return None, str(exc)
+
+    def _send_link_step(self, url: str, method: str, body: dict[str, Any],
+                        subject: str) -> tuple[int | None, str | None]:
+        """Send one link step to the PEP with this service's credentials. A
+        credential that cannot be had fails the step (status None, an error
+        string with no secret in it). A 401 from the PEP drops the cached token
+        and is retried once with a fresh one."""
+        lc = self.link_control
+        for attempt in (0, 1):
+            try:
+                headers = lc.headers(subject) if lc is not None else None
+                if headers is None:
+                    raise LinkControlError("link control credentials are not configured")
+            except LinkControlError as exc:
+                return None, f"link control credentials unavailable: {exc}"
+            status, error = self._send_call(url, method, body, headers)
+            if status == 401 and attempt == 0 and lc.mode() == "oidc":
+                lc.drop_token()
+                continue
+            return status, error
+        return status, error  # not reached
 
     def call_adapter(self, op: str) -> tuple[int | None, str | None, list[dict[str, Any]]]:
         """(status, error, steps) -- runs the op's steps in order and halts
@@ -941,6 +1156,10 @@ class AppState:
     @staticmethod
     def _log_wan_line(st: dict[str, Any], subject: str, status: int | None,
                       name: str, i: int) -> None:
+        """A cross-reference line, not the record: link steps now go through
+        the PEP, which records each change as a decision (role, subject, and
+        this service as the client). This line keeps the old grep vocabulary
+        and names the sequence and step the change belonged to."""
         path = urllib.parse.urlsplit(st["url"]).path
         method = str(st["method"]).upper()
         body = st.get("body")
@@ -959,13 +1178,14 @@ class AppState:
     def _run_sequence(self, run: dict[str, Any], seq: dict[str, Any]) -> None:
         """Run a named sequence's steps in order, halting on the first failure.
 
-        Call steps go straight to the link proxy's admin API, not through the
-        gateway, so the gateway's plain-text "WAN CONTROL" / "WAN TOXICS" lines
-        never see them. A search for "who changed a link during this window"
-        greps for those lines, and a sequence's cut and heal are real link
-        changes by the subject who pressed it, so each such step also logs a
-        line in the same vocabulary (see _log_wan_line). Skipped steps change
-        nothing and log nothing; a transport error still logs, with
+        Link steps (url path /proxies/...) go through the PEP, under this
+        service's own credentials (see LinkControl): the PEP requires a role
+        for them and records each one as a decision, naming the subject who
+        pressed the sequence as claimed on-behalf-of. The exercise line
+        _log_wan_line writes stays as a cross-reference in the same vocabulary
+        the gateway's "WAN CONTROL" / "WAN TOXICS" lines use, so a search for
+        "who changed a link during this window" finds both. Skipped steps
+        change nothing and log nothing; a transport error still logs, with
         upstream_status=None, because the write may have landed.
         """
         name, subject = run["op"], run["subject"]
@@ -988,7 +1208,11 @@ class AppState:
                 time.sleep(st["wait_s"])
                 ok = True
             else:
-                status, error = self._send_call(st["url"], st["method"], st["body"])
+                if is_link_url(st["url"]):
+                    status, error = self._send_link_step(st["url"], st["method"],
+                                                         st["body"], subject)
+                else:
+                    status, error = self._send_call(st["url"], st["method"], st["body"])
                 ok = status is not None and 200 <= status < 300
             with self._lock:
                 rec["state"] = "ok" if ok else "failed"
@@ -1721,7 +1945,9 @@ def main() -> int:
             return 1
 
     try:
-        sequences = load_sequences(os.getenv("EXERCISE_SEQUENCES_FILE", "").strip())
+        link_control = LinkControl.from_env()
+        sequences = load_sequences(os.getenv("EXERCISE_SEQUENCES_FILE", "").strip(),
+                                   link_control)
     except AdapterConfigError as exc:
         print(str(exc), file=sys.stderr)
         return 1
@@ -1748,7 +1974,8 @@ def main() -> int:
     app = AppState(adapter=adapter, store=store, reset_record_file=reset_record_file,
                    restart_max_zero_age_s=max_zero_age,
                    reset_launcher=reset_launcher, sequences=sequences,
-                   restate_admin=restate_admin, reset_max_open=reset_max_open)
+                   restate_admin=restate_admin, reset_max_open=reset_max_open,
+                   link_control=link_control)
 
     if loop_config is not None:
         inflight = [s.strip() for s in os.getenv("EXERCISE_INFLIGHT_SOURCES", "").split(",")
