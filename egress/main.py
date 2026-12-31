@@ -51,7 +51,8 @@ from gate import (  # noqa: E402
     REGISTRY_VERSIONS_RETRY_DELAYS, AuthzUnavailable, EgressGate,
     load_registry_versions,
 )
-from kinds import load_declarations, load_kinds  # noqa: E402
+from kinds import (  # noqa: E402
+    FORMAT_MODE_ENV, FORMAT_MODES, format_mode_from_env, load_declarations, load_kinds)
 from routes import GROUP, Route, load_routes, run_once  # noqa: E402
 from startup import require_topics  # noqa: E402
 
@@ -230,7 +231,24 @@ def refresh_gates(
     return result
 
 
+def _format_mode_ok() -> bool:
+    """False, after one error line, when the format mode is set to something
+    that is not allowed. Run before anything starts, whether or not the kinds
+    directory exists. The value is cut to 40 characters before it is logged."""
+    try:
+        format_mode_from_env()
+    except ValueError:
+        raw = os.environ.get(FORMAT_MODE_ENV, "")
+        log.error("FATAL: %s must be one of %s; got %r", FORMAT_MODE_ENV,
+                  list(FORMAT_MODES), raw[:40])
+        return False
+    return True
+
+
 def main() -> int:
+    if not _format_mode_ok():
+        return 2
+
     from confluent_kafka import Consumer, Producer  # noqa: PLC0415
 
     signal.signal(signal.SIGTERM, _stop)
