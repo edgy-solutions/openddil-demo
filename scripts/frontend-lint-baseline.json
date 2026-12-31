@@ -1,0 +1,15 @@
+{
+  "taken_from": "master 33ca635, 2026-12-31",
+  "rules": {
+    "(no rule)": 1,
+    "@typescript-eslint/no-explicit-any": 79,
+    "@typescript-eslint/no-unused-vars": 3,
+    "react-hooks/exhaustive-deps": 4,
+    "react-hooks/globals": 2,
+    "react-hooks/purity": 3,
+    "react-hooks/refs": 19,
+    "react-hooks/set-state-in-effect": 8,
+    "react-hooks/static-components": 2,
+    "react-refresh/only-export-components": 16
+  }
+}
