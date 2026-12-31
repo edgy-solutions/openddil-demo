@@ -5045,9 +5045,23 @@ class Pep(BaseHTTPRequestHandler):
         if known is None:
             return
         subject, decision = known
-        if decision.get("role") not in SITE_DECLARE_ROLES:
-            log.warning("SITE DECLARATION REFUSED subject=%s role=%s", subject,
-                        decision.get("role"))
+        role = decision.get("role")
+        if not isinstance(role, str):
+            # A ROLE THAT IS NOT TEXT IS REFUSED HERE, like any role outside
+            # the list. The PDP's answer carries the role as the policy gives
+            # it, and a list or a mapping cannot be looked up in the list at
+            # all: the lookup raises, and the client would get no answer and
+            # no record of the refusal. The line gives the type, and the
+            # length of a list or a mapping, never the content.
+            shape = type(role).__name__
+            if isinstance(role, (list, dict)):
+                shape += f" of length {len(role)}"
+            log.warning("SITE DECLARATION REFUSED subject=%s role: expected text, got %s",
+                        subject, shape)
+            record(403, "role may not declare for a site", subject)
+            return
+        if role not in SITE_DECLARE_ROLES:
+            log.warning("SITE DECLARATION REFUSED subject=%s role=%s", subject, role)
             record(403, "role may not declare for a site", subject)
             return
         try:
@@ -5263,7 +5277,19 @@ class Pep(BaseHTTPRequestHandler):
         if known is None:
             return
         subject, decision = known
-        if decision.get("role") not in SITE_DECLARE_ROLES:
+        role = decision.get("role")
+        if not isinstance(role, str):
+            # As at the post: refused like any role outside the list, with
+            # one line that gives the type and length and never the content.
+            shape = type(role).__name__
+            if isinstance(role, (list, dict)):
+                shape += f" of length {len(role)}"
+            log.warning("SITE DECLARATION REFUSED subject=%s role: expected text, got %s",
+                        subject, shape)
+            self._deny("role may not declare for a site", subject=subject, resource=path,
+                       status=403, marker="SITE DECLARATION REFUSED")
+            return
+        if role not in SITE_DECLARE_ROLES:
             self._deny("role may not declare for a site", subject=subject, resource=path,
                        status=403, marker="SITE DECLARATION REFUSED")
             return
