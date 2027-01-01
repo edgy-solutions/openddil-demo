@@ -10,26 +10,30 @@ packet-loss soak exists, so nothing here is defaulted from one. See
 | `duration_s` | number > 0 | how long the checker reads |
 | `read_interval_s` | number > 0 | seconds between read rounds |
 | `read_timeout_s` | number > 0 | timeout of each HTTP GET |
+| `pep_children` | list of tier ids, optional | the direct child tier ids of the chosen gateway; `links[].proxy` `uplink-<id>` with `<id>` listed here is sent to `/proxies/<id>` (`--pep-children` overrides) |
 | `links` | list, 1 or more | `{proxy, profile}`, see below; a proxy appears once |
 | `kinds` | list of strings | the record kinds measured |
 | `labels` | object | `{keyFilter: true, policySetIndex: "<file>"}`; `keyFilter` must be `true` |
 | `broker_volume_size_bytes` | number > 0 | the stated broker volume size, the denominator of the disk share |
 | `stops` | object | `{broker_volume_share_max: number, case_record_ids: [string]}` |
 | `pass_marks` | object | measure name to a threshold, or `null` for report only |
-| `baseline` | object or `null` | the same fields as these (except `name` and `baseline`), for the last packet-loss soak |
+| `baseline` | object or `null` | the same fields as these (except `name` and `baseline`), for the last packet-loss soak; a baseline `loss_rate` above 0 shows DIFFERENT |
 
-`links[].proxy` is a chart proxy name, `uplink-<tier id>` (one toxiproxy proxy
-per tier uplink, `openddil.toxiproxyConfigJson` in the chart's `_helpers.tpl`).
+`links[].proxy` is a chart link name, `uplink-<tier id>`, the tier id matching
+`[a-z0-9]([a-z0-9-]*[a-z0-9])?`. It must be the chosen gateway's own uplink
+(`--pep-uplink`) or `uplink-<id>` of a direct child in `pep_children`.
 
 `links[].profile`:
 
 | field | type | meaning |
 |---|---|---|
-| `mechanism` | one of `toxiproxy-timeout`, `toxiproxy-reset-peer`, `toxiproxy-slicer`, `toxiproxy-latency-only`, `netem` | how the link is degraded |
-| `loss_rate` | number 0..1 | toxicity of the timeout or reset-peer toxic; must be 0 for the other mechanisms |
-| `latency_ms` | number >= 0 | latency toxic; 0 = none |
-| `jitter_ms` | number >= 0 | jitter of the latency toxic |
-| `bandwidth_kbps` | number >= 0 | bandwidth toxic, kilobits per second; 0 = none |
+| `mechanism` | `link-route` or `netem` | `link-route`: the gateway's link route; `netem`: a node write, no sequence (exit 3). The old `toxiproxy-*` names are refused |
+| `loss_rate` | number 0..1 | required; must be 0 for `link-route` (the route has no loss setting; a follow-up) |
+| `latency_ms` | whole number >= 0, at most 60000 | latency; 0 = none |
+| `jitter_ms` | whole number >= 0, at most 60000 | jitter of the latency |
+| `bandwidth_kbps` | number >= 0 | kilobits per second; sent as `max(1, round(kbps/8))` KB/s, at most 1000000; 0 = none |
+
+`link-route` needs `latency_ms` > 0 or `bandwidth_kbps` > 0.
 
 ## Measures and pass marks
 

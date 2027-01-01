@@ -8,8 +8,7 @@ from __future__ import annotations
 import json
 import re
 
-MECHANISMS = ("toxiproxy-timeout", "toxiproxy-reset-peer", "toxiproxy-slicer",
-              "toxiproxy-latency-only", "netem")
+MECHANISMS = ("link-route", "netem")
 # measure -> "min" (value must be >= mark) or "max" (value must be <= mark)
 MEASURES = {
     "delivery": "min",
@@ -22,7 +21,9 @@ MEASURES = {
     "label_without_key": "max",
 }
 NAME_RE = re.compile(r"[a-z]{1,24}")
-PROXY_RE = re.compile(r"uplink-[A-Za-z0-9_-]+")
+TIER_ID = r"[a-z0-9]([a-z0-9-]*[a-z0-9])?"
+TIER_ID_RE = re.compile(TIER_ID)
+PROXY_RE = re.compile(r"uplink-" + TIER_ID)
 PROFILE_FIELDS = ("mechanism", "loss_rate", "latency_ms", "jitter_ms", "bandwidth_kbps")
 
 
@@ -72,7 +73,12 @@ def validate(p: dict) -> None:
         prof = link.get("profile")
         if not isinstance(prof, dict):
             raise ParamError(f"{w}.profile", "must be an object")
-        if prof.get("mechanism") not in MECHANISMS:
+        mech = prof.get("mechanism")
+        if isinstance(mech, str) and mech.startswith("toxiproxy-"):
+            raise ParamError(f"{w}.profile.mechanism",
+                             f"{mech} is refused: the soak goes through the gateway's link route, "
+                             "and loss is not on the link route (a follow-up); use link-route")
+        if mech not in MECHANISMS:
             raise ParamError(f"{w}.profile.mechanism", f"must be one of {', '.join(MECHANISMS)}")
         for f in ("latency_ms", "jitter_ms", "bandwidth_kbps"):
             if not _num(prof.get(f)) or prof[f] < 0:
@@ -80,6 +86,17 @@ def validate(p: dict) -> None:
         lr = prof.get("loss_rate")
         if not _num(lr) or not 0 <= lr <= 1:
             raise ParamError(f"{w}.profile.loss_rate", "must be a number in 0..1")
+        if mech == "link-route":
+            if lr != 0:
+                raise ParamError(f"{w}.profile.loss_rate",
+                                 "the link route has no loss setting; a follow-up")
+            if not (prof["latency_ms"] > 0 or prof["bandwidth_kbps"] > 0):
+                raise ParamError(f"{w}.profile",
+                                 "link-route needs latency_ms > 0 or bandwidth_kbps > 0")
+    ch = p.get("pep_children", [])
+    if (not isinstance(ch, list)
+            or not all(isinstance(c, str) and TIER_ID_RE.fullmatch(c) for c in ch)):
+        raise ParamError("pep_children", "must be a list of tier ids")
     kinds = p.get("kinds")
     if (not isinstance(kinds, list) or not kinds
             or not all(isinstance(k, str) and k for k in kinds)):

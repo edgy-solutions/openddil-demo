@@ -4,9 +4,10 @@
   "read_interval_s": 60,
   "read_timeout_s": 10,
   "links": [
-    {"proxy": "uplink-region-a", "profile": {"mechanism": "toxiproxy-timeout", "loss_rate": 0.05, "latency_ms": 50, "jitter_ms": 10, "bandwidth_kbps": 0}},
-    {"proxy": "uplink-region-b", "profile": {"mechanism": "toxiproxy-timeout", "loss_rate": 0.05, "latency_ms": 50, "jitter_ms": 10, "bandwidth_kbps": 0}}
+    {"proxy": "uplink-region-a", "profile": {"mechanism": "link-route", "loss_rate": 0, "latency_ms": 50, "jitter_ms": 10, "bandwidth_kbps": 0}},
+    {"proxy": "uplink-region-b", "profile": {"mechanism": "link-route", "loss_rate": 0, "latency_ms": 50, "jitter_ms": 10, "bandwidth_kbps": 0}}
   ],
+  "pep_children": ["region-a", "region-b"],
   "kinds": ["telemetry", "declaration"],
   "labels": {"keyFilter": true, "policySetIndex": "index.json"},
   "broker_volume_size_bytes": 10737418240,

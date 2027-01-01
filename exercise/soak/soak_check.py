@@ -68,6 +68,10 @@ def _flatten(p: dict) -> dict:
     return flat
 
 
+NO_LOSS_LINE = ("This soak runs with no loss: it does not compare on loss with the "
+                "last packet-loss soak.")
+
+
 def compare_baseline(params: dict) -> list[str]:
     cur = _flatten(params)
     base = params.get("baseline")
@@ -87,16 +91,18 @@ def compare_baseline(params: dict) -> list[str]:
 def write_prediction(params: dict, out: Path, sources: dict) -> None:
     lines = [f"# Prediction: soak {params['name']}", "",
              f"Written {now_utc()} before the first read.", "",
+             NO_LOSS_LINE, "",
              f"- duration_s: {params['duration_s']}, read_interval_s: {params['read_interval_s']}, "
              f"read_timeout_s: {params['read_timeout_s']}",
              f"- kinds: {', '.join(params['kinds'])}",
              f"- labels: keyFilter on, policy set index {params['labels']['policySetIndex']}",
-             "", "## Links and loss levels", ""]
+             "", "## Links", ""]
     for link in params["links"]:
         p = link["profile"]
-        lines.append(f"- {link['proxy']}: {p['mechanism']}, loss_rate {p['loss_rate']}, "
+        lines.append(f"- {link['proxy']}: {p['mechanism']}, "
                      f"latency {p['latency_ms']} ms, jitter {p['jitter_ms']} ms, "
-                     f"bandwidth {p['bandwidth_kbps']} kbps")
+                     f"bandwidth {p['bandwidth_kbps']} kbps; "
+                     "loss: none (no loss setting on the link route; a follow-up)")
     lines += ["", "## Pass marks", ""]
     for m in soak_params.MEASURES:
         mark = params["pass_marks"].get(m)
@@ -285,7 +291,7 @@ def run(params: dict, sources: dict, out: Path, sleep=time.sleep, clock=time.mon
 
 def summarise(params: dict, sources: dict, last: dict, out: Path, stop) -> int:
     vals = derive(last, params)
-    lines = [f"# Summary: soak {params['name']}", "",
+    lines = [f"# Summary: soak {params['name']}", "", NO_LOSS_LINE, "",
              f"Stopped early: {stop[2]}" if stop else "Ran to duration_s.", "",
              "| measure | last value | pass mark | result |", "|---|---|---|---|"]
     failed = False
