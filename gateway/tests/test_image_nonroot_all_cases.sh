@@ -33,5 +33,14 @@ out="$(PATH="$T/bin:$PATH" bash "$HERE/test_image_nonroot.sh" 2>&1)"; rc=$?
 check "setting absent: the run reaches docker" test -s "$T/docker.calls"
 check "setting absent: no all-cases message" bash -c '! grep -q "asks for every case" <<<"$1"' _ "$out"
 
+# GATEWAY_IMAGE_UNDER_TEST: no build; a missing image is exit 1, not a skip.
+# SCRIPT_UNDER_TEST lets a control run point at another copy of the script.
+S="${SCRIPT_UNDER_TEST:-$HERE/test_image_nonroot.sh}"
+: > "$T/docker.calls"
+out="$(PATH="$T/bin:$PATH" GATEWAY_IMAGE_UNDER_TEST=example/none:1 bash "$S" 2>&1)"; rc=$?
+check "image under test set: docker build is not called" bash -c '! grep -q "^build" "$1"' _ "$T/docker.calls"
+check "image under test missing: exit 1, not 2" test "$rc" = 1
+check "image under test missing: message" bash -c 'grep -q "FAIL - image under test not found" <<<"$1"' _ "$out"
+
 [ "$fail" = 0 ] && echo "ALL PASS" || echo "FAILED"
 exit "$fail"

@@ -19,6 +19,11 @@
 #         With GATEWAY_IMAGE_TEST_ALL_CASES=1 (CI sets it) a run that would
 #         skip case 2 fails instead, before anything is built.
 #
+# GATEWAY_IMAGE_UNDER_TEST=<image ref>: test that image and do not build one.
+# The caller owns it, so it is not removed on cleanup. An image that does not
+# exist is "FAIL - image under test not found" (exit 1), never a skip. CI builds
+# the image once and passes it here, so the image tested is the image published.
+#
 # Starts containers: run it under the test lock. Exit 2 "SKIP: no docker" if
 # docker is absent.
 set -u
@@ -39,13 +44,14 @@ export DOCKER_CONFIG
 WORK="$(mktemp -d)"
 chmod 0755 "$WORK"
 SUFFIX="$$-$(date +%s)"
-IMAGE="gateway-nonroot-test:$SUFFIX"
+UNDER_TEST="${GATEWAY_IMAGE_UNDER_TEST:-}"
+if [ -n "$UNDER_TEST" ]; then IMAGE="$UNDER_TEST"; else IMAGE="gateway-nonroot-test:$SUFFIX"; fi
 C_OK="gateway-nonroot-ok-$SUFFIX"
 C_TIGHT="gateway-nonroot-tight-$SUFFIX"
 
 cleanup() {
   docker rm -f "$C_OK" "$C_TIGHT" >/dev/null 2>&1
-  docker rmi -f "$IMAGE" >/dev/null 2>&1
+  [ -n "$UNDER_TEST" ] || docker rmi -f "$IMAGE" >/dev/null 2>&1
   rm -rf "$WORK" "$DOCKER_CONFIG"
 }
 trap cleanup EXIT
@@ -56,8 +62,16 @@ check() { # check <description> <command...>
   if "$@"; then echo "ok   - $d"; else echo "FAIL - $d"; fail=1; fi
 }
 
-echo "== build"
-docker build -q -f "$ROOT/gateway/Dockerfile" -t "$IMAGE" "$ROOT" >/dev/null || { echo "FAIL - build"; exit 1; }
+if [ -n "$UNDER_TEST" ]; then
+  echo "== image under test (no build)"
+  id_under_test="$(docker image inspect --format '{{.Id}}' "$IMAGE" 2>/dev/null)" \
+    || { echo "FAIL - image under test not found: $IMAGE"; exit 1; }
+  [ -n "$id_under_test" ] || { echo "FAIL - image under test not found: $IMAGE"; exit 1; }
+  echo "image under test: $IMAGE id $id_under_test"
+else
+  echo "== build"
+  docker build -q -f "$ROOT/gateway/Dockerfile" -t "$IMAGE" "$ROOT" >/dev/null || { echo "FAIL - build"; exit 1; }
+fi
 
 make_tree() { # make_tree <dir> <file mode>
   mkdir -p "$1/bundle"
