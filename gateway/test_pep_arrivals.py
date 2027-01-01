@@ -644,7 +644,7 @@ def test_load_baselines_reads_every_directory(env, monkeypatch, tmp_path):
     assert pep._load_baselines() == {"ALPHA": ["ALPHA-B1"], "BRAVO": ["BRAVO-B1"]}
 
 
-# --- ARRIVALS_NO_REVEAL (item 4) -----------------------------------------------
+# --- ARRIVALS_NO_REVEAL --------------------------------------------------------
 HIDDEN = {"serial": "SN-1", "asset_id": "dis:0:0:1", "edge_id": "edge-a",
           "originator_nation": "BDR", "releasable_to": "{}"}
 SERVED = {**HIDDEN, "originator_nation": "ATL"}
