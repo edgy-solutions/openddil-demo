@@ -17,11 +17,13 @@ on:
     paths:
       - "frontend/**"
       - ".github/workflows/frontend-checks.yml"
+      - "scripts/frontend-lint-baseline.*"
   pull_request:
     branches: [ "master" ]
     paths:
       - "frontend/**"
       - ".github/workflows/frontend-checks.yml"
+      - "scripts/frontend-lint-baseline.*"
 
 jobs:
   typecheck:
@@ -63,9 +65,10 @@ jobs:
     defaults:
       run:
         working-directory: frontend
-    # ESLint is informational — don't fail CI on lint warnings, but surface
-    # the output. Failures in tsc + tests are the actual gates.
-    continue-on-error: true
+    # Two checks. The baseline file may not raise any rule's count above the
+    # default branch's copy, and the change may not have more lint problems
+    # under any rule than scripts/frontend-lint-baseline.json; each passes at
+    # or below.
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -74,4 +77,9 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci --legacy-peer-deps
-      - run: npm run lint
+      - run: node --test ../scripts/frontend-lint-baseline.test.mjs
+      - name: Fetch the default branch's baseline
+        run: git fetch --no-tags --depth=1 origin master
+      - name: Baseline file not above the default branch's
+        run: node ../scripts/frontend-lint-baseline.mjs --no-rise-from FETCH_HEAD
+      - run: node ../scripts/frontend-lint-baseline.mjs
