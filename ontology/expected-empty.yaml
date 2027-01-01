@@ -309,6 +309,22 @@ expected_empty:
       Declared 2026-10-15, when the arrival tables were first declared to
       the gate.
 
+  asset_declaration_history:
+    reason: >-
+      The projector writes a row here only when a declaration record
+      replaces one already stored at that store, and only with the
+      projector's declaration-dims setting on: it copies the stored row here
+      first. Until a stored declaration is replaced, or wherever that
+      setting is off, the table is empty by design. This is not a stopped
+      producer: a replacement comes only from a person's amend or
+      redeclaration, so there is nothing for a liveness probe to measure.
+      THIS ROW MEANS ONLY "MAY BE EMPTY". A store where the table holds rows
+      is checked like any other labelled table, and an unlabelled row there
+      still fails the gate.
+      Declared 2027-01-01, when a rehearsal of the labels runbook on a local
+      stack read it empty at an edge where the shipped releasability file
+      already dated every asset, so nothing was declared or amended there.
+
   asset_correlation:
     reason: >-
       A correlation is written only by a person's declaration or
