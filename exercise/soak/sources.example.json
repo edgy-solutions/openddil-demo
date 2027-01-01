@@ -1,0 +1,17 @@
+{
+  "measures": {
+    "delivery_sent": {
+      "url": "http://release-sensor-ingest-01:8080/metrics",
+      "parse": {"type": "prom", "metric": "dis_pdus_received_total", "by": "pdu_type"}
+    },
+    "delivery_projected": null,
+    "relay_lag_s": null,
+    "relay_restarts": null,
+    "held_rows": null,
+    "broker_volume_used_bytes": null,
+    "sessions_surviving": null,
+    "label_with_key": null,
+    "label_without_key": null,
+    "case_states": null
+  }
+}
