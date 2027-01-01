@@ -96,6 +96,19 @@ FIELDING = [
 ]
 
 
+def _viewer_rows(rows, where):
+    """Apply the viewer's filter, when the where text carries one: the row's
+    originator is in the viewer's nations, or its releasable_to overlaps them."""
+    if where == "false" or (" AND false" in where):
+        return []
+    m = re.search(r"originator_nation IN \(([^)]*)\)", where)
+    if not m:
+        return list(rows)
+    nations = re.findall(r"'([^']*)'", m.group(1))
+    return [r for r in rows if r.get("originator_nation") in nations
+            or set(re.findall(r"[A-Z]+", str(r.get("releasable_to", "")))) & set(nations)]
+
+
 def _fake_shape(table, where, columns, default_key):
     state["shape_reads"].append((table, where, columns))
     if state.get("electric_down"):
@@ -111,8 +124,11 @@ def _fake_shape(table, where, columns, default_key):
         return [{"asset_id": r["asset_id"], "assigned_at": "2026-10-15T11:00:00Z"}
                 for r in state["telemetry"]]
     if table == "asset_declaration":
-        return [r for r in state["declared"]
-                if where == "true" or f"'{r['asset_id']}'" in where or "edge_id" in where]
+        return _viewer_rows(
+            [r for r in state["declared"]
+             if where == "true" or f"'{r['asset_id']}'" in where or "edge_id" in where
+             or "asset_id = " not in where],
+            where)
     if table == "asset_fielding":
         if "serial = " in where:
             return [r for r in FIELDING if f"serial = '{r['serial']}'" in where]
@@ -125,8 +141,9 @@ def _fake_shape(table, where, columns, default_key):
         return list(FIELDING)
     if table == "asset_correlation":
         if "serial = " in where:
-            return [r for r in state["correlated"] if f"'{r['serial']}'" in where]
-        return list(state["correlated"])
+            return _viewer_rows(
+                [r for r in state["correlated"] if f"'{r['serial']}'" in where], where)
+        return _viewer_rows(state["correlated"], where)
     raise AssertionError(table)
 
 
@@ -625,3 +642,107 @@ def test_load_baselines_reads_every_directory(env, monkeypatch, tmp_path):
     rooted = os.path.splitdrive(d2.as_posix())[1]
     monkeypatch.setattr(pep, "BASELINES_DIRS", f"{d1.as_posix()}:{rooted}")
     assert pep._load_baselines() == {"ALPHA": ["ALPHA-B1"], "BRAVO": ["BRAVO-B1"]}
+
+
+# --- ARRIVALS_NO_REVEAL --------------------------------------------------------
+HIDDEN = {"serial": "SN-1", "asset_id": "dis:0:0:1", "edge_id": "edge-a",
+          "originator_nation": "BDR", "releasable_to": "{}"}
+SERVED = {**HIDDEN, "originator_nation": "ATL"}
+
+
+@pytest.fixture
+def no_reveal(pep_url, env, monkeypatch):
+    monkeypatch.setattr(env[0], "ARRIVALS_NO_REVEAL", True)
+    return pep_url
+
+
+def _expected(base, subject="op-atl"):
+    return [x["serial"] for x in _req(base + "/arrivals?edge_id=edge-a", subject)[1]["expected"]]
+
+
+def _summary_edge_a(base, subject="op-atl"):
+    edges = _req(base + "/arrivals/summary", subject)[1]["edges"]
+    return next(e for e in edges if e["edge_id"] == "edge-a")
+
+
+def test_switch_off_hidden_correlation_still_takes_the_serial_off_expected(pep_url):
+    """Pins today's behaviour: with the switch off the lists do not filter."""
+    state["correlated"] = [dict(HIDDEN)]
+    assert "SN-1" not in _expected(pep_url)
+    assert _summary_edge_a(pep_url)["expected"] == 2
+    reads = {t: w for t, w, _c in state["shape_reads"]}
+    assert "originator_nation" not in reads["asset_correlation"]
+
+
+def test_switch_off_declare_does_not_check_the_role(pep_url):
+    assert _declare(pep_url, serial="SN-9")[0] == 201
+
+
+def test_no_reveal_unserved_correlation_leaves_serial_expected(no_reveal):
+    state["correlated"] = [dict(HIDDEN)]
+    assert _expected(no_reveal) == ["SN-1", "SN-2", "SN-3"]
+    assert _summary_edge_a(no_reveal)["expected"] == 3
+
+
+def test_no_reveal_served_correlation_clears_serial(no_reveal):
+    state["correlated"] = [dict(SERVED)]
+    assert _expected(no_reveal) == ["SN-2", "SN-3"]
+    assert _summary_edge_a(no_reveal)["expected"] == 2
+
+
+def test_no_reveal_unserved_declaration_does_not_hide_served_telemetry(no_reveal):
+    state["declared"] = [{"asset_id": "dis:1:1:7", "edge_id": "edge-a",
+                          "originator_nation": "BDR", "releasable_to": "{}"}]
+    _s, body = _req(no_reveal + "/arrivals?edge_id=edge-a", "op-atl")
+    assert [u["asset_id"] for u in body["undeclared"]] == ["dis:1:1:7"]
+    assert _summary_edge_a(no_reveal)["undeclared"] == 1
+    state["declared"][0]["originator_nation"] = "ATL"
+    assert _req(no_reveal + "/arrivals?edge_id=edge-a", "op-atl")[1]["undeclared"] == []
+    assert _summary_edge_a(no_reveal)["undeclared"] == 0
+
+
+def test_no_reveal_typed_serial_from_unlisted_role_is_403(no_reveal):
+    status, body = _declare(no_reveal, serial="SN-9")
+    assert status == 403
+    assert body["cause"] == ("typed-in serials are not open to this role; declare by "
+                             "confirming an expected arrival")
+    assert state["calls"] == []
+
+
+def test_no_reveal_typed_serial_from_listed_role_sees_hidden_taken_as_409(
+        no_reveal, env, monkeypatch):
+    monkeypatch.setattr(env[0], "ARRIVALS_TYPED_ROLES", frozenset({"edge-operator"}))
+    state["correlated"] = [{**HIDDEN, "serial": "SN-9"}]
+    assert _declare(no_reveal, serial="SN-9")[0] == 409
+    assert _declare(no_reveal, serial="SN-8")[0] == 201
+
+
+_CONFIRM = dict(source="expect-confirm", confirm_serial="SN-1")
+
+
+def test_no_reveal_confirm_on_hidden_taken_serial_answers_not_open(no_reveal, caplog):
+    caplog.set_level(logging.INFO, logger="pep.decision")
+    _s404, not_open = _declare(no_reveal, **{**_CONFIRM, "confirm_serial": "SN-404"})
+    caplog.clear()
+    state["correlated"] = [dict(HIDDEN)]
+    status, body = _declare(no_reveal, **_CONFIRM)
+    assert status == 404 == _s404
+    assert set(body) == set(not_open)
+    assert {k: v for k, v in body.items() if k != "reference"} == {
+        k: v for k, v in not_open.items() if k != "reference"}
+    assert body["cause"] == "confirm_serial is not an open expected arrival at this edge"
+    lines = [r.getMessage() for r in caplog.records if "arrival:declare" in r.getMessage()]
+    assert len(lines) == 1
+    assert "serial taken by a correlation the caller is not served" in lines[0]
+    assert state["calls"] == []
+
+
+def test_no_reveal_confirm_on_served_taken_serial_is_409(no_reveal):
+    state["correlated"] = [dict(SERVED)]
+    assert _declare(no_reveal, **_CONFIRM)[0] == 409
+    assert state["calls"] == []
+
+
+def test_no_reveal_confirm_on_free_serial_goes_through(no_reveal):
+    assert _declare(no_reveal, **_CONFIRM)[0] == 201
+    assert _intake_calls("/asset-declarations")[0]["serial"] == "SN-1"

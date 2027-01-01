@@ -1750,6 +1750,17 @@ ARRIVALS_EDGES = _parse_roles_csv(os.getenv("OPENDDIL_ARRIVALS_EDGES", ""))
 ARRIVALS_DECLARE_ROLES = _parse_roles_csv(os.getenv(
     "OPENDDIL_ARRIVALS_DECLARE_ROLES", "edge-operator,regional-operator,supervisor"))
 ARRIVALS_OWNING_TIER = os.getenv("OPENDDIL_ARRIVALS_OWNING_TIER", "root").strip() or "root"
+# OPENDDIL_ARRIVALS_NO_REVEAL (true/false, default false). On: the two arrivals
+# lists read asset_correlation and asset_declaration through the viewer's own
+# row filter, so a correlation the viewer is not served never takes a serial
+# off "expected"; a typed-in serial on declare is open only to the roles in
+# OPENDDIL_ARRIVALS_TYPED_ROLES (a roles CSV, default empty; these roles are
+# meant to see every correlation at the edge); and an expect-confirm whose
+# serial is taken by a correlation the caller is not served answers the same
+# 404 as a fielding row that is not an open expected arrival. Off: nothing
+# here changes.
+ARRIVALS_NO_REVEAL = os.getenv("OPENDDIL_ARRIVALS_NO_REVEAL", "false").strip().lower() == "true"
+ARRIVALS_TYPED_ROLES = _parse_roles_csv(os.getenv("OPENDDIL_ARRIVALS_TYPED_ROLES", ""))
 RELEASABILITY_FILE = os.getenv("OPENDDIL_RELEASABILITY_FILE", "/ontology/releasability.yaml")
 BASELINES_DIRS = os.getenv("OPENDDIL_BASELINES_DIRS", "/baselines")
 MAX_ARRIVALS_BODY_BYTES = 8 * 1024
@@ -4024,6 +4035,11 @@ class Pep(BaseHTTPRequestHandler):
         return subject, decision
 
     def _handle_arrivals_get(self, parsed) -> None:
+        """The declare panel's read. The fielding read is always filtered by
+        the viewer's row filter. The asset_declaration and asset_correlation
+        reads are filtered the same way only when ARRIVALS_NO_REVEAL is on;
+        off, they are unfiltered and a hidden correlation still takes its
+        serial off "expected"."""
         path = parsed.path
         if not self._arrivals_enabled():
             self._deny("arrivals route not configured at this tier", subject="",
@@ -4050,13 +4066,19 @@ class Pep(BaseHTTPRequestHandler):
                  "originator_nation", "releasable_to"], "")
             reg = _follow_shape("asset_registry", f"edge_id = {e}",
                                 ["asset_id", "assigned_at"], "")
-            decl = _follow_shape("asset_declaration", f"edge_id = {e}", ["asset_id"], "")
+            decl = _follow_shape(
+                "asset_declaration",
+                compose(f"edge_id = {e}", row_filter(viewer)) if ARRIVALS_NO_REVEAL
+                else f"edge_id = {e}", ["asset_id"], "")
             fielding = _follow_shape(
                 "asset_fielding",
                 compose(f"fielded_to = {e}", row_filter(viewer)),
                 ["serial", "platform_variant", "unit", "originator_nation",
                  "releasable_to", "due_by"], "")
-            corr = _follow_shape("asset_correlation", f"edge_id = {e}", ["serial"], "")
+            corr = _follow_shape(
+                "asset_correlation",
+                compose(f"edge_id = {e}", row_filter(viewer)) if ARRIVALS_NO_REVEAL
+                else f"edge_id = {e}", ["serial"], "")
         except ElectricUnavailable as exc:
             self._deny(f"electric unavailable: {exc}", subject=subject, resource=path,
                        status=502)
@@ -4109,7 +4131,10 @@ class Pep(BaseHTTPRequestHandler):
         role check and no arrivals-ownership check. Query parameters are
         ignored. Definitions match _handle_arrivals_get: a labelled undeclared
         row is counted only for a viewer whose nations may see it, an
-        unlabelled one for every viewer (ADR-0050 s5)."""
+        unlabelled one for every viewer (ADR-0050 s5). The fielding read is
+        always filtered by the viewer's row filter; the asset_declaration and
+        asset_correlation reads are filtered the same way only when
+        ARRIVALS_NO_REVEAL is on."""
         path = parsed.path
         try:
             subject, _principal, _session = self._resolve_principal()
@@ -4132,11 +4157,17 @@ class Pep(BaseHTTPRequestHandler):
             tel = _follow_shape("telemetry_latest_state", "true",
                                 ["asset_id", "edge_id", "originator_nation",
                                  "releasable_to"], "")
-            decl = _follow_shape("asset_declaration", "true", ["asset_id", "edge_id"], "")
+            decl = _follow_shape(
+                "asset_declaration",
+                compose(None, row_filter(viewer)) if ARRIVALS_NO_REVEAL else "true",
+                ["asset_id", "edge_id"], "")
             fielding = _follow_shape(
                 "asset_fielding", compose(None, row_filter(viewer)),
                 ["serial", "fielded_to", "due_by"], "")
-            corr = _follow_shape("asset_correlation", "true", ["serial"], "")
+            corr = _follow_shape(
+                "asset_correlation",
+                compose(None, row_filter(viewer)) if ARRIVALS_NO_REVEAL else "true",
+                ["serial"], "")
         except ElectricUnavailable as exc:
             self._deny(f"electric unavailable: {exc}", subject=subject, resource=path,
                        status=502)
@@ -4208,7 +4239,9 @@ class Pep(BaseHTTPRequestHandler):
         asset_hint = body.get("asset_id") if isinstance(body.get("asset_id"), str) else None
         edge_hint = body.get("edge_id") if isinstance(body.get("edge_id"), str) else ""
 
-        def record(status, reason, subject):
+        def record(status, reason, subject, public_cause=None):
+            # public_cause, when given, is the cause the caller is told; the
+            # decision line keeps `reason`.
             ref = new_decision_id()
             record_decision(decision_id=ref, allowed=False, subject=subject or None,
                             asset_id=asset_hint, resource="arrival:declare",
@@ -4217,7 +4250,8 @@ class Pep(BaseHTTPRequestHandler):
                                     f"serial={body.get('serial')}"))
             log.warning("ARRIVAL DECLARE REFUSED ref=%s reason=%s subject=%s asset_id=%s",
                         ref, reason, subject or "<none>", asset_hint or "-")
-            out = {"error": "arrival declaration refused", "cause": reason,
+            out = {"error": "arrival declaration refused",
+                   "cause": reason if public_cause is None else public_cause,
                    "reference": ref}
             self._send(status, json.dumps(out).encode(),
                        [("Content-Type", "application/json")])
@@ -4237,6 +4271,12 @@ class Pep(BaseHTTPRequestHandler):
         asset_id, edge_id = f["asset_id"], f["edge_id"]
         nation, releasable = f["originator_nation"], f["releasable_to"]
 
+        if (ARRIVALS_NO_REVEAL and f["source"] != "expect-confirm"
+                and f["serial"] is not None
+                and decision.get("role") not in ARRIVALS_TYPED_ROLES):
+            record(403, "typed-in serials are not open to this role; declare by "
+                        "confirming an expected arrival", subject)
+            return
         if nation not in allowed:
             record(403, "originator_nation is not one this subject may declare", subject)
             return
@@ -4298,6 +4338,25 @@ class Pep(BaseHTTPRequestHandler):
                 record(404, "confirm_serial is not an open expected arrival at this edge",
                        subject)
                 return
+            if ARRIVALS_NO_REVEAL:
+                # Two reads: through the caller's filter, then unfiltered.
+                try:
+                    seen = _follow_shape(
+                        "asset_correlation",
+                        compose(f"serial = {_sql_str(serial)}", row_filter(viewer)),
+                        ["serial"], serial)
+                    held = seen or _follow_shape(
+                        "asset_correlation", f"serial = {_sql_str(serial)}",
+                        ["serial"], serial)
+                except ElectricUnavailable as exc:
+                    record(502, f"electric unavailable: {exc}", subject)
+                    return
+                if held and not seen:
+                    record(404, "serial taken by a correlation the caller is not served",
+                           subject,
+                           public_cause="confirm_serial is not an open expected arrival "
+                                        "at this edge")
+                    return
             exp = fielding[0]
             if exp.get("platform_variant") != variant:
                 record(400, "platform_variant differs from the expected arrival", subject)

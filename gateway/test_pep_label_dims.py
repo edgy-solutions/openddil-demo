@@ -440,7 +440,7 @@ def test_the_policy_fixture_is_the_recorded_conversion():
 # ---- 10. call sites -----------------------------------------------------------
 SIX = ("row_filter", "_admitted_keys", "admitted_key_count", "_key_fields",
        "read_visible_row", "read_cm_visibility_row")
-CALL_SITES = 24
+CALL_SITES = 29  # 24 + five row_filter reads added for ARRIVALS_NO_REVEAL
 
 
 def _call_sites():
