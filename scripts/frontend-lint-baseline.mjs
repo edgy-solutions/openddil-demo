@@ -24,11 +24,20 @@
 // that exists but holds no baseline file yet prints a note and exits 0.
 // --repo <dir> names the git repo to read the ref from (default the repo root).
 //
+// Every count in a baseline file must be a whole number of zero or more, and
+// "rules" must be an object of such counts. A file that breaks this fails both
+// checks with exit 2 before anything is compared: the change's file in either
+// mode, and the reference's file in no-rise mode. Otherwise a count such as
+// "many" or {} compares as NaN, so no count is ever above it (or, in the
+// draft's file, it is never above the reference), and "9", 1.5, -1 or null
+// pass or fail only by JavaScript's coercion.
+//
 // Options: --baseline <file>, --write, --taken-from "<text>",
 //   --no-rise-from <git-ref>, --repo <dir>.
 // Exit: 0 within baseline (no-rise: not above the ref), 1 more problems (no-rise:
-// a count above the ref), 2 the linter did not run (no-rise: a file or the ref
-// could not be read).
+// a count above the ref), 2 the linter did not run, the baseline file could not
+// be read, or a baseline file holds a count that is not a whole number of zero
+// or more (no-rise: also the ref could not be read).
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -57,6 +66,27 @@ export function compare(baselineRules, currentRules) {
 
 const BASELINE_PATH = "scripts/frontend-lint-baseline.json";
 
+// What is wrong with a baseline file's "rules": one line per rule whose count
+// is not a whole number of zero or more, or one line when "rules" is not an
+// object. Empty when every count is usable.
+export function countProblems(rules) {
+  if (rules === null || typeof rules !== "object" || Array.isArray(rules)) {
+    return [`rules is not an object of counts: ${JSON.stringify(rules)}`];
+  }
+  return Object.keys(rules)
+    .sort()
+    .filter((rule) => !(Number.isInteger(rules[rule]) && rules[rule] >= 0))
+    .map((rule) => `${rule}\tnot a whole number of zero or more: ${JSON.stringify(rules[rule])}`);
+}
+
+function refuseBadCounts(rules, which) {
+  const bad = countProblems(rules);
+  if (bad.length === 0) return;
+  console.log(bad.join("\n"));
+  console.log(`lint: ${which} holds a count that is not a whole number of zero or more`);
+  process.exit(2);
+}
+
 // Decision for the no-rise mode, without git: reference rules against the
 // change's rules. Returns { ok, lines } with the header line first.
 export function noRise(refRules, changeRules, ref) {
@@ -76,6 +106,7 @@ function runNoRise(ref, baselineFile, repo) {
     console.log("lint: cannot read the baseline file");
     process.exit(2);
   }
+  refuseBadCounts(change, "the baseline file");
   if (git(repo, ["cat-file", "-e", `${ref}^{commit}`]).status !== 0) {
     console.log(`lint: cannot read ${ref}; the default branch's baseline is unknown`);
     process.exit(2);
@@ -93,6 +124,7 @@ function runNoRise(ref, baselineFile, repo) {
     console.log(`lint: the baseline file in ${ref} is not readable JSON`);
     process.exit(2);
   }
+  refuseBadCounts(reference, `the baseline file in ${ref}`);
   const { ok, lines } = noRise(reference, change, ref);
   console.log(lines.join("\n"));
   if (ok) {
@@ -132,6 +164,16 @@ function main() {
   if (args.includes("--no-rise-from")) {
     runNoRise(opt("--no-rise-from"), baselineFile, opt("--repo") ?? path.resolve(here, ".."));
   }
+  let baseline = null;
+  if (!args.includes("--write")) {
+    try {
+      baseline = JSON.parse(readFileSync(baselineFile, "utf8")).rules ?? {};
+    } catch {
+      console.log("lint: cannot read the baseline file");
+      process.exit(2);
+    }
+    refuseBadCounts(baseline, "the baseline file");
+  }
   const results = runLint();
   const current = {};
   const problems = [];
@@ -150,7 +192,6 @@ function main() {
     console.log(`lint: wrote ${baselineFile}, total ${problems.length}`);
     return;
   }
-  const baseline = JSON.parse(readFileSync(baselineFile, "utf8")).rules ?? {};
   const { ok, lines } = compare(baseline, current);
   console.log(lines.join("\n"));
   if (ok) {

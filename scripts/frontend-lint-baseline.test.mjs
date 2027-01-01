@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert";
-import { compare } from "./frontend-lint-baseline.mjs";
+import { compare, countProblems } from "./frontend-lint-baseline.mjs";
 
 test("equal passes", () => {
   const r = compare({ a: 2, b: 1 }, { a: 2, b: 1 });
@@ -152,4 +152,59 @@ test("no-rise: an unreadable change file exits 2", () => {
     assert.equal(r.code, 2);
     assert.match(r.out, /lint: cannot read the baseline file/);
   });
+});
+
+// --- counts that are not a whole number of zero or more ---
+
+test("whole counts of zero or more have no problems", () => {
+  assert.deepEqual(countProblems({ a: 0, b: 3 }), []);
+  assert.deepEqual(countProblems({}), []);
+});
+
+test("a count that is not a whole number of zero or more is named", () => {
+  for (const bad of ["9", -1, 1.5, null, true, [], {}, NaN]) {
+    const p = countProblems({ a: 1, b: bad });
+    assert.equal(p.length, 1, String(bad));
+    assert.ok(p[0].startsWith("b\tnot a whole number of zero or more"), p[0]);
+  }
+});
+
+test("rules that are not an object are named", () => {
+  for (const bad of [[1], "x", 3, null]) {
+    assert.equal(countProblems(bad).length, 1, JSON.stringify(bad));
+  }
+});
+
+test("no-rise: a change count that is not a whole number of zero or more exits 2", () => {
+  withRepo(file({ a: 2, b: 1 }), (dir, sha) => {
+    for (const bad of ['"9"', '"many"', "{}", "-1", "1.5", "null"]) {
+      const r = run(dir, sha, `{"taken_from":"t","rules":{"a":2,"b":${bad}}}\n`);
+      assert.equal(r.code, 2, bad);
+      assert.match(r.out, /lint: the baseline file holds a count that is not a whole number of zero or more/);
+    }
+  });
+});
+
+test("no-rise: a reference count that is not a whole number of zero or more exits 2", () => {
+  withRepo('{"taken_from":"t","rules":{"a":-1}}\n', (dir, sha) => {
+    const r = run(dir, sha, { a: 0 });
+    assert.equal(r.code, 2);
+    assert.match(r.out, /lint: the baseline file in [0-9a-f]+ holds a count that is not a whole number/);
+  });
+});
+
+test("baseline check: a count that is not a whole number of zero or more exits 2 before the linter runs", () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "lintbase-"));
+  try {
+    for (const bad of ['"9"', '"many"', "{}", "-1", "1.5", "null"]) {
+      const f = path.join(dir, "b.json");
+      writeFileSync(f, `{"taken_from":"t","rules":{"a":${bad}}}\n`);
+      const r = spawnSync("node", [script, "--baseline", f], { encoding: "utf8" });
+      assert.equal(r.status, 2, bad);
+      assert.match(r.stdout, /lint: the baseline file holds a count that is not a whole number of zero or more/);
+      assert.doesNotMatch(r.stdout, /linter did not run|within the baseline/);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
