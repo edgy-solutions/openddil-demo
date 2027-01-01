@@ -365,6 +365,12 @@ jobs:
           name: gateway-image-${{ github.sha }}
           path: ${{ runner.temp }}/gateway-image.tar
           retention-days: 1
+          # A re-run of this job uploads under the same name in the same
+          # workflow run; v4 refuses that unless overwrite is set. The
+          # build-gateway job checks the tar's sha256 and the loaded ID
+          # against the outputs of the test run it depends on, so it pushes
+          # only the image that run tested.
+          overwrite: true
 
   # build-gateway publishes the image, and only after the test passes. It runs
   # only for a push to master or a manual run on master; a pull request never
