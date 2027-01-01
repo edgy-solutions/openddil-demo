@@ -1,0 +1,46 @@
+# Overlay for the labels-on soak. Render it with the chart, then press the
+# sequences (see README.md). labelPolicy exists only on helm draft #64
+# (feat/region-label-policy-switch), not on helm master: on master this
+# overlay's labelPolicy block is an unknown key. exerciseControl.linkControl
+# exists only on helm feat/exercise-link-identity.
+#
+# Replace the policy set file content with the real set, and the sequences
+# with the output of:  make_sequences.py params.json --release <release> --format yaml
+linkControl:
+  enabled: true
+
+labelPolicy:
+  keyFilter: true
+  policySet:
+    index: index.json            # the same name as params labels.policySetIndex
+    files:
+      index.json: "REPLACE: the policy set index, as a JSON string"
+
+exerciseControl:
+  enabled: true
+  # The steps go to one gateway's link route. The control service gets the
+  # session (a client-credentials token, from the secret below); no step and
+  # no line of this file carries a credential. The chart renders the egress to
+  # the chosen gateway and to its identity provider itself. pepTier "" is the
+  # hub gateway; the sequences below use its default url, http://<release>-pep:8080.
+  # serviceAccountUserId and existingSecret {name, key} are the owner's to
+  # fill: the secret object is made by the owner, the chart never creates it,
+  # and nobody puts a credential in this file.
+  linkControl:
+    enabled: true
+    pepTier: ""
+    # serviceAccountUserId: <the pinned id of the client's service-account user>
+    # existingSecret: {name: <the owner's secret>, key: <its key>}
+  # Paste the fragment make_sequences.py prints here, under sequences: (the
+  # two entries below are its output for params.example.json, release "release").
+  sequences:
+    haulon:
+      label: "Soak haul: degrade the links"
+      steps:
+        - {"method": "POST", "url": "http://release-pep:8080/proxies/region-a", "body": {"toxics": {"latency_ms": 50, "jitter_ms": 10, "bandwidth_kb_s": 0}}, "name": "degrade uplink-region-a"}
+        - {"method": "POST", "url": "http://release-pep:8080/proxies/region-b", "body": {"toxics": {"latency_ms": 50, "jitter_ms": 10, "bandwidth_kb_s": 0}}, "name": "degrade uplink-region-b"}
+    hauloff:
+      label: "Soak haul: restore the links"
+      steps:
+        - {"method": "POST", "url": "http://release-pep:8080/proxies/region-a", "body": {"toxics": {}}, "name": "restore uplink-region-a"}
+        - {"method": "POST", "url": "http://release-pep:8080/proxies/region-b", "body": {"toxics": {}}, "name": "restore uplink-region-b"}

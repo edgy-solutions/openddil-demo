@@ -1,0 +1,26 @@
+{
+  "name": "haul",
+  "duration_s": 14400,
+  "read_interval_s": 60,
+  "read_timeout_s": 10,
+  "links": [
+    {"proxy": "uplink-region-a", "profile": {"mechanism": "link-route", "loss_rate": 0, "latency_ms": 50, "jitter_ms": 10, "bandwidth_kbps": 0}},
+    {"proxy": "uplink-region-b", "profile": {"mechanism": "link-route", "loss_rate": 0, "latency_ms": 50, "jitter_ms": 10, "bandwidth_kbps": 0}}
+  ],
+  "pep_children": ["region-a", "region-b"],
+  "kinds": ["telemetry", "declaration"],
+  "labels": {"keyFilter": true, "policySetIndex": "index.json"},
+  "broker_volume_size_bytes": 10737418240,
+  "stops": {"broker_volume_share_max": 0.8, "case_record_ids": ["case-example-1"]},
+  "pass_marks": {
+    "delivery": 0.99,
+    "relay_lag_s": 30,
+    "relay_restarts": 0,
+    "held_rows": 0,
+    "broker_volume_share": 0.8,
+    "sessions_surviving": null,
+    "label_with_key": null,
+    "label_without_key": null
+  },
+  "baseline": null
+}
