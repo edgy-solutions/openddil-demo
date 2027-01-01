@@ -336,12 +336,14 @@ expected_empty:
 
   site_declaration:
     reason: >-
-      Nothing in this release writes this table at any store. The projector
-      mapping that would write it is loaded only by a projector setting that
-      is off by default, and the chart turns it on for no projector; the
-      gateway has no site-declaration write. So the table exists only
-      because there is one schema for every tier, and its emptiness is
-      structural, not a stopped producer.
+      Nothing in this release writes this table at any store. Only the
+      projector's site-declarations mapping writes it, and that mapping is
+      loaded only by a projector setting that is off by default, which the
+      chart turns on for no projector. The gateway's site-declaration door,
+      where it is present, only sends records to the intake; with the
+      mapping off, nothing projects them into this table. So the table
+      exists only because there is one schema for every tier, and its
+      emptiness is structural, not a stopped producer.
       DECLARED PLAIN, NOT SPARSE, because there is no producer in this
       release to probe, and an unrecognised `producer:` value would read as
       UNMEASURED.
