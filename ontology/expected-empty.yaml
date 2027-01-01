@@ -333,3 +333,20 @@ expected_empty:
       row must check that before accepting the zero.
       Declared 2026-10-15, when the arrival tables were first declared to
       the gate.
+
+  site_declaration:
+    reason: >-
+      Nothing in this release writes this table at any store. The projector
+      mapping that would write it is loaded only by a projector setting that
+      is off by default, and the chart turns it on for no projector; the
+      gateway has no site-declaration write. So the table exists only
+      because there is one schema for every tier, and its emptiness is
+      structural, not a stopped producer.
+      DECLARED PLAIN, NOT SPARSE, because there is no producer in this
+      release to probe, and an unrecognised `producer:` value would read as
+      UNMEASURED.
+      REMOVE THIS ROW when the site-declarations mapping is released and the
+      chart turns it on: from then on an empty table at a store that should
+      receive declarations is a fault, and this row would explain it away.
+      Declared 2027-01-01, when a rehearsal of the labels runbook on a local
+      stack read the table empty at every store.
