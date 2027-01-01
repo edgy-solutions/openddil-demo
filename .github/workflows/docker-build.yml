@@ -312,10 +312,12 @@ jobs:
   #   2. test-gateway-image pulls that name@digest and runs the container test
   #      against it. It never builds on this path. A failed test leaves the
   #      untagged digest in the registry with no tag pointing at it.
-  #   3. tag-gateway runs only after the test passed. It adds :sha-<7> and
-  #      :latest to the very digest that was tested, with no rebuild between
-  #      the test and the tags, then checks that each tag resolves to that
-  #      digest and that the provenance attestation manifest is still there.
+  #   3. tag-gateway runs only after the test passed. Every check on the image
+  #      (the test, the provenance record, what the tags will name) runs before
+  #      any tag moves. Then it adds :sha-<7> and :latest to the very digest
+  #      that was tested, with no rebuild between the test and the tags. The
+  #      one step after the tags reads them back and turns the run red if a
+  #      tag does not resolve to that digest.
   #
   # A skipped test (no docker) fails the job, and so does a skipped second
   # case: GATEWAY_IMAGE_TEST_ALL_CASES=1 asks for every case.
@@ -446,9 +448,12 @@ jobs:
           exit "$rc"
 
   # Adds the tags, only after the test passed, to the digest that was tested.
-  # It is the only step that names a tag. It runs only for a push to master or
-  # a manual run on master. The `image` output (name@sha256:...) is what a
-  # chart can pin.
+  # Every check on the image (the test, the provenance record, what the tags
+  # will name) runs before any tag moves; the tag step is the last one that
+  # writes to the registry. The one step after it reads the tags back and
+  # turns the run red on a mismatch (it cannot undo a tag). It is the only
+  # job that names a tag. It runs only for a push to master or a manual run on
+  # master. The `image` output (name@sha256:...) is what a chart can pin.
   tag-gateway:
     if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/master'
     needs: [push-gateway-digest, test-gateway-image]
@@ -469,7 +474,36 @@ jobs:
           username: ${{ github.repository_owner }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # :sha-<7> and :latest (this job runs only on master).
+      # Reads only. An image pushed with no provenance record gets no tag.
+      - name: Check the provenance record
+        env:
+          NAME: ${{ needs.push-gateway-digest.outputs.name }}
+          DIGEST: ${{ needs.push-gateway-digest.outputs.digest }}
+        run: |
+          n="$(docker buildx imagetools inspect --raw "$NAME@$DIGEST" | jq '[.manifests[]? | select(.annotations["vnd.docker.reference.type"] == "attestation-manifest")] | length')"
+          if [ "${n:-0}" -lt 1 ]; then
+            echo "::error::no provenance record on $NAME@$DIGEST"
+            exit 1
+          fi
+
+      # A dry run writes nothing. Show that what the tags would be written
+      # from is the tested digest.
+      - name: Check what the tags will name
+        env:
+          NAME: ${{ needs.push-gateway-digest.outputs.name }}
+          DIGEST: ${{ needs.push-gateway-digest.outputs.digest }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          want="$(docker buildx imagetools inspect --raw "$NAME@$DIGEST")"
+          would="$(docker buildx imagetools create --dry-run -t "$NAME:sha-${HEAD_SHA:0:7}" -t "$NAME:latest" "$NAME@$DIGEST")"
+          if [ "$(printf '%s' "$would" | jq -S .mediaType)" != "$(printf '%s' "$want" | jq -S .mediaType)" ] ||
+             [ "$(printf '%s' "$would" | jq -S .manifests)" != "$(printf '%s' "$want" | jq -S .manifests)" ]; then
+            echo "::error::the tags would not name the tested digest $DIGEST"
+            exit 1
+          fi
+
+      # :sha-<7> and :latest (this job runs only on master). The last step
+      # that writes to the registry.
       - name: Tag the tested digest
         env:
           NAME: ${{ needs.push-gateway-digest.outputs.name }}
@@ -478,7 +512,9 @@ jobs:
         run: |
           docker buildx imagetools create -t "$NAME:sha-${HEAD_SHA:0:7}" -t "$NAME:latest" "$NAME@$DIGEST"
 
-      - name: Check the tags and the provenance record
+      # The tags have already moved here: a mismatch turns the run red but
+      # cannot undo them.
+      - name: Read the tags back
         id: check
         env:
           NAME: ${{ needs.push-gateway-digest.outputs.name }}
@@ -488,15 +524,10 @@ jobs:
           for tag in "sha-${HEAD_SHA:0:7}" latest; do
             got="$(docker buildx imagetools inspect "$NAME:$tag" --format '{{json .Manifest}}' | jq -r .digest)"
             if [ "$got" != "$DIGEST" ]; then
-              echo "::error::tag $tag resolves to $got, not the tested digest $DIGEST"
+              echo "::error::the tags have already moved and do not name the tested digest: tag $tag resolves to $got, not $DIGEST"
               exit 1
             fi
           done
-          n="$(docker buildx imagetools inspect --raw "$NAME@$DIGEST" | jq '[.manifests[]? | select(.annotations["vnd.docker.reference.type"] == "attestation-manifest")] | length')"
-          if [ "${n:-0}" -lt 1 ]; then
-            echo "::error::no provenance record on $NAME@$DIGEST"
-            exit 1
-          fi
           echo "image=$NAME@$DIGEST" >> "$GITHUB_OUTPUT"
           {
             echo "### gateway image"
