@@ -294,37 +294,108 @@ jobs:
           tags: ${{ steps.tags.outputs.tags }}
           target: runtime
 
-  # The gateway / read-path PEP (gateway/Dockerfile), in two jobs. The build
+  # The gateway / read-path PEP (gateway/Dockerfile), in three jobs. The build
   # context is the repository root, because the Dockerfile copies
   # gateway/requirements.txt and gateway/. No `paths:` filter exists on this
   # workflow (see the `on:` block above), so `gateway/**` already triggers
   # these jobs; nothing to add there.
   #
-  # test-gateway-image runs on every run, including pull requests. It builds
-  # the image once, from gateway/Dockerfile, and runs the container test against
-  # that image (non-root user, read-only root filesystem, no capabilities). It
-  # has read access only: no login and no push, so a pull request build never
-  # holds a write token. A skipped test (no docker) fails the job, and so does a
-  # skipped second case: GATEWAY_IMAGE_TEST_ALL_CASES=1 asks for every case.
+  # Pull requests: test-gateway-image builds the image locally, once, from
+  # gateway/Dockerfile, and runs the container test against it (non-root user,
+  # read-only root filesystem, no capabilities). It has read access only: no
+  # login and no push, so a pull request build never holds a write token.
   #
-  # The image is built once, in the test job. Its ID (the config digest) and the
-  # sha256 of its saved tar are job outputs; build-gateway downloads the tar,
-  # checks both, loads it and pushes that image. No rebuild happens, so a moving
-  # base tag cannot change what is pushed.
+  # Push to master or a manual run on master:
+  #   1. push-gateway-digest builds the image and pushes it by digest, with no
+  #      tag. The push carries the provenance record the build action attaches
+  #      by default. Its outputs are the name, the digest and name@digest.
+  #   2. test-gateway-image pulls that name@digest and runs the container test
+  #      against it. It never builds on this path. A failed test leaves the
+  #      untagged digest in the registry with no tag pointing at it.
+  #   3. tag-gateway runs only after the test passed. It adds :sha-<7> and
+  #      :latest to the very digest that was tested, with no rebuild between
+  #      the test and the tags, then checks that each tag resolves to that
+  #      digest and that the provenance attestation manifest is still there.
   #
-  # Where the action commits in these two jobs came from: each was read from
-  # the action's own repository on 23 December 2026, by listing its tags with
-  # `git ls-remote` (checkout also on 22 December; upload-artifact and
-  # download-artifact on 1 January 2027). Each has that one source; none was
-  # compared with a second one. The version beside each commit is the
-  # tag that pointed at it on that day.
-  test-gateway-image:
+  # A skipped test (no docker) fails the job, and so does a skipped second
+  # case: GATEWAY_IMAGE_TEST_ALL_CASES=1 asks for every case.
+  #
+  # Where the action commits in these jobs came from: checkout, login and
+  # setup-buildx / build-push-action were read from each action's own
+  # repository on 23 December 2026, by listing its tags with `git ls-remote`
+  # (checkout also on 22 December). Each has that one source; none was
+  # compared with a second one. The version beside each commit is the tag
+  # that pointed at it on that day. The setup-buildx and build-push-action
+  # commits are the ones master used, read 23 December 2026.
+
+  # Runs only for a push to master or a manual run on master; a pull request
+  # never reaches it, even one from this repository. The digest is pushed
+  # before the test and stays untagged.
+  push-gateway-digest:
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      packages: write
     outputs:
-      image_id: ${{ steps.build.outputs.image_id }}
-      tar_sha256: ${{ steps.save.outputs.tar_sha256 }}
+      name: ${{ steps.name.outputs.name }}
+      digest: ${{ steps.push.outputs.digest }}
+      image: ${{ steps.pinned.outputs.image }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+      # The pins master used (read 23 December 2026).
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.repository_owner }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Compute image name
+        id: name
+        env:
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          echo "name=ghcr.io/$OWNER/openddil/gateway" >> "$GITHUB_OUTPUT"
+
+      # No tags and no provenance input: the action's default provenance is
+      # what master published with.
+      - name: Build and push the gateway image by digest
+        id: push
+        uses: docker/build-push-action@ca052bb54ab0790a636c9b5f226502c73d547a25 # v5.4.0
+        with:
+          context: .
+          file: gateway/Dockerfile
+          outputs: type=image,name=${{ steps.name.outputs.name }},push-by-digest=true,name-canonical=true,push=true
+
+      - name: Record the pushed digest
+        id: pinned
+        env:
+          NAME: ${{ steps.name.outputs.name }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          if ! printf '%s' "$DIGEST" | grep -Eq '^sha256:[0-9a-f]{64}$'; then
+            echo "::error::push produced no valid digest (got '$DIGEST')"
+            exit 1
+          fi
+          echo "image=$NAME@$DIGEST" >> "$GITHUB_OUTPUT"
+
+  # Runs on every run, including pull requests. On master it tests the pushed
+  # digest; on a pull request it builds locally. Read access only.
+  test-gateway-image:
+    needs: push-gateway-digest
+    if: ${{ !cancelled() && (needs.push-gateway-digest.result == 'success' || needs.push-gateway-digest.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -334,16 +405,37 @@ jobs:
       - name: The all-cases and image-under-test settings (stubs, no container)
         run: bash gateway/tests/test_image_nonroot_all_cases.sh
 
-      - name: Build the gateway image once
-        id: build
+      - name: Login to GitHub Container Registry (read)
+        if: needs.push-gateway-digest.result == 'success'
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.repository_owner }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Get the image under test
+        id: under
+        env:
+          PUSH_RESULT: ${{ needs.push-gateway-digest.result }}
+          IMAGE: ${{ needs.push-gateway-digest.outputs.image }}
+          NAME: ${{ needs.push-gateway-digest.outputs.name }}
         run: |
-          docker build -f gateway/Dockerfile -t "gateway-under-test:${GITHUB_SHA}" .
-          echo "image_id=$(docker image inspect --format '{{.Id}}' "gateway-under-test:${GITHUB_SHA}")" >> "$GITHUB_OUTPUT"
+          if [ "$PUSH_RESULT" = success ]; then
+            if ! printf '%s' "$IMAGE" | grep -Eq '^.+@sha256:[0-9a-f]{64}$' || [ "${IMAGE%@*}" != "$NAME" ]; then
+              echo "::error::the pushed image is not <name>@sha256:<64 hex> (got '$IMAGE')"
+              exit 1
+            fi
+            docker pull "$IMAGE"
+            echo "under_test=$IMAGE" >> "$GITHUB_OUTPUT"
+          else
+            docker build -f gateway/Dockerfile -t "gateway-under-test:${GITHUB_SHA}" .
+            echo "under_test=gateway-under-test:${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Container test (non-root, read-only root filesystem)
         env:
           GATEWAY_IMAGE_TEST_ALL_CASES: "1"
-          GATEWAY_IMAGE_UNDER_TEST: gateway-under-test:${{ github.sha }}
+          GATEWAY_IMAGE_UNDER_TEST: ${{ steps.under.outputs.under_test }}
         run: |
           rc=0
           bash gateway/tests/test_image_nonroot.sh || rc=$?
@@ -353,67 +445,22 @@ jobs:
           fi
           exit "$rc"
 
-      - name: Save the tested image
-        id: save
-        run: |
-          docker save -o "$RUNNER_TEMP/gateway-image.tar" "gateway-under-test:${GITHUB_SHA}"
-          echo "tar_sha256=$(sha256sum "$RUNNER_TEMP/gateway-image.tar" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-
-      - name: Upload the tested image
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: gateway-image-${{ github.sha }}
-          path: ${{ runner.temp }}/gateway-image.tar
-          retention-days: 1
-          # A re-run of this job uploads under the same name in the same
-          # workflow run; v4 refuses that unless overwrite is set. The
-          # build-gateway job checks the tar's sha256 and the loaded ID
-          # against the outputs of the test run it depends on, so it pushes
-          # only the image that run tested.
-          overwrite: true
-
-  # build-gateway publishes the image, and only after the test passes. It runs
-  # only for a push to master or a manual run on master; a pull request never
-  # reaches it, even one from this repository. It is the only gateway job with
-  # `packages: write`. After the push the digest is written to the job summary
-  # and exposed as the `image` output (name@sha256:...), so a chart can pin it.
-  build-gateway:
+  # Adds the tags, only after the test passed, to the digest that was tested.
+  # It is the only step that names a tag. It runs only for a push to master or
+  # a manual run on master. The `image` output (name@sha256:...) is what a
+  # chart can pin.
+  tag-gateway:
     if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/master'
-    needs: test-gateway-image
+    needs: [push-gateway-digest, test-gateway-image]
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
     outputs:
-      image: ${{ steps.pinned.outputs.image }}
+      image: ${{ steps.check.outputs.image }}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-
-      - name: Download the tested image
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: gateway-image-${{ github.sha }}
-          path: ${{ runner.temp }}/tested
-
-      - name: Check the tar and the image ID against the test job
-        env:
-          WANT_TAR: ${{ needs.test-gateway-image.outputs.tar_sha256 }}
-          WANT_ID: ${{ needs.test-gateway-image.outputs.image_id }}
-        run: |
-          got="$(sha256sum "$RUNNER_TEMP/tested/gateway-image.tar" | cut -d' ' -f1)"
-          if [ -z "$WANT_TAR" ] || [ "$got" != "$WANT_TAR" ]; then
-            echo "::error::the downloaded tar is not the one the test job saved (got $got, want $WANT_TAR)"
-            exit 1
-          fi
-          docker load -i "$RUNNER_TEMP/tested/gateway-image.tar"
-          loaded="$(docker image inspect --format '{{.Id}}' "gateway-under-test:${GITHUB_SHA}")"
-          if [ -z "$WANT_ID" ] || [ "$loaded" != "$WANT_ID" ]; then
-            echo "::error::the loaded image ID is not the tested one (got $loaded, want $WANT_ID)"
-            exit 1
-          fi
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
 
       - name: Login to GitHub Container Registry
         uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
@@ -423,39 +470,33 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       # :sha-<7> and :latest (this job runs only on master).
-      - name: Compute image tags
-        id: tags
+      - name: Tag the tested digest
         env:
+          NAME: ${{ needs.push-gateway-digest.outputs.name }}
+          DIGEST: ${{ needs.push-gateway-digest.outputs.digest }}
           HEAD_SHA: ${{ github.sha }}
         run: |
-          REG=ghcr.io/${{ github.repository_owner }}/openddil/gateway
-          echo "tags=$REG:sha-${HEAD_SHA:0:7},$REG:latest" >> "$GITHUB_OUTPUT"
-          echo "name=$REG" >> "$GITHUB_OUTPUT"
+          docker buildx imagetools create -t "$NAME:sha-${HEAD_SHA:0:7}" -t "$NAME:latest" "$NAME@$DIGEST"
 
-      - name: Tag and push the tested image
-        id: push
+      - name: Check the tags and the provenance record
+        id: check
         env:
-          TAGS: ${{ steps.tags.outputs.tags }}
-          NAME: ${{ steps.tags.outputs.name }}
+          NAME: ${{ needs.push-gateway-digest.outputs.name }}
+          DIGEST: ${{ needs.push-gateway-digest.outputs.digest }}
+          HEAD_SHA: ${{ github.sha }}
         run: |
-          for t in ${TAGS//,/ }; do
-            docker tag "gateway-under-test:${GITHUB_SHA}" "$t"
-            docker push "$t"
+          for tag in "sha-${HEAD_SHA:0:7}" latest; do
+            got="$(docker buildx imagetools inspect "$NAME:$tag" --format '{{json .Manifest}}' | jq -r .digest)"
+            if [ "$got" != "$DIGEST" ]; then
+              echo "::error::tag $tag resolves to $got, not the tested digest $DIGEST"
+              exit 1
+            fi
           done
-          digest="$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "gateway-under-test:${GITHUB_SHA}" | grep "^$NAME@sha256:" | head -n 1 | cut -d@ -f2)"
-          echo "digest=$digest" >> "$GITHUB_OUTPUT"
-
-      - name: Record the pushed digest
-        id: pinned
-        env:
-          NAME: ${{ steps.tags.outputs.name }}
-          DIGEST: ${{ steps.push.outputs.digest }}
-          TESTED_ID: ${{ needs.test-gateway-image.outputs.image_id }}
-        run: |
-          case "$DIGEST" in
-            sha256:*) ;;
-            *) echo "::error::push produced no digest"; exit 1 ;;
-          esac
+          n="$(docker buildx imagetools inspect --raw "$NAME@$DIGEST" | jq '[.manifests[]? | select(.annotations["vnd.docker.reference.type"] == "attestation-manifest")] | length')"
+          if [ "${n:-0}" -lt 1 ]; then
+            echo "::error::no provenance record on $NAME@$DIGEST"
+            exit 1
+          fi
           echo "image=$NAME@$DIGEST" >> "$GITHUB_OUTPUT"
           {
             echo "### gateway image"
@@ -464,5 +505,5 @@ jobs:
             echo "$NAME@$DIGEST"
             echo '```'
             echo
-            echo "tested image ID: $TESTED_ID"
+            echo "provenance: attestation manifest present"
           } >> "$GITHUB_STEP_SUMMARY"
