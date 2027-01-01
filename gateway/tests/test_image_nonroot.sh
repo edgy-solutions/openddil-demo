@@ -3,6 +3,10 @@
 # (uid 10001) with a read-only root filesystem and no added capabilities, and
 # runs a bundle-shaped code tree mounted read-only over the image's own copy.
 #
+# The image's own user: the image config (USER) names 10001, so an image that
+# lost its USER line fails. The runs below still pass --user 10001, which
+# mirrors how the chart runs the gateway.
+#
 # Layout: pep.py reads no path outside its own directory for its code (it
 # imports its siblings and gateway/vendor), so the tree is laid out as
 # /bundle/gateway and /bundle/policy, the same shape a chart mounts.
@@ -93,6 +97,10 @@ run_gateway() { # run_gateway <name> <tree dir>
 
 # exec_py <container> <code>: run python inside the container.
 exec_py() { docker exec "$1" python -c "$2"; }
+
+img_user="$(docker image inspect -f '{{.Config.User}}' "$IMAGE" 2>/dev/null)"
+check "the image's own user is 10001 ($img_user)" \
+  bash -c '[ "$1" = 10001 ] || [ "$1" = 10001:10001 ]' _ "$img_user"
 
 echo "== case 1: files 0644"
 make_tree "$WORK/ok" 0644
